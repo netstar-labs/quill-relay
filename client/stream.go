@@ -1,0 +1,150 @@
+package client
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// StreamRecord is one record sent on a Stream.
+type StreamRecord struct {
+	SourceAt int64 // the record's own time, whole Unix seconds
+	Payload  []byte
+}
+
+// Ack is the relay's answer to records it has made durable.
+type Ack struct {
+	Accepted   uint64 // records stored by this call
+	Duplicates uint64 // records the relay already had
+	Gap        uint64 // stream sequences the relay never received, just before the first accepted record
+	HWM        uint64 // the stream's high-water mark on the relay now
+}
+
+// StreamState is what the relay knows of a stream.
+type StreamState struct {
+	Known bool   // the relay has records of this stream
+	HWM   uint64 // its high-water mark
+	// LastSum, when HasSum, is the checksum (see RecordSum) of the record the
+	// relay stored at HWM. The relay has none to give when that record is no
+	// longer in its log, or the mark was reset below it.
+	LastSum uint32
+	HasSum  bool
+}
+
+// RecordSum is the checksum a caller compares with StreamState.LastSum to tell
+// whether its record at the relay's mark is the record the relay stored.
+func RecordSum(sourceAt int64, payload []byte) uint32 { return wire.RecordSum(sourceAt, payload) }
+
+// Stream sends records on a stream whose ID and sequences the caller chooses.
+// It is what a shipper uses: the ID is the edge log's and the sequences are
+// the edge log's own. A Producer is the simpler way to append: it chooses both.
+// A Stream is not safe for concurrent use.
+type Stream struct {
+	c     *Client
+	topic string
+	id    envelope.StreamID
+	limit int // records per request after a 413 halved it; 0 is no limit
+
+	// OnRetry, if set, is called before each wait to send again, with the
+	// error that caused it and the wait.
+	OnRetry func(err error, wait time.Duration)
+}
+
+// Stream returns a Stream for a topic and a stream ID.
+func (c *Client) Stream(topic string, id envelope.StreamID) *Stream {
+	return &Stream{c: c, topic: topic, id: id}
+}
+
+// Append sends records with stream sequences first, first+1, … and returns
+// when the relay has acknowledged all of them as durable. It retries for as
+// long as the context allows: with backoff on a 5xx, a 429 or an unreachable
+// relay, honouring Retry-After, and in smaller requests after a 413. It
+// returns early only with the context's error or a refusal no retry can change.
+// The relay stores each sequence once, so the same call may be made again
+// after any error.
+func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) (Ack, error) {
+	var total Ack
+	for attempt := 0; len(recs) > 0; {
+		n, size := 0, 0
+		for n < len(recs) && (s.limit == 0 || n < s.limit) {
+			size += len(recs[n].Payload) + recordOverhead
+			if n > 0 && size > s.c.opt.MaxBatchBytes {
+				break
+			}
+			n++
+		}
+		body := wire.AppendRequestHeader(nil, s.id, first, n)
+		for _, r := range recs[:n] {
+			body = wire.AppendRequestRecord(body, r.SourceAt, r.Payload)
+		}
+		ack, err := s.c.postAppend(ctx, s.topic, body, first, n)
+		if err == nil {
+			total.Accepted += ack.Accepted
+			total.Duplicates += ack.Duplicates
+			total.Gap += ack.Gap
+			total.HWM = ack.HWM
+			first, recs, attempt = first+uint64(n), recs[n:], 0
+			continue
+		}
+		if ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+		var wait time.Duration
+		var se *StatusError
+		if errors.As(err, &se) {
+			if se.Status == http.StatusRequestEntityTooLarge && n > 1 {
+				s.limit = n / 2
+				continue
+			}
+			if se.Permanent() {
+				return total, err
+			}
+			wait = se.RetryAfter
+		}
+		attempt++
+		wait = max(wait, backoff(s.c.opt.backoff, s.c.opt.backoffTo, attempt))
+		if s.OnRetry != nil {
+			s.OnRetry(err, wait)
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return total, ctx.Err()
+		}
+	}
+	return total, nil
+}
+
+func (s *Stream) path(rest string) string {
+	return "/v1/topics/" + url.PathEscape(s.topic) + "/streams" + rest
+}
+
+// State asks the relay what it holds of this stream.
+func (s *Stream) State(ctx context.Context) (StreamState, error) {
+	q := url.Values{"id": {hex.EncodeToString(s.id[:])}}
+	resp, err := control[wire.StreamsResponse](s.c, ctx, http.MethodGet, s.path(""), q, "", nil)
+	if err != nil || len(resp.Streams) == 0 {
+		return StreamState{}, err
+	}
+	st := StreamState{Known: true, HWM: resp.Streams[0].HWM}
+	if sum, err := strconv.ParseUint(resp.Streams[0].LastSum, 16, 32); err == nil && len(resp.Streams[0].LastSum) == 8 {
+		st.LastSum, st.HasSum = uint32(sum), true
+	}
+	return st, nil
+}
+
+// Reset asks the relay to lower this stream's mark to to. It is for one case:
+// the log the stream comes from was restored to an older state, so its records
+// above to are new although their sequences are not. The relay logs the reason.
+// It returns the mark as it was.
+func (s *Stream) Reset(ctx context.Context, to uint64, reason string) (was uint64, err error) {
+	resp, err := control[wire.ResetResponse](s.c, ctx, http.MethodPost, s.path("/"+hex.EncodeToString(s.id[:])+"/reset"), nil, "", wire.ResetRequest{To: to, Reason: reason})
+	return resp.Was, err
+}

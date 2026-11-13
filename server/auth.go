@@ -23,6 +23,7 @@ const (
 	OpAppend  Operation = iota + 1 // append to a topic, and list the caller's own streams in it
 	OpRead                         // read a topic: records, head, stat, offset by time
 	OpConsume                      // take, use, register or delete the named consumer of a topic
+	OpReset                        // lower the mark of one of the caller's own streams after a rewind
 )
 
 // Access is one question to an Authorizer.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,6 +43,9 @@ type topic struct {
 
 	lmu    sync.Mutex // the lease table and every use of a lease's consumer
 	leases map[string]*lease
+
+	ckmu   sync.Mutex  // one checkpoint is written at a time
+	resets []ResetStat // under mu
 }
 
 func newTopic(s *Server, tc Topic) *topic {
@@ -235,15 +239,29 @@ func (t *topic) fail(log topicLog, cause error) {
 	}()
 }
 
-// checkpoint writes the topic's checkpoint if its table changed. The snapshot
-// is taken under the lock as of the last sequence assigned, and written only
-// once that sequence is durable, so the file never says more than the log.
+// checkpoint writes the topic's checkpoint if its table changed, and logs a
+// failure: a checkpoint is only a shorter rebuild.
 func (t *topic) checkpoint() {
+	if err := t.checkpointNow(); err != nil {
+		t.s.log.Warn("checkpoint not written", "topic", t.name, "err", err)
+	}
+}
+
+// checkpointNow writes the topic's checkpoint if its table changed. The
+// snapshot is taken under the lock as of the last sequence assigned, and
+// written only once that sequence is durable, so the file never says more than
+// the log.
+func (t *topic) checkpointNow() error {
+	t.ckmu.Lock()
+	defer t.ckmu.Unlock()
 	t.mu.Lock()
 	log := t.log
 	if log == nil || !t.dirty {
 		t.mu.Unlock()
-		return
+		if log == nil {
+			return errReopening
+		}
+		return nil
 	}
 	now := t.s.cfg.now().Unix()
 	ck := t.table.Snapshot(t.logID, t.tail, now, int64(t.s.cfg.StreamTTL/time.Second))
@@ -257,11 +275,11 @@ func (t *topic) checkpoint() {
 		t.fail(log, err)
 	}
 	if err != nil {
-		t.s.log.Warn("checkpoint not written", "topic", t.name, "err", err)
 		t.mu.Lock()
 		t.dirty = true
 		t.mu.Unlock()
 	}
+	return err
 }
 
 // close writes the final checkpoint and closes the log. The checkpoint is
@@ -294,6 +312,7 @@ func (t *topic) stat() TopicStat {
 		at := t.table.IncompleteAt
 		st.DedupIncomplete = at != 0 && t.s.cfg.now().Unix()-at < int64(t.s.cfg.StreamTTL/time.Second)
 		st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
+		st.Resets = slices.Clone(t.resets)
 	}
 	if t.log != nil {
 		st.Log, _ = t.log.Stat()

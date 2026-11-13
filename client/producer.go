@@ -6,7 +6,6 @@ import (
 	crand "crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -325,25 +324,10 @@ func (p *Producer) send() (wait time.Duration, err error) {
 	}
 	p.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(p.ctx, p.c.opt.RequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.c.base+"/v1/topics/"+p.topic+"/append", bytes.NewReader(body))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := p.c.http.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxErrorBody+1))
-	if err != nil {
-		return 0, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		se := p.c.statusError(resp, answer)
-		if resp.StatusCode == http.StatusRequestEntityTooLarge && n > 1 {
+	_, err = p.c.postAppend(p.ctx, p.topic, body, first, n)
+	var se *StatusError
+	if errors.As(err, &se) {
+		if se.Status == http.StatusRequestEntityTooLarge && n > 1 {
 			// The batch is too big for this relay: halve it and send again at
 			// once. A single record that is too large is permanent.
 			p.mu.Lock()
@@ -353,13 +337,8 @@ func (p *Producer) send() (wait time.Duration, err error) {
 		}
 		return se.RetryAfter, se
 	}
-	ack, err := wire.DecodeAck(answer)
-	if err == nil && (ack.Accepted+ack.Duplicates != uint64(n) || ack.HWM < first+uint64(n)-1) {
-		err = fmt.Errorf("the ack %+v does not cover sequences %d to %d", ack, first, first+uint64(n)-1)
-	}
 	if err != nil {
-		// A 200 that is not an acknowledgement of this request acknowledges nothing.
-		return 0, fmt.Errorf("relay client: unusable answer: %w", err)
+		return 0, err
 	}
 	p.mu.Lock()
 	for i := range p.recs[:n] {

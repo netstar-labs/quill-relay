@@ -1,0 +1,335 @@
+// Package ship delivers one edge quill log to a relay. It tails the log with
+// quill.OpenReader as a protected consumer, uses the edge log's ID as the stream
+// ID and the edge sequence as the stream sequence, and commits its offset only
+// after the relay acknowledges. A deletion on the edge is shipped as a gap; an
+// edge restored from an older copy stops the shipper until an explicit reset.
+package ship
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/envelope"
+)
+
+// Config configures a Shipper.
+type Config struct {
+	// Dir is the edge log's directory. Another process writes it; the
+	// shipper only reads, and keeps one consumer file in it.
+	Dir string
+	// Client is the connection to the relay.
+	Client *client.Client
+	// Topic is the relay topic the log is delivered to.
+	Topic string
+	// Consumer is the name of the shipper's consumer in the edge log
+	// ("relay"). The shipper protects it, so the edge's retention by age waits
+	// for it. The edge writer should also name it in ProtectedConsumers, so
+	// that it is protected before the shipper first runs.
+	Consumer string
+	// BatchBytes is the size after which one read of the edge log, and so
+	// one batch to the relay, stops (1 MiB).
+	BatchBytes int
+	// Logger receives the shipper's records. Nil discards them.
+	Logger *slog.Logger
+
+	now      func() time.Time // the clock; time.Now if nil
+	progress time.Duration    // how often the progress line is written; 1 h if zero
+	afterAck func()           // a test's hook between an ack and the commit
+}
+
+// The defaults of Config.
+const (
+	DefaultConsumer   = "relay"
+	DefaultBatchBytes = 1 << 20
+)
+
+var (
+	// ErrRewound reports that the edge log was restored to an older state: the
+	// relay holds records of this stream that the log no longer has, or has
+	// differently. The shipper ships nothing until Reset. The error that
+	// matches it is a *RewoundError.
+	ErrRewound = errors.New("ship: the edge log was rewound; nothing is shipped until an explicit reset")
+	// ErrNotRewound reports a Reset of a log that is not rewound.
+	ErrNotRewound = errors.New("ship: the edge log is not rewound; there is nothing to reset")
+	// ErrConfig reports a Config that cannot be used.
+	ErrConfig = errors.New("ship: invalid config")
+)
+
+// RewoundError says how a rewind was seen.
+type RewoundError struct {
+	RelayHWM uint64 // the relay's high-water mark for the stream
+	EdgeHead uint64 // the edge log's head
+	// Differs is true when the edge log does reach the relay's mark, but its
+	// record there is not the one the relay stored.
+	Differs bool
+}
+
+func (e *RewoundError) Error() string {
+	if e.Differs {
+		return fmt.Sprintf("%v: the record at the relay's mark %d is not the one the relay stored", ErrRewound, e.RelayHWM)
+	}
+	return fmt.Sprintf("%v: the relay's mark is %d and the log's head is %d", ErrRewound, e.RelayHWM, e.EdgeHead)
+}
+
+func (e *RewoundError) Is(target error) bool { return target == ErrRewound }
+
+// Stat describes a Shipper.
+type Stat struct {
+	StreamID   envelope.StreamID // the edge log's ID
+	Offset     uint64            // the next edge sequence to ship: everything below is durable on the relay or was deleted on the edge
+	Shipped    uint64            // records the relay stored, since Open
+	Duplicates uint64            // records sent that the relay already had: resends after a crash between an ack and a commit
+	Gaps       uint64            // runs of records the edge deleted before they were shipped, since Open
+	Retries    uint64            // waits to send again, since Open
+}
+
+// Shipper delivers one edge log to one relay topic.
+type Shipper struct {
+	cfg      Config
+	log      *slog.Logger
+	reader   *quill.Reader
+	consumer *quill.Consumer
+	stream   *client.Stream
+
+	mu     sync.Mutex
+	stat   Stat
+	warned time.Time // when a retry was last logged
+	held   uint64    // retries not logged since
+}
+
+// Open opens the edge log and takes the shipper's consumer in it, creating it
+// protected at the first retained record if it does not exist. One shipper
+// holds a log's consumer at a time: a second Open fails with quill.ErrLocked.
+func Open(cfg Config) (*Shipper, error) {
+	switch {
+	case cfg.Dir == "" || cfg.Client == nil || cfg.Topic == "":
+		return nil, fmt.Errorf("%w: Dir, Client and Topic are required", ErrConfig)
+	case cfg.BatchBytes < 0:
+		return nil, fmt.Errorf("%w: BatchBytes is negative", ErrConfig)
+	}
+	if cfg.Consumer == "" {
+		cfg.Consumer = DefaultConsumer
+	}
+	if cfg.BatchBytes == 0 {
+		cfg.BatchBytes = DefaultBatchBytes
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.now == nil {
+		cfg.now = time.Now
+	}
+	if cfg.progress == 0 {
+		cfg.progress = time.Hour
+	}
+	reader, err := quill.OpenReader(cfg.Dir, quill.ReaderOptions{MaxReadBytes: cfg.BatchBytes})
+	if err != nil {
+		return nil, err
+	}
+	s := &Shipper{cfg: cfg, log: cfg.Logger, reader: reader}
+	if n, err := hex.Decode(s.stat.StreamID[:], []byte(reader.ID())); err != nil || n != len(s.stat.StreamID) {
+		reader.Close()
+		return nil, fmt.Errorf("ship: log id %q is not 32 hex digits", reader.ID())
+	}
+	if s.consumer, err = reader.Consumer(cfg.Consumer, quill.ConsumerOptions{Protect: quill.ProtectOn}); err != nil {
+		reader.Close()
+		return nil, fmt.Errorf("ship: consumer %s: %w", cfg.Consumer, err)
+	}
+	s.stat.Offset = s.consumer.Offset()
+	s.stream = cfg.Client.Stream(cfg.Topic, s.stat.StreamID)
+	s.stream.OnRetry = s.retrying
+	return s, nil
+}
+
+// retrying counts a wait to send again and logs it, at most once a minute.
+func (s *Shipper) retrying(err error, wait time.Duration) {
+	s.mu.Lock()
+	s.stat.Retries++
+	now := s.cfg.now()
+	if now.Sub(s.warned) < time.Minute {
+		s.held++
+		s.mu.Unlock()
+		return
+	}
+	held := s.held
+	s.warned, s.held = now, 0
+	s.mu.Unlock()
+	s.log.Warn("the relay did not take the records; retrying", "err", err, "retry_in", wait, "held_back", held)
+}
+
+// Stat returns the shipper's counters.
+func (s *Shipper) Stat() Stat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stat
+}
+
+// Close releases the consumer and closes the log. The consumer and its offset
+// stay in the edge log.
+func (s *Shipper) Close() error {
+	return errors.Join(s.consumer.Close(), s.reader.Close())
+}
+
+// rewound asks the relay for the stream's mark and compares it with the log
+// (G6, decision 9). The log was rewound if the relay's mark is above the log's
+// head, or if the log has a record at the mark that is not the one the relay
+// stored there. It returns nil when neither holds, or neither can be told.
+func (s *Shipper) rewound(ctx context.Context) error {
+	st, err := s.stream.State(ctx)
+	if err != nil {
+		return err
+	}
+	head, err := s.reader.Head()
+	if err != nil {
+		return err
+	}
+	if !st.Known {
+		return nil
+	}
+	if st.HWM > head {
+		return &RewoundError{RelayHWM: st.HWM, EdgeHead: head}
+	}
+	if offset := s.consumer.Offset(); offset > st.HWM+1 {
+		// The other way round: the relay has forgotten records this log had
+		// acknowledged. Nothing is resent, and the relay will record the gap.
+		s.log.Warn("the relay's mark is below this shipper's offset: the relay lost records it had acknowledged, or forgot the stream",
+			"relay_hwm", st.HWM, "offset", offset)
+	}
+	if st.HasSum && st.HWM > 0 {
+		if recs, err := s.reader.Read(st.HWM, 1); err == nil && len(recs) == 1 && recs[0].Seq == st.HWM &&
+			client.RecordSum(recs[0].At, recs[0].Payload) != st.LastSum {
+			return &RewoundError{RelayHWM: st.HWM, EdgeHead: head, Differs: true}
+		}
+	}
+	return nil
+}
+
+// check is rewound, retried while the relay cannot be asked.
+func (s *Shipper) check(ctx context.Context) error {
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 30*time.Second) {
+		err := s.rewound(ctx)
+		var se *client.StatusError
+		if err == nil || errors.Is(err, ErrRewound) || ctx.Err() != nil || (errors.As(err, &se) && se.Permanent()) {
+			return err
+		}
+		s.retrying(err, wait)
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// Run ships until the context ends, and then returns nil. It returns earlier
+// with an error matching ErrRewound, with a refusal from the relay that no
+// retry can change, or with an error from the edge log. While the relay cannot
+// be reached it keeps trying.
+func (s *Shipper) Run(ctx context.Context) error {
+	if err := s.check(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(err, ErrRewound) {
+			s.log.Error("the edge log was rewound; nothing is shipped until an explicit reset", "err", err)
+		}
+		return err
+	}
+	lastLine := s.cfg.now()
+	var batch []client.StreamRecord
+	for {
+		recs, err := s.consumer.ReadWait(ctx, 0)
+		var gap *quill.GapError
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.As(err, &gap):
+			// The edge deleted records before they were shipped: its caps, or
+			// ConsumerTTL, overrode the consumer's protection (G5). It is said
+			// here, and the relay records the jump when the next record arrives.
+			s.log.Warn("the edge log deleted records before they were shipped; they are lost", "from", gap.From, "to", gap.To)
+			if err := s.consumer.Commit(gap.To + 1); err != nil {
+				return fmt.Errorf("ship: commit past a gap: %w", err)
+			}
+			s.mu.Lock()
+			s.stat.Gaps++
+			s.stat.Offset = gap.To + 1
+			s.mu.Unlock()
+			continue
+		case err != nil:
+			return fmt.Errorf("ship: read the edge log: %w", err)
+		}
+		batch = batch[:0]
+		for _, r := range recs {
+			batch = append(batch, client.StreamRecord{SourceAt: r.At, Payload: r.Payload})
+		}
+		first, last := recs[0].Seq, recs[len(recs)-1].Seq
+		ack, err := s.stream.Append(ctx, first, batch)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("ship: sequences %d to %d: %w", first, last, err)
+		}
+		// On every ack: a mark above the log's head means the log lost records
+		// the relay has, so what was just "acknowledged" may be other records.
+		head, err := s.reader.Head()
+		if err != nil {
+			return err
+		}
+		if ack.HWM > head {
+			err := &RewoundError{RelayHWM: ack.HWM, EdgeHead: head}
+			s.log.Error("the edge log was rewound; nothing is shipped until an explicit reset", "err", err)
+			return err
+		}
+		if s.cfg.afterAck != nil {
+			s.cfg.afterAck()
+		}
+		// Only now: a crash before this line resends the batch, and the relay
+		// skips what it has.
+		if err := s.consumer.Commit(last + 1); err != nil {
+			return fmt.Errorf("ship: commit %d: %w", last+1, err)
+		}
+		if ack.Gap > 0 {
+			s.log.Info("the relay recorded a gap in the stream", "sequences", ack.Gap, "before", first)
+		}
+		s.mu.Lock()
+		s.stat.Shipped += ack.Accepted
+		s.stat.Duplicates += ack.Duplicates
+		s.stat.Offset = last + 1
+		st := s.stat
+		s.mu.Unlock()
+		if now := s.cfg.now(); now.Sub(lastLine) >= s.cfg.progress {
+			lastLine = now
+			lag, _ := s.consumer.Lag()
+			s.log.Info("shipping", "offset", st.Offset, "lag", lag, "shipped", st.Shipped, "duplicates", st.Duplicates, "gaps", st.Gaps, "retries", st.Retries)
+		}
+	}
+}
+
+// Reset is the operator's answer to ErrRewound. It asks the relay to lower the
+// stream's mark to the last record this log's own consumer says was shipped,
+// so that everything the log holds after it is shipped as new. Records between
+// that offset and the point the log was restored to were shipped before the
+// restore and are shipped again: a reset can duplicate, and never skips. The
+// reason goes into the relay's log. It refuses a log that is not rewound.
+func (s *Shipper) Reset(ctx context.Context, reason string) (to, was uint64, err error) {
+	if err := s.rewound(ctx); err == nil {
+		return 0, 0, ErrNotRewound
+	} else if !errors.Is(err, ErrRewound) {
+		return 0, 0, err
+	}
+	to = s.consumer.Offset() - 1
+	if was, err = s.stream.Reset(ctx, to, reason); err != nil {
+		return 0, 0, err
+	}
+	s.log.Warn("stream reset on the relay", "stream", hex.EncodeToString(s.stat.StreamID[:]), "from", was, "to", to, "reason", reason)
+	return to, was, nil
+}

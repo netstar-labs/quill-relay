@@ -600,3 +600,70 @@ func TestAnAckThatDoesNotCoverTheRequestIsNotAnAcknowledgement(t *testing.T) {
 		}
 	}
 }
+
+// Stream.Append sends until everything is acknowledged: it backs off on a 5xx
+// and says so through OnRetry, halves on a 413, and stops for a refusal that is
+// permanent or a context that ends.
+func TestStreamAppend(t *testing.T) {
+	recs := make([]StreamRecord, 40)
+	for i := range recs {
+		recs[i] = StreamRecord{SourceAt: int64(i), Payload: payloadFor(uint64(100 + i))}
+	}
+	id := [16]byte{9}
+	s := &script{}
+	s.answer = func(n int, req *wire.AppendRequest) (int, map[string]string) {
+		switch {
+		case req.StreamID != id || req.First < 100:
+			panic("the stream's ID or sequences are not the caller's")
+		case n <= 2:
+			return 500, nil
+		case req.Count > 12:
+			return 413, nil
+		}
+		return 200, nil
+	}
+	c := dial(t, serveTLS(t, s), nil)
+	st := c.Stream(testTopic, id)
+	retries := 0
+	st.OnRetry = func(err error, wait time.Duration) {
+		var se *StatusError
+		if !errors.As(err, &se) || se.Status != 500 || wait <= 0 {
+			t.Errorf("OnRetry(%v, %v)", err, wait)
+		}
+		retries++
+	}
+	ack, err := st.Append(context.Background(), 100, recs)
+	if err != nil || ack != (Ack{Accepted: 40, Gap: 0, HWM: 139}) || retries != 2 {
+		t.Fatalf("Append = %+v, %v, after %d retries", ack, err, retries)
+	}
+	var counts []int
+	for _, r := range s.seen() {
+		counts = append(counts, r.count)
+	}
+	if fmt.Sprint(counts) != "[40 40 40 20 10 10 10 10]" {
+		t.Fatalf("request sizes %v", counts)
+	}
+	// The same call again is all duplicates, in the smaller requests it learnt.
+	if ack, err := st.Append(context.Background(), 100, recs[:20]); err != nil || ack != (Ack{Duplicates: 20, HWM: 139}) {
+		t.Fatalf("the same records again: %+v, %v", ack, err)
+	}
+	if ack, err := st.Append(context.Background(), 1, nil); err != nil || ack != (Ack{}) {
+		t.Fatalf("no records: %+v, %v", ack, err)
+	}
+
+	for name, status := range map[string]int{"a permanent refusal": 403, "a single record the relay will not take": 413} {
+		s := &script{answer: func(int, *wire.AppendRequest) (int, map[string]string) { return status, nil }}
+		st := dial(t, serveTLS(t, s), nil).Stream(testTopic, id)
+		var se *StatusError
+		if _, err := st.Append(context.Background(), 1, recs[:1]); !errors.As(err, &se) || se.Status != status || len(s.seen()) != 1 {
+			t.Errorf("%s: %v after %d requests", name, err, len(s.seen()))
+		}
+	}
+	down := &script{answer: func(int, *wire.AppendRequest) (int, map[string]string) { return 503, nil }}
+	st = dial(t, serveTLS(t, down), nil).Stream(testTopic, id)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := st.Append(ctx, 1, recs[:1]); !errors.Is(err, context.DeadlineExceeded) || len(down.seen()) < 2 {
+		t.Errorf("against a relay that is down: %v after %d requests", err, len(down.seen()))
+	}
+}

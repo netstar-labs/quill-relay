@@ -95,6 +95,7 @@ var (
 	errReopening    = errors.New("relay: the topic's log is being reopened")
 	errStorage      = errors.New("relay: storage failure")
 	errLeaseLost    = errors.New("relay: no live lease for that token")
+	errNotRewound   = errors.New("relay: the stream has no mark above that sequence")
 )
 
 // Server is a relay.
@@ -292,6 +293,17 @@ type TopicStat struct {
 	Streams         int         // streams remembered
 	Evicted         uint64      // streams dropped to make room, since the log was last opened
 	Expired         uint64      // streams dropped as unused for StreamTTL, since the log was last opened
+	Resets          []ResetStat // the most recent stream resets, oldest first, since New; at most 16
+}
+
+// ResetStat is one stream reset: an operator's decision that an edge log was
+// restored to an older state (decision 9).
+type ResetStat struct {
+	At        time.Time
+	Principal string
+	StreamID  [16]byte
+	From, To  uint64 // the mark before and after
+	Reason    string
 }
 
 // Stat describes a Server.

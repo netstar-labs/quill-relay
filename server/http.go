@@ -183,6 +183,8 @@ func classify(err error) *refusal {
 		// A storage failure is a 500 whatever it wraps: never a 4xx.
 		r = refuse(http.StatusInternalServerError, wire.CodeStorage, "the relay could not store the request")
 		r.cause = err
+	case errors.Is(err, errNotRewound):
+		r = refuse(http.StatusConflict, wire.CodeNotRewound, "%v", err)
 	case errors.Is(err, errLeaseLost):
 		r = refuse(http.StatusConflict, wire.CodeLeaseLost, "%v", err)
 	case errors.Is(err, quill.ErrInvalidName), errors.Is(err, quill.ErrOffsetRange):
@@ -235,6 +237,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(topic+"/stat", s.route(routes{http.MethodGet: s.handleStat}))
 	mux.Handle(topic+"/offset", s.route(routes{http.MethodGet: s.handleOffset}))
 	mux.Handle(topic+"/streams", s.route(routes{http.MethodGet: s.handleStreams}))
+	mux.Handle(topic+"/streams/{id}/reset", s.route(routes{http.MethodPost: s.handleReset}))
 	mux.Handle(consumer, s.route(routes{http.MethodPost: s.handleRegister, http.MethodDelete: s.handleDelete}))
 	mux.Handle(consumer+"/lease", s.route(routes{http.MethodPost: s.handleLease}))
 	mux.Handle(consumer+"/offset", s.route(routes{http.MethodPut: s.handleCommit}))

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -198,25 +200,119 @@ func (s *Server) handleTopics(c *call) error {
 	return c.json(out)
 }
 
-// handleStreams lists the caller's own streams in a topic. The principal is
-// the authenticated one: there is no way to name another.
+// handleStreams lists the caller's own streams in a topic, or with ?id= the
+// one stream of that ID. The principal is the authenticated one: there is no
+// way to name another.
 func (s *Server) handleStreams(c *call) error {
 	if err := c.allow(OpAppend, "", false); err != nil {
 		return err
 	}
-	t, _, err := c.log()
+	t, log, err := c.log()
 	if err != nil {
 		return err
+	}
+	var only *envelope.StreamID
+	if v := c.r.URL.Query().Get("id"); v != "" {
+		id, err := streamID(v)
+		if err != nil {
+			return err
+		}
+		only = &id
 	}
 	out := wire.StreamsResponse{Streams: []wire.StreamInfo{}}
 	t.mu.Lock()
 	streams := t.table.Of(c.principal)
 	t.mu.Unlock()
 	for _, st := range streams {
-		out.Streams = append(out.Streams, wire.StreamInfo{
+		if only != nil && st.ID != *only {
+			continue
+		}
+		info := wire.StreamInfo{
 			ID: hex.EncodeToString(st.ID[:]), HWM: st.HWM, LastCentral: st.LastCentral, LastSeen: st.LastSeen,
 			GapsTotal: st.GapsTotal, Gaps: st.Gaps, Resets: st.Resets, LastResetAt: st.LastResetAt,
-		})
+		}
+		if only != nil {
+			info.LastSum = lastSum(log, c.principal, &st)
+		}
+		out.Streams = append(out.Streams, info)
 	}
 	return c.json(out)
+}
+
+// streamID parses a stream ID as it appears in a path or a query.
+func streamID(v string) (id envelope.StreamID, err error) {
+	if n, err := hex.Decode(id[:], []byte(v)); err != nil || n != len(id) || len(v) != 2*len(id) {
+		return id, refuse(http.StatusBadRequest, wire.CodeMalformed, "a stream ID is 32 hex digits")
+	}
+	return id, nil
+}
+
+// lastSum is RecordSum of the record a stream's mark names, read back from the
+// log, or "" when that record is not the stream's last stored one (the mark was
+// reset) or is no longer in the log.
+func lastSum(log topicLog, principal string, st *wire.Stream) string {
+	recs, err := log.Read(st.LastCentral, 1)
+	if err != nil || len(recs) != 1 || recs[0].Seq != st.LastCentral {
+		return ""
+	}
+	e, err := envelope.Decode(recs[0].Payload)
+	if err != nil || e.Principal != principal || e.StreamID != st.ID || e.StreamSeq != st.HWM {
+		return ""
+	}
+	return fmt.Sprintf("%08x", wire.RecordSum(e.SourceAt, e.Payload))
+}
+
+// handleReset serves POST …/streams/{id}/reset: lower the mark of one of the
+// caller's own streams, because the edge log it comes from was restored to an
+// older state and the records it now holds above that sequence are new. It is
+// an operator's decision, never a default: it needs a reason, it is logged, it
+// is kept in Stat, and it is durable before it is answered (decision 9).
+func (s *Server) handleReset(c *call) error {
+	if err := c.allow(OpReset, "", false); err != nil {
+		return err
+	}
+	t, _, err := c.log()
+	if err != nil {
+		return err
+	}
+	id, err := streamID(c.r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	req, err := control[wire.ResetRequest](c)
+	if err != nil {
+		return err
+	}
+	if req.Reason == "" || len(req.Reason) > 200 || req.To > wire.MaxStreamSeq {
+		return refuse(http.StatusBadRequest, wire.CodeMalformed, "a reset needs a reason of 1 to 200 bytes and a sequence")
+	}
+	now := s.cfg.now()
+	t.mu.Lock()
+	var before int64
+	if st := t.table.Get(c.principal, id); st != nil {
+		before = st.LastResetAt
+	}
+	was, ok := t.table.Reset(c.principal, id, req.To, now.Unix())
+	if !ok {
+		t.mu.Unlock()
+		return errNotRewound
+	}
+	t.dirty = true
+	t.mu.Unlock()
+	// Durable before it is answered: a reset that a crash undid would be asked
+	// for again, but one that was half-kept would not be noticed.
+	if err := t.checkpointNow(); err != nil {
+		t.mu.Lock()
+		t.table.Undo(c.principal, id, req.To, now.Unix(), was, before)
+		t.mu.Unlock()
+		return fmt.Errorf("%w: the reset could not be made durable: %w", errStorage, err)
+	}
+	t.mu.Lock()
+	if len(t.resets) == 16 {
+		t.resets = slices.Delete(t.resets, 0, 1)
+	}
+	t.resets = append(t.resets, ResetStat{At: now, Principal: c.principal, StreamID: id, From: was, To: req.To, Reason: req.Reason})
+	t.mu.Unlock()
+	s.log.Warn("stream reset", "topic", t.name, "principal", c.principal, "stream", hex.EncodeToString(id[:]), "from", was, "to", req.To, "reason", req.Reason)
+	return c.json(wire.ResetResponse{HWM: req.To, Was: was})
 }

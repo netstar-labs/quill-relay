@@ -2,8 +2,10 @@ package wire
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 )
 
@@ -95,6 +97,32 @@ type StreamInfo struct {
 	Gaps        []Gap  `json:"gaps,omitempty"`
 	Resets      uint64 `json:"resets,omitempty"`
 	LastResetAt int64  `json:"last_reset_at,omitempty"`
+	// LastSum is RecordSum of the stream's record at HWM, as eight hex digits. It
+	// is present only when one stream was asked for by id and that record is
+	// still in the topic's log.
+	LastSum string `json:"last_sum,omitempty"`
+}
+
+// RecordSum is the check a shipper and the relay each compute over a record,
+// to tell whether the record the relay stored last on a stream is the one the
+// edge log holds at that sequence: CRC-32C of the source time as eight
+// big-endian bytes followed by the payload.
+func RecordSum(sourceAt int64, payload []byte) uint32 {
+	var at [8]byte
+	binary.BigEndian.PutUint64(at[:], uint64(sourceAt))
+	return crc32.Update(crc32.Checksum(at[:], castagnoli), castagnoli, payload)
+}
+
+// ResetRequest is the body of POST …/streams/{id}/reset.
+type ResetRequest struct {
+	To     uint64 `json:"to"`     // the stream's new high-water mark, below the present one
+	Reason string `json:"reason"` // why, for the relay's log; 1 to 200 bytes
+}
+
+// ResetResponse answers a reset.
+type ResetResponse struct {
+	HWM uint64 `json:"hwm"` // the mark now
+	Was uint64 `json:"was"` // the mark before
 }
 
 // StreamsResponse answers GET …/streams.

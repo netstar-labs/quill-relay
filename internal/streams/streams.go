@@ -180,3 +180,30 @@ func (t *Table) Of(principal string) []wire.Stream {
 	slices.SortFunc(out, func(a, b wire.Stream) int { return bytes.Compare(a.ID[:], b.ID[:]) })
 	return out
 }
+
+// Reset lowers a stream's mark to to, after an operator decided that the
+// edge log it comes from was restored to an older state (decision 9). It
+// refuses, returning ok false, a stream the table does not hold and a mark that
+// is not above to. It returns the mark as it was.
+func (t *Table) Reset(principal string, id envelope.StreamID, to uint64, at int64) (was uint64, ok bool) {
+	s := t.Get(principal, id)
+	if s == nil || s.HWM <= to {
+		return 0, false
+	}
+	was = s.HWM
+	s.HWM = to
+	s.Resets++
+	s.LastResetAt = at
+	s.Touch(at)
+	return was, true
+}
+
+// Undo reverses the Reset to to made at at, which could not be made durable,
+// unless the stream has changed since.
+func (t *Table) Undo(principal string, id envelope.StreamID, to uint64, at int64, was uint64, lastResetAt int64) {
+	if s := t.Get(principal, id); s != nil && s.HWM == to && s.LastResetAt == at && s.Resets > 0 {
+		s.HWM = was
+		s.Resets--
+		s.LastResetAt = lastResetAt
+	}
+}

@@ -72,7 +72,7 @@ taken from the authenticated connection and never from a header or a body.
 | `POST /v1/topics/{topic}/consumers/{name}/lease` | Take, renew or release a lease | [Consumers](#consumers) |
 | `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit, or seek by time; needs the lease | [Consumers](#consumers) |
 | `POST`, `DELETE /v1/topics/{topic}/consumers/{name}` | Register, delete | [Consumers](#consumers) |
-| `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's mark after a rewind | Phase 5 |
+| `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's mark after a rewind | [Streams and reset](#streams-and-reset) |
 | `POST /v1/enrol`, `POST /v1/keys/rotate` | Enrolment and key rotation | Phase 6 |
 
 **JSON bodies.** A request body is at most 4096 bytes and is decoded strictly: one object, known fields only,
@@ -187,6 +187,33 @@ the waiting reads, which have their own two limits (16 for a principal, 256 over
 | `GET …/offset?time=<Unix seconds>` | `{"offset":42}`: the first central sequence stored at or after that time |
 | `GET /v1/topics` | `{"topics":["audit","events"]}`: the topics the principal may append to or read, sorted |
 | `GET …/streams` | The caller's streams in the topic, for a principal that may append to it: `{"streams":[{"id":"<32 hex digits>","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`, with `resets` and `last_reset_at` when a stream has any. The principal is the authenticated one; no parameter names another |
+
+## Streams and reset
+
+`GET …/streams?id=<32 hex digits>` returns the one stream of that ID, if the caller has it, and adds
+`"last_sum":"<8 hex digits>"`: the check of the record the relay stored at the stream's mark. The check is
+CRC-32C (Castagnoli) of the record's source time as eight big-endian bytes followed by its payload. It is
+absent when that record is no longer in the topic's log, and after a reset, when the record at the mark is
+not the last one stored.
+
+A sender whose records come from a log (a shipper) uses the mark and the check to tell that its log was
+**rewound**, that is, restored to an older state: the relay's mark is above the log's head, or the log's
+record at the mark does not have that check. A rewound sender must not send: its sequences at or below the mark
+would be skipped as duplicates although they are other records.
+
+**`POST …/streams/{id}/reset`**, body `{"to":40,"reason":"edge restored from backup"}`, lowers the mark of the
+caller's own stream `id` to `to`. Records the stream sends above `to` are then stored as new; records at or
+below it are still duplicates. `reason` is 1 to 200 bytes and is written to the relay's log with the principal,
+the stream and both marks. The reset is durable before it is answered. The answer is `{"hwm":40,"was":100}`.
+
+| Refusal | When |
+|---|---|
+| 409 `not_rewound` | The caller has no such stream, or its mark is not above `to` |
+| 403 `forbidden` | The principal may not reset |
+| 400 `malformed` | No reason, a reason over 200 bytes, a stream ID that is not 32 hex digits |
+
+After a reset the topic's log holds two records with the same stream sequence for every sequence the stream
+sends again: one from before the rewind and one from after. A reader tells them apart by central sequence.
 
 ## Consumers
 
@@ -334,3 +361,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-13 | Text only, no byte changed: `resets` counts every fall in a stream's sequence, whatever caused it (owner's sign-off after phase 2) |
 | 2026-11-13 | Phase 3. Codes added: `unknown_route`, `method_not_allowed`. `Retry-After` values, the order of checks, and the rule for a status outside the table stated |
 | 2026-11-13 | Phase 4. Reading and Consumers specified: the read parameters, the JSON bodies, the `Relay-Lease` header. Code added: `consumer_ahead` |
+| 2026-11-13 | Phase 5. Streams and reset specified: `?id=`, `last_sum`, the reset body and its refusals |

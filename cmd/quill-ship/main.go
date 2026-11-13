@@ -1,0 +1,92 @@
+// Command quill-ship delivers one edge quill log to a relay.
+//
+//	quill-ship run   -dir DIR -relay https://HOST:PORT -topic TOPIC [-consumer NAME] [-batch-bytes N]
+//	quill-ship reset -dir DIR -relay https://HOST:PORT -topic TOPIC [-consumer NAME] -reason TEXT
+//
+// run ships until it is interrupted. It exits 3 if the edge log was restored
+// to an older state: it then ships nothing until reset has been run, which is
+// an operator's decision and is logged on both hosts.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/ship"
+)
+
+// The exit statuses.
+const (
+	exitOK      = 0
+	exitError   = 1
+	exitUsage   = 2
+	exitRewound = 3
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	usage := func() int {
+		fmt.Fprintln(stderr, "usage: quill-ship run|reset -dir DIR -relay https://HOST:PORT -topic TOPIC [-consumer NAME] [-batch-bytes N] [-reason TEXT]")
+		return exitUsage
+	}
+	if len(args) == 0 || (args[0] != "run" && args[0] != "reset") {
+		return usage()
+	}
+	verb := args[0]
+	fs := flag.NewFlagSet("quill-ship "+verb, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var (
+		dir      = fs.String("dir", "", "the edge log's directory")
+		relay    = fs.String("relay", "", "the relay's address, https://host:port")
+		topic    = fs.String("topic", "", "the relay topic to deliver to")
+		consumer = fs.String("consumer", ship.DefaultConsumer, "the shipper's consumer name in the edge log")
+		batch    = fs.Int("batch-bytes", ship.DefaultBatchBytes, "the size after which one batch stops")
+		reason   = fs.String("reason", "", "reset: why the stream is reset; it is logged on the relay")
+	)
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || *dir == "" || *relay == "" || *topic == "" || (verb == "reset" && *reason == "") {
+		return usage()
+	}
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	fail := func(err error) int {
+		logger.Error(verb+" failed", "err", err)
+		if errors.Is(err, ship.ErrRewound) {
+			return exitRewound
+		}
+		return exitError
+	}
+	c, err := client.Dial(client.Options{Endpoint: *relay})
+	if err != nil {
+		return fail(err)
+	}
+	defer c.Close()
+	s, err := ship.Open(ship.Config{Dir: *dir, Client: c, Topic: *topic, Consumer: *consumer, BatchBytes: *batch, Logger: logger})
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	if verb == "reset" {
+		to, was, err := s.Reset(ctx, *reason)
+		if err != nil {
+			return fail(err)
+		}
+		logger.Info("reset done; run can ship again", "from", was, "to", to)
+		return exitOK
+	}
+	if err := s.Run(ctx); err != nil {
+		return fail(err)
+	}
+	return exitOK
+}

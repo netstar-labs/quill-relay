@@ -142,3 +142,31 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 		t.Fatalf("over-limit load: len %d", small.Len())
 	}
 }
+
+func TestResetAndUndo(t *testing.T) {
+	tb := New(4, 3600)
+	tb.Advance("p", id(1), 1, 100, 1, 10)
+	for name, to := range map[string]uint64{"the mark itself": 100, "above the mark": 101} {
+		if _, ok := tb.Reset("p", id(1), to, 20); ok {
+			t.Errorf("a reset to %s was allowed", name)
+		}
+	}
+	if _, ok := tb.Reset("p", id(2), 5, 20); ok {
+		t.Error("a reset of an unknown stream was allowed")
+	}
+	was, ok := tb.Reset("p", id(1), 0, 20)
+	if s := tb.Get("p", id(1)); !ok || was != 100 || s.HWM != 0 || s.Resets != 1 || s.LastResetAt != 20 || s.LastCentral != 100 {
+		t.Fatalf("a reset to 0: %d, %v, %+v", was, ok, s.Stream)
+	}
+	// An undo that names another reset, or comes after the stream moved, does nothing.
+	tb.Undo("p", id(1), 5, 20, 100, 0)
+	tb.Undo("p", id(1), 0, 21, 100, 0)
+	tb.Undo("p", id(9), 0, 20, 100, 0)
+	if s := tb.Get("p", id(1)); s.HWM != 0 || s.Resets != 1 {
+		t.Fatalf("an undo of another reset changed the stream: %+v", s.Stream)
+	}
+	tb.Undo("p", id(1), 0, 20, 100, 0)
+	if s := tb.Get("p", id(1)); s.HWM != 100 || s.Resets != 0 || s.LastResetAt != 0 {
+		t.Fatalf("after the undo: %+v", s.Stream)
+	}
+}

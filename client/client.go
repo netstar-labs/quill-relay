@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/netstar-labs/quill-relay/internal/testhook"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -181,6 +182,8 @@ func Dial(opt Options) (*Client, error) {
 	tr.TLSClientConfig = &tls.Config{}
 	if opt.tlsConfig != nil {
 		tr.TLSClientConfig = opt.tlsConfig.Clone()
+	} else if testhook.RootCAs != nil {
+		tr.TLSClientConfig.RootCAs = testhook.RootCAs
 	}
 	tr.TLSClientConfig.MinVersion = tls.VersionTLS13
 	tr.Proxy = nil // the relay is reached directly; a proxy would end the TLS session somewhere else
@@ -316,4 +319,38 @@ func permanent(err error) bool {
 func (c *Client) Topics() ([]string, error) {
 	resp, err := control[wire.TopicsResponse](c, context.Background(), http.MethodGet, "/v1/topics", nil, "", nil)
 	return resp.Topics, err
+}
+
+// postAppend sends one append request, already encoded, carrying n records
+// from stream sequence first, and returns its ack. A refusal is a *StatusError.
+// A 200 whose body is not an ack of exactly this request acknowledges nothing,
+// and is an error worth retrying.
+func (c *Client) postAppend(ctx context.Context, topic string, body []byte, first uint64, n int) (wire.Ack, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.opt.RequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/topics/"+url.PathEscape(topic)+"/append", bytes.NewReader(body))
+	if err != nil {
+		return wire.Ack{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return wire.Ack{}, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxErrorBody+1))
+	if err != nil {
+		return wire.Ack{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return wire.Ack{}, c.statusError(resp, answer)
+	}
+	ack, err := wire.DecodeAck(answer)
+	if err == nil && (ack.Accepted+ack.Duplicates != uint64(n) || ack.HWM < first+uint64(n)-1) {
+		err = fmt.Errorf("the ack %+v does not cover sequences %d to %d", ack, first, first+uint64(n)-1)
+	}
+	if err != nil {
+		return wire.Ack{}, fmt.Errorf("relay client: unusable answer: %w", err)
+	}
+	return ack, nil
 }
