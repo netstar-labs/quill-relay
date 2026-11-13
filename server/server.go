@@ -94,6 +94,7 @@ var (
 	errStreamsFull  = errors.New("relay: the principal's stream table is full and no stream is idle")
 	errReopening    = errors.New("relay: the topic's log is being reopened")
 	errStorage      = errors.New("relay: storage failure")
+	errLeaseLost    = errors.New("relay: no live lease for that token")
 )
 
 // Server is a relay.
@@ -106,7 +107,10 @@ type Server struct {
 	cancel context.CancelFunc
 	bg     sync.WaitGroup // the checkpointer and any reopen in progress
 
-	slots        slots
+	slots        slots           // requests being served
+	waiting      slots           // reads waiting for records
+	ctxQuit      context.Context // cancelled when Close begins: waiting reads answer at once
+	quitNow      context.CancelFunc
 	budget       budget
 	connsRefused atomic.Uint64
 
@@ -185,11 +189,13 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}, refusals: map[string]uint64{}}
+	s.ctxQuit, s.quitNow = context.WithCancel(context.Background())
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	for _, tc := range cfg.Topics {
 		t := newTopic(s, tc)
 		if err := t.load(); err != nil {
 			s.cancel()
+			s.quitNow()
 			for _, opened := range s.topics {
 				opened.close()
 			}
@@ -256,6 +262,7 @@ func (s *Server) Close() error {
 	s.closed = true
 	servers := s.servers
 	s.mu.Unlock()
+	s.quitNow()
 	// Requests in flight get the drain period to finish; then their connections are cut.
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.drain)
 	for _, srv := range servers {

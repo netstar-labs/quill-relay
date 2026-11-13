@@ -1,0 +1,286 @@
+package server
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"net/http"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/codec"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// lease is one remote client's exclusive hold on a named consumer (decision
+// 12). While it lives, the relay holds the quill consumer's handle, and with it
+// the consumer's lock; when it ends, the handle is closed.
+type lease struct {
+	principal string
+	token     string
+	expires   time.Time
+	consumer  topicConsumer
+	timer     *time.Timer
+}
+
+// The lease table of a topic is t.leases, under t.lmu, which also covers every
+// use of a lease's consumer handle: a commit and an expiry never overlap.
+
+// endLocked ends a lease. The caller holds t.lmu.
+func (t *topic) endLocked(name string, l *lease) {
+	l.timer.Stop()
+	delete(t.leases, name)
+	if err := l.consumer.Close(); err != nil {
+		t.s.log.Warn("closing a consumer", "topic", t.name, "consumer", name, "err", err)
+	}
+}
+
+// dropLeases ends every lease of the topic: its log is going away, and the
+// handles with it. The holders are told lease_lost and take their leases again.
+func (t *topic) dropLeases() {
+	t.lmu.Lock()
+	defer t.lmu.Unlock()
+	for name, l := range t.leases {
+		t.endLocked(name, l)
+	}
+}
+
+// expire ends a lease whose time has come. A renewal may have moved the time
+// since the timer was set; then the timer is set again.
+func (t *topic) expire(name string, l *lease) {
+	t.lmu.Lock()
+	defer t.lmu.Unlock()
+	if t.leases[name] != l {
+		return
+	}
+	if left := l.expires.Sub(t.s.cfg.now()); left > 0 {
+		l.timer.Reset(left)
+		return
+	}
+	t.endLocked(name, l)
+}
+
+// held returns the live lease on name that token and principal hold, renewed,
+// or errLeaseLost. The caller holds t.lmu.
+func (t *topic) heldLocked(c *call, name string) (*lease, error) {
+	l := t.leases[name]
+	token := c.r.Header.Get(wire.LeaseHeader)
+	if l == nil || l.principal != c.principal || subtle.ConstantTimeCompare([]byte(l.token), []byte(token)) != 1 ||
+		!t.s.cfg.now().Before(l.expires) {
+		return nil, errLeaseLost
+	}
+	l.expires = t.s.cfg.now().Add(t.s.cfg.Limits.Lease)
+	return l, nil
+}
+
+// renew renews the lease a read was made under.
+func (t *topic) renew(c *call, name string) error {
+	t.lmu.Lock()
+	defer t.lmu.Unlock()
+	_, err := t.heldLocked(c, name)
+	return err
+}
+
+func (t *topic) leaseResponse(l *lease) (wire.LeaseResponse, error) {
+	lag, err := l.consumer.Lag()
+	return wire.LeaseResponse{
+		Token: l.token, TTLMillis: t.s.cfg.Limits.Lease.Milliseconds(),
+		Offset: l.consumer.Offset(), Lag: lag, Protected: l.consumer.Protected(),
+	}, err
+}
+
+// consumerName returns the route's consumer name, or the refusal if it is not one.
+func consumerName(c *call) (string, error) {
+	name := c.r.PathValue("name")
+	if !codec.ValidName(name) {
+		return "", refuse(http.StatusBadRequest, wire.CodeMalformed, "consumer name: 1 to 200 characters of [a-z0-9_-], no leading underscore")
+	}
+	return name, nil
+}
+
+// handleLease serves POST …/consumers/{name}/lease: take, renew or release.
+func (s *Server) handleLease(c *call) error {
+	name, err := consumerName(c)
+	if err != nil {
+		return err
+	}
+	req, err := control[wire.LeaseRequest](c)
+	if err != nil {
+		return err
+	}
+	opts := quill.ConsumerOptions{Rewind: req.Rewind}
+	switch req.Protect {
+	case "":
+	case wire.ProtectOn:
+		opts.Protect = quill.ProtectOn
+	case wire.ProtectOff:
+		opts.Protect = quill.ProtectOff
+	default:
+		return refuse(http.StatusBadRequest, wire.CodeMalformed, "protect is %q or %q", wire.ProtectOn, wire.ProtectOff)
+	}
+	if err := c.allow(OpConsume, name, req.Protect != ""); err != nil {
+		return err
+	}
+	t, log, err := c.log()
+	if err != nil {
+		return err
+	}
+	t.lmu.Lock()
+	defer t.lmu.Unlock()
+	now := s.cfg.now()
+	if c.r.Header.Get(wire.LeaseHeader) != "" {
+		l, err := t.heldLocked(c, name)
+		if err != nil {
+			return err
+		}
+		if req.Release {
+			t.endLocked(name, l)
+			return c.json(wire.LeaseResponse{})
+		}
+		resp, err := t.leaseResponse(l)
+		if err != nil {
+			return err
+		}
+		return c.json(resp)
+	}
+	if l := t.leases[name]; l != nil {
+		if now.Before(l.expires) {
+			held := refuse(http.StatusConflict, wire.CodeLeaseHeld, "the consumer is leased")
+			held.body.Expires = l.expires.Unix() + 1 // whole seconds, never early
+			return held
+		}
+		t.endLocked(name, l) // its time has come and the timer has not run yet
+	}
+	mine := 0
+	for _, l := range t.leases {
+		if l.principal == c.principal {
+			mine++
+		}
+	}
+	if mine >= s.cfg.Limits.LeasesPerPrincipal {
+		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", s.cfg.Limits.LeasesPerPrincipal)
+	}
+	consumer, err := log.Consumer(name, opts)
+	if err != nil {
+		return err
+	}
+	var raw [16]byte
+	rand.Read(raw[:])
+	l := &lease{principal: c.principal, token: hex.EncodeToString(raw[:]), expires: now.Add(s.cfg.Limits.Lease), consumer: consumer}
+	l.timer = time.AfterFunc(s.cfg.Limits.Lease, func() { t.expire(name, l) })
+	if t.leases == nil {
+		t.leases = map[string]*lease{}
+	}
+	t.leases[name] = l
+	resp, err := t.leaseResponse(l)
+	if err != nil {
+		t.endLocked(name, l)
+		return err
+	}
+	return c.json(resp)
+}
+
+// handleCommit serves PUT …/consumers/{name}/offset: commit an offset, or seek
+// to a time. It needs the lease.
+func (s *Server) handleCommit(c *call) error {
+	name, err := consumerName(c)
+	if err != nil {
+		return err
+	}
+	if err := c.allow(OpConsume, name, false); err != nil {
+		return err
+	}
+	t, _, err := c.log()
+	if err != nil {
+		return err
+	}
+	req, err := control[wire.CommitRequest](c)
+	if err != nil {
+		return err
+	}
+	if (req.Next == 0) == (req.Time == nil) {
+		return refuse(http.StatusBadRequest, wire.CodeMalformed, "give exactly one of next and time")
+	}
+	t.lmu.Lock()
+	defer t.lmu.Unlock()
+	l, err := t.heldLocked(c, name)
+	if err != nil {
+		return err
+	}
+	if req.Time != nil {
+		err = l.consumer.SeekToTime(time.Unix(*req.Time, 0))
+	} else {
+		err = l.consumer.Commit(req.Next)
+	}
+	if err != nil {
+		return err
+	}
+	lag, err := l.consumer.Lag()
+	if err != nil {
+		return err
+	}
+	return c.json(wire.OffsetResponse{Offset: l.consumer.Offset(), Lag: lag})
+}
+
+// handleRegister serves POST …/consumers/{name}: create the consumer if it is
+// not there, protected if asked, without taking its lease.
+func (s *Server) handleRegister(c *call) error {
+	return s.unleased(c, true, func(log topicLog, name string, protect bool) error {
+		opts := quill.ConsumerOptions{}
+		if protect {
+			opts.Protect = quill.ProtectOn
+		}
+		consumer, err := log.Consumer(name, opts)
+		if err != nil {
+			return err
+		}
+		resp := wire.ConsumerResponse{Offset: consumer.Offset(), Protected: consumer.Protected()}
+		if err := consumer.Close(); err != nil {
+			return err
+		}
+		return c.json(resp)
+	})
+}
+
+// handleDelete serves DELETE …/consumers/{name}.
+func (s *Server) handleDelete(c *call) error {
+	return s.unleased(c, false, func(log topicLog, name string, _ bool) error {
+		if err := log.DeleteConsumer(name); errors.Is(err, fs.ErrNotExist) {
+			return refuse(http.StatusNotFound, wire.CodeUnknownConsumer, "no such consumer")
+		} else if err != nil {
+			return err
+		}
+		return c.json(struct{}{})
+	})
+}
+
+// unleased runs do on a consumer nobody holds a lease on.
+func (s *Server) unleased(c *call, body bool, do func(log topicLog, name string, protect bool) error) error {
+	name, err := consumerName(c)
+	if err != nil {
+		return err
+	}
+	var req wire.RegisterRequest
+	if body {
+		if req, err = control[wire.RegisterRequest](c); err != nil {
+			return err
+		}
+	}
+	if err := c.allow(OpConsume, name, req.Protect); err != nil {
+		return err
+	}
+	t, log, err := c.log()
+	if err != nil {
+		return err
+	}
+	t.lmu.Lock()
+	defer t.lmu.Unlock()
+	if l := t.leases[name]; l != nil && s.cfg.now().Before(l.expires) {
+		held := refuse(http.StatusConflict, wire.CodeLeaseHeld, "the consumer is leased")
+		held.body.Expires = l.expires.Unix() + 1
+		return held
+	}
+	return do(log, name, req.Protect)
+}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,11 +30,14 @@ type allowAll struct{}
 
 func (allowAll) Authorize(server.Access) bool { return true }
 
-// relay is a real relay behind a TLS test server.
+// relay is a real relay behind a TLS test server. It can be stopped and
+// started again on the same root and the same address.
 type relay struct {
 	root string
+	cfg  server.Config
 	srv  *server.Server
 	ts   *httptest.Server
+	h    atomic.Pointer[http.Handler]
 }
 
 func relayConfig(root string) server.Config {
@@ -47,19 +51,46 @@ func relayConfig(root string) server.Config {
 
 // startRelay runs a real relay. wrap, if given, sits in front of its handler.
 func startRelay(t testing.TB, wrap func(http.Handler) http.Handler) *relay {
+	return startRelayWith(t, nil, wrap)
+}
+
+// startRelayWith is startRelay with the configuration edited first.
+func startRelayWith(t testing.TB, edit func(*server.Config), wrap func(http.Handler) http.Handler) *relay {
 	t.Helper()
 	r := &relay{root: filepath.Join(t.TempDir(), "root")}
-	var err error
-	if r.srv, err = server.New(relayConfig(r.root)); err != nil {
-		t.Fatal(err)
+	r.cfg = relayConfig(r.root)
+	if edit != nil {
+		edit(&r.cfg)
 	}
-	h := r.srv.Handler()
+	r.start(t)
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { (*r.h.Load()).ServeHTTP(w, req) })
 	if wrap != nil {
 		h = wrap(h)
 	}
 	r.ts = serveTLS(t, h)
 	t.Cleanup(func() { r.srv.Close() })
 	return r
+}
+
+// start opens the relay on its root. After stop, it is a restart: the leases
+// are gone and everything else is as the disk has it.
+func (r *relay) start(t testing.TB) {
+	t.Helper()
+	srv, err := server.New(r.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	r.srv = srv
+	r.h.Store(&h)
+}
+
+// stop closes the relay. Until start, its address answers 503.
+func (r *relay) stop(t testing.TB) {
+	t.Helper()
+	if err := r.srv.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func serveTLS(t testing.TB, h http.Handler) *httptest.Server {

@@ -26,6 +26,7 @@ const (
 	CodeMethodNotAllowed = "method_not_allowed" // 405
 	CodeLeaseHeld        = "lease_held"         // 409, with Expires
 	CodeLeaseLost        = "lease_lost"         // 409
+	CodeConsumerAhead    = "consumer_ahead"     // 409
 	CodeNotRewound       = "not_rewound"        // 409
 	CodeTooLarge         = "too_large"          // 413
 	CodeGap              = "gap"                // 416, with From and To

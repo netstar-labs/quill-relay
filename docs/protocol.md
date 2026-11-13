@@ -5,8 +5,9 @@ version 1. Every byte layout here is frozen by a golden test (`envelope/envelope
 `internal/wire/golden_test.go`) whose expected bytes were derived from this text, not from the code. A layout
 changes only with a new version number, a golden-test update and a note in [Changes](#changes).*
 
-*The formats are complete. The routes are specified as the build reaches them: a route marked **(phase N)**
-has its path, purpose and statuses fixed here, and its parameters and JSON bodies are added in that phase.*
+*The formats are complete. The routes are specified as the build reaches them: a route marked **Phase N** in
+the table under Transport has its path and purpose fixed here, and its parameters and JSON bodies are added in
+that phase.*
 
 ## Conventions
 
@@ -63,16 +64,20 @@ taken from the authenticated connection and never from a header or a body.
 
 | Method and path | Purpose | Specified |
 |---|---|---|
-| `POST /v1/topics/{topic}/append` | Append a batch on one stream | Below |
-| `GET /v1/topics/{topic}/records` | Read from a central sequence, optionally waiting | Response below; parameters phase 4 |
-| `GET /v1/topics/{topic}/head`, `/stat`, `/offset` | As quill's `Head`, `Stat`, `OffsetForTime` | Phase 4 |
-| `GET /v1/topics` | The topics this principal may see | Phase 4 |
-| `GET /v1/topics/{topic}/streams` | The caller's own streams: marks and gaps | Phase 4 |
-| `POST /v1/topics/{topic}/consumers/{name}/lease` | Take or renew a lease | Phase 4 |
-| `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit; needs the lease | Phase 4 |
-| `POST`, `DELETE /v1/topics/{topic}/consumers/{name}` | Register, delete | Phase 4 |
+| `POST /v1/topics/{topic}/append` | Append a batch on one stream | [Append](#append) |
+| `GET /v1/topics/{topic}/records` | Read from a central sequence, optionally waiting | [Reading](#reading) |
+| `GET /v1/topics/{topic}/head`, `/stat`, `/offset` | As quill's `Head`, `Stat`, `OffsetForTime` | [Reading](#reading) |
+| `GET /v1/topics` | The topics this principal may see | [Reading](#reading) |
+| `GET /v1/topics/{topic}/streams` | The caller's own streams: marks and gaps | [Reading](#reading) |
+| `POST /v1/topics/{topic}/consumers/{name}/lease` | Take, renew or release a lease | [Consumers](#consumers) |
+| `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit, or seek by time; needs the lease | [Consumers](#consumers) |
+| `POST`, `DELETE /v1/topics/{topic}/consumers/{name}` | Register, delete | [Consumers](#consumers) |
 | `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's mark after a rewind | Phase 5 |
 | `POST /v1/enrol`, `POST /v1/keys/rotate` | Enrolment and key rotation | Phase 6 |
+
+**JSON bodies.** A request body is at most 4096 bytes and is decoded strictly: one object, known fields only,
+nothing after it. In an answer the relay may add fields within `/v1`, and a client ignores those it does not
+know. Integers are JSON numbers; a client must read them as 64-bit integers, not as floating point.
 
 ## Append
 
@@ -153,6 +158,76 @@ Worked example: the two envelopes above at central 1000 (time 1700000001) and 10
 01 02   e8 07  82 c4 9f d5 0c  25  <the 37-byte envelope>   e9 07  84 c4 9f d5 0c  15  <the 21-byte envelope>
 ```
 
+## Reading
+
+`GET /v1/topics/{topic}/records?from=&limit=&max_bytes=&wait=`
+
+| Parameter | Meaning |
+|---|---|
+| `from` | The first central sequence wanted, from 1. Required |
+| `limit` | The most records to return. Absent or 0: the relay's limit (10,000 by default) |
+| `max_bytes` | The answer stops once its frames reach this size, after at least one record. Absent: the relay's limit (4 MiB) |
+| `wait` | Milliseconds to wait for a record at `from` if there is none. Absent or 0: do not wait |
+| `consumer` | The read is made under that consumer's lease, whose token is in the `Relay-Lease` header, and renews it |
+
+`limit`, `max_bytes` and `wait` above the relay's limits (the wait limit is 30 s) are **cut to them, not
+refused**. The answer is [record frames](#record-frames-version-1). It holds no records when `from` is past
+the head and no wait was asked, or the wait ran out, or the relay is shutting down; a client that follows a
+topic asks again. If the record at `from` is unavailable the answer is 416 `gap`. Records before a gap are
+returned without it; the next read, starting at the gap, gets the 416.
+
+A read that is waiting holds no request slot, so waiting readers do not keep appends out. It holds a place among
+the waiting reads, which have their own two limits (16 for a principal, 256 overall), refused as 429 and 503
+`busy`.
+
+| Route | Answer |
+|---|---|
+| `GET …/head` | `{"head":1001}`: the last durable central sequence, 0 if none |
+| `GET …/stat` | `{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"holes":[{"from":6,"to":6}],"dedup_incomplete":true}`. `first` is the first retained sequence; `holes` and `dedup_incomplete` are absent when there are none and when it is false |
+| `GET …/offset?time=<Unix seconds>` | `{"offset":42}`: the first central sequence stored at or after that time |
+| `GET /v1/topics` | `{"topics":["audit","events"]}`: the topics the principal may append to or read, sorted |
+| `GET …/streams` | The caller's streams in the topic, for a principal that may append to it: `{"streams":[{"id":"<32 hex digits>","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`, with `resets` and `last_reset_at` when a stream has any. The principal is the authenticated one; no parameter names another |
+
+## Consumers
+
+A consumer is a name, a committed offset (the next central sequence to read) and a protection flag, kept as an
+ordinary quill consumer in the topic's log. A remote client uses one through a **lease**: an exclusive hold,
+identified by a token, that ends 30 s (the relay's setting) after the last request made under it. While a lease
+lives the relay holds the quill consumer's lock, so no other client and no process on the relay host can take
+the consumer; when it ends the lock is released. Leases are not stored: a relay restart ends them all.
+
+Every request under a lease carries the token in the header `Relay-Lease`.
+
+**`POST …/consumers/{name}/lease`**, body `{"protect":"on","rewind":true}`, every field optional:
+
+- **Without the header** it takes the lease, creating the consumer at the first retained sequence if it does
+  not exist. `protect` is `"on"` or `"off"` to set the flag, and absent to leave it. `rewind` takes a consumer
+  whose offset is above the head, so that it can be committed back.
+- **With the header** it renews the lease, or with `{"release":true}` gives it up.
+
+The answer is `{"token":"<32 hex digits>","ttl_ms":30000,"offset":7,"lag":3,"protected":true}`; `lag` is
+`head + 1 − offset`. A release answers the same object with empty values.
+
+**`PUT …/consumers/{name}/offset`**, body `{"next":42}` to commit that offset, or `{"time":1700000000}` to
+commit the first sequence at or after that time; exactly one of the two. The answer is
+`{"offset":42,"lag":8}`. A commit has quill's durability: it survives a relay crash, and after the relay host's
+operating system crashes it may roll back, never forward.
+
+**`POST …/consumers/{name}`**, body `{"protect":true}`, creates the consumer if it does not exist, sets the
+flag if `protect` is true and leaves it otherwise, and takes no lease. The answer is
+`{"offset":1,"protected":true}`. **`DELETE …/consumers/{name}`** removes it. Neither is allowed while the
+consumer is leased.
+
+| Refusal | When |
+|---|---|
+| 409 `lease_held` | Taking, registering or deleting a consumer that is leased; `expires` says until when. Also a consumer that a process on the relay host holds, with no `expires` |
+| 409 `lease_lost` | A request under a token that is not the live lease's: it ended, the relay restarted, or the token is another principal's or another consumer's |
+| 409 `consumer_ahead` | Taking a consumer whose offset is above the head, without `rewind` |
+| 404 `unknown_consumer` | Deleting a consumer that does not exist |
+| 400 `malformed` | A name that is not a name; a commit outside the first retained sequence to head + 1; both or neither of `next` and `time` |
+| 429 `principal_busy` | More than 64 leases for one principal on one topic |
+| 403 `forbidden` | The principal may not use that consumer name, or may not change protection |
+
 ## Errors
 
 Every answer that is not a success has a JSON body:
@@ -188,14 +263,15 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 405 | `method_not_allowed` | The path exists, for another method; `Allow` names it | Permanent |
 | 409 | `lease_held` | Another client holds the consumer's lease; `expires` says until when | Retry after `expires`, or give up |
 | 409 | `lease_lost` | A commit without a live lease | Take the lease again |
+| 409 | `consumer_ahead` | A consumer whose offset is above the head, taken without `rewind` | Take it with `rewind`, and commit it back |
 | 409 | `not_rewound` | A reset whose preconditions do not hold | Permanent |
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
-| 429 | `principal_busy` | The principal has too many requests in flight | Retry with backoff |
+| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, or leases | Retry with backoff |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
-| 503 | `busy` | The relay has too many requests in flight, or is shutting down. `Retry-After: 1` | Retry after `Retry-After` |
+| 503 | `busy` | The relay has too many requests in flight or reads waiting, or is shutting down. `Retry-After: 1` | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
-| 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1` | Retry after `Retry-After` |
+| 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
 
 Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date, and need not wait
 longer than five minutes whatever it says. A status that is not in the table is permanent if it is 4xx, retried
@@ -257,3 +333,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-13 | Wire version 1, envelope version 1 and checkpoint version 1 specified and frozen |
 | 2026-11-13 | Text only, no byte changed: `resets` counts every fall in a stream's sequence, whatever caused it (owner's sign-off after phase 2) |
 | 2026-11-13 | Phase 3. Codes added: `unknown_route`, `method_not_allowed`. `Retry-After` values, the order of checks, and the rule for a status outside the table stated |
+| 2026-11-13 | Phase 4. Reading and Consumers specified: the read parameters, the JSON bodies, the `Relay-Lease` header. Code added: `consumer_ahead` |

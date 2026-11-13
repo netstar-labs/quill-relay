@@ -1,0 +1,81 @@
+package wire
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+)
+
+// The JSON control bodies, as bytes: what docs/protocol.md shows for each.
+func TestControlBodies(t *testing.T) {
+	at := int64(1700000000)
+	for want, v := range map[string]any{
+		`{}`:                             LeaseRequest{},
+		`{"protect":"on","rewind":true}`: LeaseRequest{Protect: ProtectOn, Rewind: true},
+		`{"release":true}`:               LeaseRequest{Release: true},
+		`{"token":"00ff","ttl_ms":30000,"offset":7,"lag":3,"protected":true}`: LeaseResponse{Token: "00ff", TTLMillis: 30000, Offset: 7, Lag: 3, Protected: true},
+		`{"next":42}`:                   CommitRequest{Next: 42},
+		`{"time":1700000000}`:           CommitRequest{Time: &at},
+		`{"offset":42,"lag":8}`:         OffsetResponse{Offset: 42, Lag: 8},
+		`{"offset":42}`:                 OffsetResponse{Offset: 42},
+		`{"protect":false}`:             RegisterRequest{},
+		`{"offset":1,"protected":true}`: ConsumerResponse{Offset: 1, Protected: true},
+		`{"head":1001}`:                 HeadResponse{Head: 1001},
+		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"holes":[{"from":6,"to":6}],"dedup_incomplete":true}`: StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, Holes: []Gap{{6, 6}}, DedupIncomplete: true},
+		`{"head":0,"first":1,"records":0,"bytes":0,"segments":1}`:                                                       StatResponse{First: 1, Segments: 1},
+		`{"topics":["audit","events"]}`: TopicsResponse{Topics: []string{"audit", "events"}},
+		`{"streams":[{"id":"000102030405060708090a0b0c0d0e0f","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`: StreamsResponse{Streams: []StreamInfo{{
+			ID: "000102030405060708090a0b0c0d0e0f", HWM: 301, LastCentral: 1001, LastSeen: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}}}},
+	} {
+		if got := string(EncodeControl(v)); got != want {
+			t.Errorf("%T encodes as\n%s\nwant\n%s", v, got, want)
+		}
+	}
+	if got, err := DecodeControl[CommitRequest]([]byte(` {"time":1700000000} ` + "\n")); err != nil || got.Time == nil || *got.Time != at || got.Next != 0 {
+		t.Errorf("a commit by time: %+v, %v", got, err)
+	}
+	if got, err := DecodeControl[LeaseRequest]([]byte(`{"protect":"off","release":true}`)); err != nil || got != (LeaseRequest{Protect: ProtectOff, Release: true}) {
+		t.Errorf("a lease request: %+v, %v", got, err)
+	}
+	for name, body := range map[string]string{
+		"an unknown field": `{"next":1,"force":true}`, "two objects": `{"next":1}{"next":2}`, "trailing text": `{"next":1} x`,
+		"an array": `[1]`, "empty": ``, "a negative offset": `{"next":-1}`, "a string for a number": `{"next":"1"}`, "an offset past 64 bits": `{"next":18446744073709551616}`,
+	} {
+		if _, err := DecodeControl[CommitRequest]([]byte(body)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// T2 (G9): the control decoder never panics, returns only its typed error, and
+// what it accepts survives a round trip.
+func FuzzDecodeControl(f *testing.F) {
+	f.Add([]byte(`{"protect":"on","rewind":true}`))
+	f.Add([]byte(`{"next":42}`))
+	f.Add([]byte(`{"time":-1}`))
+	f.Add([]byte(`{"protect":true}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		check(t, b, LeaseRequest{})
+		check(t, b, RegisterRequest{})
+		c, err := DecodeControl[CommitRequest](b)
+		if err != nil {
+			typed(t, err)
+			return
+		}
+		again, err := DecodeControl[CommitRequest](EncodeControl(c))
+		if err != nil || !reflect.DeepEqual(again, c) {
+			t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, c, again, err)
+		}
+	})
+}
+
+func check[T comparable](t *testing.T, b []byte, _ T) {
+	v, err := DecodeControl[T](b)
+	if err != nil {
+		typed(t, err)
+		return
+	}
+	if again, err := DecodeControl[T](EncodeControl(v)); err != nil || again != v {
+		t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, v, again, err)
+	}
+}

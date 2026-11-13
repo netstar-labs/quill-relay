@@ -20,7 +20,9 @@ type Operation int
 
 // The operations an Authorizer is asked about.
 const (
-	OpAppend Operation = iota + 1 // append to a topic
+	OpAppend  Operation = iota + 1 // append to a topic, and list the caller's own streams in it
+	OpRead                         // read a topic: records, head, stat, offset by time
+	OpConsume                      // take, use, register or delete the named consumer of a topic
 )
 
 // Access is one question to an Authorizer.
@@ -28,6 +30,8 @@ type Access struct {
 	Principal string
 	Topic     string
 	Op        Operation
+	Consumer  string // OpConsume: the consumer's name
+	Protect   bool   // OpConsume: the request sets or clears the consumer's protection
 }
 
 // Authorizer says whether a principal may do something. It is asked before the

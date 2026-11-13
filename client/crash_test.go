@@ -94,41 +94,49 @@ func TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce(t *testing.
 	}
 }
 
-func netCrash(t *testing.T, kills int, rng *rand.Rand) {
-	root := t.TempDir()
+// relayProcess runs the helper on root and addr, and returns it with a channel
+// that is closed when it is serving.
+func relayProcess(t *testing.T, root, addr string) (*exec.Cmd, chan struct{}) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestNetworkCrashHelper$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "QUILL_RELAY_NETCRASH_ROOT="+root, "QUILL_RELAY_NETCRASH_ADDR="+addr)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			switch line := sc.Text(); {
+			case line == "ready":
+				close(ready)
+			case len(line) > 5 && line[:5] == "fatal":
+				t.Errorf("the relay said: %s", line)
+			}
+		}
+	}()
+	return cmd, ready
+}
+
+// freeAddr returns a loopback address nothing is listening on.
+func freeAddr(t *testing.T) string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	ln.Close()
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+func netCrash(t *testing.T, kills int, rng *rand.Rand) {
+	root := t.TempDir()
+	addr := freeAddr(t)
 	_, clientTLS := testTLS()
 
-	// startRelay runs the helper and returns it with a channel closed when it is serving.
-	startRelay := func() (*exec.Cmd, chan struct{}) {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestNetworkCrashHelper$", "-test.count=1")
-		cmd.Env = append(os.Environ(), "QUILL_RELAY_NETCRASH_ROOT="+root, "QUILL_RELAY_NETCRASH_ADDR="+addr)
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		ready := make(chan struct{})
-		go func() {
-			sc := bufio.NewScanner(out)
-			for sc.Scan() {
-				switch line := sc.Text(); {
-				case line == "ready":
-					close(ready)
-				case len(line) > 5 && line[:5] == "fatal":
-					t.Errorf("the relay said: %s", line)
-				}
-			}
-		}()
-		return cmd, ready
-	}
+	startRelay := func() (*exec.Cmd, chan struct{}) { return relayProcess(t, root, addr) }
 
 	// The writers: one Client, so one stream, each.
 	const writers = 3

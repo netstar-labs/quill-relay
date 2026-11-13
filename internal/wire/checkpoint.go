@@ -33,7 +33,8 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // Gap is a run of stream sequences the relay never received.
 type Gap struct {
-	From, To uint64 // inclusive
+	From uint64 `json:"from"` // inclusive
+	To   uint64 `json:"to"`   // inclusive
 }
 
 // Stream is one stream's state in a checkpoint.

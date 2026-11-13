@@ -6,9 +6,13 @@
 package client
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -83,6 +87,12 @@ var (
 	// ErrUndelivered reports records still unacknowledged when Close gave up.
 	// They may or may not have been stored.
 	ErrUndelivered = errors.New("relay client: records not acknowledged")
+	// ErrLeaseHeld reports a consumer another client holds. The *StatusError
+	// that matches it says when the lease ends.
+	ErrLeaseHeld = errors.New("relay client: the consumer is leased to another client")
+	// ErrLeaseLost reports a Consumer whose lease ended under it: it was not
+	// renewed in time, or the relay restarted. Take the consumer again.
+	ErrLeaseLost = errors.New("relay client: the lease was lost")
 	// ErrConfig reports Options that cannot be used.
 	ErrConfig = errors.New("relay client: invalid options")
 )
@@ -94,6 +104,15 @@ type StatusError struct {
 	Code       string        // the error code, "" if the body was not the relay's
 	Message    string        // for a person
 	RetryAfter time.Duration // what the relay asked for, 0 if nothing
+	From, To   uint64        // with 416: the unavailable central sequences
+	Expires    int64         // with 409 lease_held: when the lease ends, Unix seconds
+}
+
+// Is makes errors.Is(err, ErrLeaseHeld) and errors.Is(err, ErrLeaseLost) true
+// for the refusals they name.
+func (e *StatusError) Is(target error) bool {
+	return e.Status == http.StatusConflict &&
+		(target == ErrLeaseHeld && e.Code == wire.CodeLeaseHeld || target == ErrLeaseLost && e.Code == wire.CodeLeaseLost)
 }
 
 func (e *StatusError) Error() string {
@@ -199,7 +218,7 @@ func (c *Client) Close() error {
 func (c *Client) statusError(resp *http.Response, body []byte) *StatusError {
 	e := &StatusError{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.opt.now())}
 	if b, err := wire.DecodeError(body); err == nil {
-		e.Code, e.Message = b.Code, b.Message
+		e.Code, e.Message, e.From, e.To, e.Expires = b.Code, b.Message, b.From, b.To, b.Expires
 	}
 	return e
 }
@@ -218,4 +237,83 @@ func retryAfter(v string, now time.Time) time.Duration {
 		d = at.Sub(now)
 	}
 	return min(max(d, 0), maxRetryAfter)
+}
+
+// maxResponse bounds what the client reads of one answer: a read's records,
+// which the relay cuts at a few MiB plus at most one large record.
+const maxResponse = 128 << 20
+
+// call makes one request and returns the body of a 200. Any other status is a
+// *StatusError; a failure to reach the relay is the transport's error.
+func (c *Client) call(ctx context.Context, method, path string, query url.Values, lease string, body []byte) ([]byte, error) {
+	u := c.base + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rd)
+	if err != nil {
+		return nil, err
+	}
+	if lease != "" {
+		req.Header.Set(wire.LeaseHeader, lease)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	limit := int64(maxResponse)
+	if resp.StatusCode != http.StatusOK {
+		limit = wire.MaxErrorBody
+	}
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, c.statusError(resp, answer)
+	}
+	if int64(len(answer)) > limit {
+		return nil, fmt.Errorf("relay client: an answer of more than %d bytes", limit)
+	}
+	return answer, nil
+}
+
+// control makes a request whose answer is a JSON body, within RequestTimeout.
+// The relay may add fields within /v1; the client ignores those it does not know.
+func control[T any](c *Client, ctx context.Context, method, path string, query url.Values, lease string, body any) (T, error) {
+	var out T
+	var raw []byte
+	if body != nil {
+		raw = wire.EncodeControl(body)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.opt.RequestTimeout)
+	defer cancel()
+	answer, err := c.call(ctx, method, path, query, lease, raw)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(answer, &out); err != nil {
+		return out, fmt.Errorf("relay client: unusable answer: %w", err)
+	}
+	return out, nil
+}
+
+// permanent reports whether an error from call says not to try again.
+func permanent(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Permanent()
+}
+
+// Topics returns the topics this client's principal may append to or read.
+func (c *Client) Topics() ([]string, error) {
+	resp, err := control[wire.TopicsResponse](c, context.Background(), http.MethodGet, "/v1/topics", nil, "", nil)
+	return resp.Topics, err
 }

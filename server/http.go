@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
@@ -24,6 +28,14 @@ type Limits struct {
 	PerPrincipal int   // requests of one principal being served at once (8); over it is 429
 	Conns        int   // connections Serve keeps open (1024, or half the file descriptor limit if lower); over it the connection is closed
 
+	ReadRecords         int           // the most records in one read response (10,000); a larger limit is cut to it
+	ReadBytes           int           // the size after which a read response stops (4 MiB); a larger max_bytes is cut to it
+	Wait                time.Duration // the longest a read waits for records (30 s); a longer wait is cut to it
+	Waiting             int           // reads waiting for records at once (256); over it is 503
+	WaitingPerPrincipal int           // reads of one principal waiting at once (16); over it is 429
+	Lease               time.Duration // how long a consumer lease lasts after the last request under it (30 s)
+	LeasesPerPrincipal  int           // leases one principal holds on one topic (64); over it is 429
+
 	HeaderTimeout time.Duration // to read a request's headers (10 s)
 	ReadTimeout   time.Duration // to read a whole request (2 min)
 	WriteTimeout  time.Duration // to write a response, counted from the end of the headers (2 min 30 s)
@@ -32,15 +44,22 @@ type Limits struct {
 
 // The defaults of Limits.
 const (
-	DefaultBodyBytes     = 4 << 20
-	DefaultRecords       = 1 << 20
-	DefaultConcurrent    = 64
-	DefaultPerPrincipal  = 8
-	DefaultConns         = 1024
-	DefaultHeaderTimeout = 10 * time.Second
-	DefaultReadTimeout   = 2 * time.Minute
-	DefaultWriteTimeout  = 2*time.Minute + 30*time.Second
-	DefaultIdleTimeout   = 5 * time.Minute
+	DefaultBodyBytes           = 4 << 20
+	DefaultRecords             = 1 << 20
+	DefaultConcurrent          = 64
+	DefaultPerPrincipal        = 8
+	DefaultConns               = 1024
+	DefaultReadRecords         = 10_000
+	DefaultReadBytes           = 4 << 20
+	DefaultWait                = 30 * time.Second
+	DefaultWaiting             = 256
+	DefaultWaitingPerPrincipal = 16
+	DefaultLease               = 30 * time.Second
+	DefaultLeasesPerPrincipal  = 64
+	DefaultHeaderTimeout       = 10 * time.Second
+	DefaultReadTimeout         = 2 * time.Minute
+	DefaultWriteTimeout        = 2*time.Minute + 30*time.Second
+	DefaultIdleTimeout         = 5 * time.Minute
 )
 
 // What Retry-After says for each 503, in seconds.
@@ -52,7 +71,8 @@ const (
 
 func (l *Limits) withDefaults() error {
 	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.Conns < 0 ||
-		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 {
+		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
+		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 {
 		return fmt.Errorf("%w: a limit is negative", ErrConfig)
 	}
 	def := func(v *int, d int) {
@@ -72,6 +92,13 @@ func (l *Limits) withDefaults() error {
 	def(&l.Concurrent, DefaultConcurrent)
 	def(&l.PerPrincipal, DefaultPerPrincipal)
 	def(&l.Conns, min(DefaultConns, fileLimit()/2))
+	def(&l.ReadRecords, DefaultReadRecords)
+	def(&l.ReadBytes, DefaultReadBytes)
+	def(&l.Waiting, DefaultWaiting)
+	def(&l.WaitingPerPrincipal, DefaultWaitingPerPrincipal)
+	def(&l.LeasesPerPrincipal, DefaultLeasesPerPrincipal)
+	dur(&l.Wait, DefaultWait)
+	dur(&l.Lease, DefaultLease)
 	dur(&l.HeaderTimeout, DefaultHeaderTimeout)
 	dur(&l.ReadTimeout, DefaultReadTimeout)
 	dur(&l.WriteTimeout, DefaultWriteTimeout)
@@ -86,22 +113,25 @@ type slots struct {
 	byPrincipal map[string]int
 }
 
-// take reserves a slot for principal, or says which bound refused it.
-func (s *slots) take(principal string, lim *Limits) (code string) {
+// take reserves a slot for principal, or returns the refusal of the bound
+// that is full: 429 for the principal's own, 503 for the relay's.
+func (s *slots) take(principal string, perPrincipal, total int, what string) *refusal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case s.byPrincipal[principal] >= lim.PerPrincipal:
-		return wire.CodePrincipalBusy
-	case s.total >= lim.Concurrent:
-		return wire.CodeBusy
+	case s.byPrincipal[principal] >= perPrincipal:
+		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d %s for this principal", perPrincipal, what)
+	case s.total >= total:
+		busy := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is at its limit of %d %s", total, what)
+		busy.retry = retryBusy
+		return busy
 	}
 	if s.byPrincipal == nil {
 		s.byPrincipal = map[string]int{}
 	}
 	s.byPrincipal[principal]++
 	s.total++
-	return ""
+	return nil
 }
 
 func (s *slots) release(principal string) {
@@ -122,6 +152,10 @@ type refusal struct {
 	cause  error // for the relay's log only; never sent
 }
 
+// A refusal is also an error, so that a function deep in a route can return
+// its row and classify passes it through.
+func (r *refusal) Error() string { return r.body.Code + ": " + r.body.Message }
+
 func refuse(status int, code, format string, args ...any) *refusal {
 	return &refusal{status: status, body: wire.ErrorBody{Code: code, Message: fmt.Sprintf(format, args...)}}
 }
@@ -129,7 +163,11 @@ func refuse(status int, code, format string, args ...any) *refusal {
 // classify turns an error of the ingest path into its row. An error it does
 // not know is the relay's own failure, a 500: a storage error is never 4xx.
 func classify(err error) *refusal {
-	var r *refusal
+	var (
+		r   *refusal
+		ref *refusal
+		gap *quill.GapError
+	)
 	switch {
 	case errors.Is(err, errUnknownTopic):
 		r = refuse(http.StatusNotFound, wire.CodeUnknownTopic, "unknown topic")
@@ -141,9 +179,30 @@ func classify(err error) *refusal {
 	case errors.Is(err, errReopening):
 		r = refuse(http.StatusServiceUnavailable, wire.CodeReopening, "%v", err)
 		r.retry = retryReopening
+	case errors.Is(err, errStorage):
+		// A storage failure is a 500 whatever it wraps: never a 4xx.
+		r = refuse(http.StatusInternalServerError, wire.CodeStorage, "the relay could not store the request")
+		r.cause = err
+	case errors.Is(err, errLeaseLost):
+		r = refuse(http.StatusConflict, wire.CodeLeaseLost, "%v", err)
+	case errors.Is(err, quill.ErrInvalidName), errors.Is(err, quill.ErrOffsetRange):
+		r = refuse(http.StatusBadRequest, wire.CodeMalformed, "%v", err)
+	case errors.Is(err, quill.ErrLocked):
+		r = refuse(http.StatusConflict, wire.CodeLeaseHeld, "the consumer is held by a process on the relay host")
+	case errors.Is(err, quill.ErrAhead):
+		r = refuse(http.StatusConflict, wire.CodeConsumerAhead, "%v", err)
+	case errors.Is(err, quill.ErrClosed), errors.Is(err, quill.ErrFailed):
+		// The topic's log went away under the request: it is being reopened.
+		r = refuse(http.StatusServiceUnavailable, wire.CodeReopening, "%v", errReopening)
+		r.retry = retryReopening
 	case errors.Is(err, errClosed):
 		r = refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is shutting down")
 		r.retry = retryBusy
+	case errors.As(err, &gap):
+		r = refuse(http.StatusRequestedRangeNotSatisfiable, wire.CodeGap, "%v", err)
+		r.body.From, r.body.To = gap.From, gap.To
+	case errors.As(err, &ref):
+		return ref
 	default:
 		// The cause goes to the relay's log, not to the client.
 		r = refuse(http.StatusInternalServerError, wire.CodeStorage, "the relay could not store the request")
@@ -168,7 +227,17 @@ func (s *Server) send(w http.ResponseWriter, principal string, r *refusal) {
 // did not arrive over TLS 1.3: Serve is the way to run it.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/v1/topics/{topic}/append", s.route(http.MethodPost, OpAppend, s.handleAppend))
+	topic, consumer := "/v1/topics/{topic}", "/v1/topics/{topic}/consumers/{name}"
+	mux.Handle("/v1/topics", s.route(routes{http.MethodGet: s.handleTopics}))
+	mux.Handle(topic+"/append", s.route(routes{http.MethodPost: s.handleAppend}))
+	mux.Handle(topic+"/records", s.route(routes{http.MethodGet: s.handleRecords}))
+	mux.Handle(topic+"/head", s.route(routes{http.MethodGet: s.handleHead}))
+	mux.Handle(topic+"/stat", s.route(routes{http.MethodGet: s.handleStat}))
+	mux.Handle(topic+"/offset", s.route(routes{http.MethodGet: s.handleOffset}))
+	mux.Handle(topic+"/streams", s.route(routes{http.MethodGet: s.handleStreams}))
+	mux.Handle(consumer, s.route(routes{http.MethodPost: s.handleRegister, http.MethodDelete: s.handleDelete}))
+	mux.Handle(consumer+"/lease", s.route(routes{http.MethodPost: s.handleLease}))
+	mux.Handle(consumer+"/offset", s.route(routes{http.MethodPut: s.handleCommit}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Identity first: a caller without one learns nothing, not even which routes exist.
 		principal, err := s.authenticate(r)
@@ -202,48 +271,117 @@ func (s *Server) authenticate(r *http.Request) (string, error) {
 	return principal, nil
 }
 
-// route wraps a topic route: the method, the two concurrency bounds, then
-// authorisation, in that order, all before the body is read.
-func (s *Server) route(method string, op Operation, serve func(w http.ResponseWriter, r *http.Request, principal, topic string) *refusal) http.Handler {
+// call is one request past authentication, holding a request slot.
+type call struct {
+	s         *Server
+	w         http.ResponseWriter
+	r         *http.Request
+	principal string
+	topic     string // "" on a route with no topic
+	held      *slots // the slot table the call holds a slot in; nil once released
+}
+
+// release gives the call's slot back. It is safe to call twice.
+func (c *call) release() {
+	if c.held != nil {
+		c.held.release(c.principal)
+		c.held = nil
+	}
+}
+
+// allow asks the Authorizer, and is the first thing every handler does: before
+// the topic is looked up, so that a principal that may not use a topic cannot
+// learn whether it exists.
+func (c *call) allow(op Operation, consumer string, protect bool) error {
+	if !c.s.cfg.Authorizer.Authorize(Access{Principal: c.principal, Topic: c.topic, Op: op, Consumer: consumer, Protect: protect}) {
+		return refuse(http.StatusForbidden, wire.CodeForbidden, "not allowed")
+	}
+	return nil
+}
+
+// log returns the call's topic and its log, or the refusal for an unknown
+// topic or one whose log is being reopened.
+func (c *call) log() (*topic, topicLog, error) {
+	t := c.s.topics[c.topic]
+	if t == nil {
+		return nil, nil, errUnknownTopic
+	}
+	t.mu.Lock()
+	log := t.log
+	t.mu.Unlock()
+	if log == nil {
+		return nil, nil, errReopening
+	}
+	return t, log, nil
+}
+
+// json answers 200 with a control body.
+func (c *call) json(v any) error {
+	c.w.Header().Set("Content-Type", "application/json")
+	c.w.Write(wire.EncodeControl(v))
+	return nil
+}
+
+// control reads a JSON request body, bounded and strict.
+func control[T any](c *call) (T, error) {
+	var zero T
+	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, wire.MaxControlBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return zero, refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "the body is over the limit of %d bytes", wire.MaxControlBody)
+		}
+		return zero, refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
+	}
+	v, err := wire.DecodeControl[T](body)
+	if err != nil {
+		return zero, refuse(http.StatusBadRequest, wire.CodeMalformed, "%v", err)
+	}
+	return v, nil
+}
+
+// routes maps a path's methods to their handlers. A handler returns nil when
+// it has answered, or the error to answer with.
+type routes map[string]func(c *call) error
+
+// route wraps a path: the method, then the two concurrency bounds, both before
+// the body is read. The handler authorises.
+func (s *Server) route(methods routes) http.Handler {
+	allow := strings.Join(slices.Sorted(maps.Keys(methods)), ", ")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal := r.Context().Value(principalKey{}).(string)
-		if r.Method != method {
-			w.Header().Set("Allow", method)
-			s.send(w, principal, refuse(http.StatusMethodNotAllowed, wire.CodeMethodNotAllowed, "use %s", method))
+		c := &call{s: s, w: w, r: r, principal: r.Context().Value(principalKey{}).(string), topic: r.PathValue("topic")}
+		serve := methods[r.Method]
+		if serve == nil {
+			w.Header().Set("Allow", allow)
+			s.send(w, c.principal, refuse(http.StatusMethodNotAllowed, wire.CodeMethodNotAllowed, "use %s", allow))
 			return
 		}
-		switch code := s.slots.take(principal, &s.cfg.Limits); code {
-		case wire.CodePrincipalBusy:
-			s.send(w, principal, refuse(http.StatusTooManyRequests, code, "more than %d requests in flight for this principal", s.cfg.Limits.PerPrincipal))
-			return
-		case wire.CodeBusy:
-			busy := refuse(http.StatusServiceUnavailable, code, "the relay is serving its limit of %d requests", s.cfg.Limits.Concurrent)
-			busy.retry = retryBusy
-			s.send(w, principal, busy)
+		lim := &s.cfg.Limits
+		if ref := s.slots.take(c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight"); ref != nil {
+			s.send(w, c.principal, ref)
 			return
 		}
-		defer s.slots.release(principal)
-		topic := r.PathValue("topic")
-		if !s.cfg.Authorizer.Authorize(Access{Principal: principal, Topic: topic, Op: op}) {
-			s.send(w, principal, refuse(http.StatusForbidden, wire.CodeForbidden, "not allowed"))
-			return
-		}
-		if ref := serve(w, r, principal, topic); ref != nil {
-			s.send(w, principal, ref)
+		c.held = &s.slots
+		defer c.release()
+		if err := serve(c); err != nil {
+			s.send(w, c.principal, classify(err))
 		}
 	})
 }
 
-func (s *Server) handleAppend(w http.ResponseWriter, r *http.Request, principal, topic string) *refusal {
-	lim := &s.cfg.Limits
-	if s.topics[topic] == nil { // before the body: an unknown topic costs nothing to refuse
-		return classify(errUnknownTopic)
+func (s *Server) handleAppend(c *call) error {
+	if err := c.allow(OpAppend, "", false); err != nil {
+		return err
 	}
-	if r.ContentLength > lim.BodyBytes {
-		return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "a body of %d bytes is over the limit of %d", r.ContentLength, lim.BodyBytes)
+	lim := &s.cfg.Limits
+	if s.topics[c.topic] == nil { // before the body: an unknown topic costs nothing to refuse
+		return errUnknownTopic
+	}
+	if c.r.ContentLength > lim.BodyBytes {
+		return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "a body of %d bytes is over the limit of %d", c.r.ContentLength, lim.BodyBytes)
 	}
 	// The buffer grows with what arrives, never from Content-Length.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, lim.BodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, lim.BodyBytes))
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -258,15 +396,15 @@ func (s *Server) handleAppend(w http.ResponseWriter, r *http.Request, principal,
 	if req.Count > lim.Records {
 		return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "%d records is over the limit of %d", req.Count, lim.Records)
 	}
-	ack, err := s.append(r.Context(), principal, topic, &req)
+	ack, err := s.append(c.r.Context(), c.principal, c.topic, &req)
 	if err != nil {
-		return classify(err)
+		return err
 	}
 	out, err := wire.AppendAck(nil, &ack)
 	if err != nil {
-		return classify(fmt.Errorf("%w: %w", errStorage, err))
+		return fmt.Errorf("%w: %w", errStorage, err)
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Write(out)
+	c.w.Header().Set("Content-Type", "application/octet-stream")
+	c.w.Write(out)
 	return nil
 }

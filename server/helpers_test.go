@@ -198,7 +198,7 @@ func (f *faults) open(cfg quill.Config) (topicLog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &faultLog{topicLog: inner, f: f, assigned: inner.Head()}, nil
+	return &faultLog{topicLog: quillLog{inner}, f: f, assigned: inner.Head()}, nil
 }
 
 type faultLog struct {

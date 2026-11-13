@@ -1,0 +1,220 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// pollWait is how long one long poll of ReadWait and Follow asks the relay to
+// wait. The relay cuts it to its own limit.
+const pollWait = 20 * time.Second
+
+// Record is one record of a topic, as the relay stored it.
+type Record struct {
+	Seq       uint64            // central sequence: the record's position in the topic
+	At        int64             // when the relay stored it, whole Unix seconds
+	Principal string            // who sent it
+	StreamID  envelope.StreamID // the sender's stream
+	StreamSeq uint64            // the record's sequence in that stream
+	SourceAt  int64             // the sender's time for it, whole Unix seconds
+	Payload   []byte
+}
+
+// Stats describes a topic's log on the relay.
+type Stats struct {
+	Head     uint64 // the last durable central sequence
+	First    uint64 // the first retained one; Head + 1 when nothing is retained
+	Records  uint64 // retained records, holes excluded
+	Bytes    int64
+	Segments int
+	Holes    []quill.Hole
+	// DedupIncomplete says the relay rebuilt its stream table across a gap, so a
+	// sender's retry of records older than the gap may have been stored twice.
+	DedupIncomplete bool
+}
+
+// Reader reads one topic by central sequence. Its methods have the shapes of
+// quill's Reader, and a gap is reported the same way: as a *quill.GapError,
+// never skipped. A Reader is safe for concurrent use and holds nothing open.
+type Reader struct {
+	c     *Client
+	topic string
+}
+
+// Reader returns a Reader for a topic.
+func (c *Client) Reader(topic string) *Reader { return &Reader{c: c, topic: topic} }
+
+func (r *Reader) path(rest string) string { return "/v1/topics/" + url.PathEscape(r.topic) + rest }
+
+// read makes one records request. A 416 becomes the *quill.GapError it carries.
+func (r *Reader) read(ctx context.Context, offset uint64, limit int, wait time.Duration, lease *Consumer) ([]Record, error) {
+	q := url.Values{"from": {strconv.FormatUint(offset, 10)}}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if wait > 0 {
+		q.Set("wait", strconv.FormatInt(wait.Milliseconds(), 10))
+	}
+	token := ""
+	if lease != nil {
+		q.Set("consumer", lease.name)
+		token = lease.leaseToken()
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait+r.c.opt.RequestTimeout)
+	defer cancel()
+	body, err := r.c.call(ctx, http.MethodGet, r.path("/records"), q, token, nil)
+	if err != nil {
+		var se *StatusError
+		if errors.As(err, &se) && se.Status == http.StatusRequestedRangeNotSatisfiable && se.To >= se.From && se.From > 0 {
+			return nil, &quill.GapError{From: se.From, To: se.To}
+		}
+		return nil, err
+	}
+	frames, err := wire.DecodeFrames(body)
+	if err != nil {
+		return nil, fmt.Errorf("relay client: unusable answer: %w", err)
+	}
+	recs := make([]Record, 0, frames.Count)
+	for f := range frames.All() {
+		e, err := envelope.Decode(f.Envelope)
+		if err != nil {
+			// The records before it are good; the caller gets them, and meets
+			// this one again at the start of its next read.
+			if len(recs) > 0 {
+				return recs, nil
+			}
+			return nil, fmt.Errorf("relay client: record %d: %w", f.Seq, err)
+		}
+		recs = append(recs, Record{
+			Seq: f.Seq, At: f.At, Principal: e.Principal, StreamID: e.StreamID, StreamSeq: e.StreamSeq, SourceAt: e.SourceAt, Payload: e.Payload,
+		})
+	}
+	return recs, nil
+}
+
+// Read returns the records from offset, at most limit of them (limit <= 0
+// leaves the number to the relay), and none when offset is past the head. It
+// makes one request; an error may be worth retrying (see StatusError.Permanent).
+func (r *Reader) Read(offset uint64, limit int) ([]Record, error) {
+	return r.read(context.Background(), offset, limit, 0, nil)
+}
+
+// ReadWait is Read, waiting until there is a record at offset. It asks the
+// relay in long polls and retries while the relay cannot be reached, until the
+// context ends.
+func (r *Reader) ReadWait(ctx context.Context, offset uint64, limit int) ([]Record, error) {
+	return r.readWait(ctx, offset, limit, nil)
+}
+
+func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *Consumer) ([]Record, error) {
+	for attempt := 0; ; {
+		recs, err := r.read(ctx, offset, limit, pollWait, lease)
+		var gap *quill.GapError
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err == nil && len(recs) > 0:
+			return recs, nil
+		case err == nil:
+			attempt = 0
+			continue
+		case errors.As(err, &gap) || permanent(err) || errors.Is(err, envelope.ErrVersion) || errors.Is(err, envelope.ErrInvalid):
+			return nil, err
+		}
+		attempt++
+		select {
+		case <-time.After(backoff(r.c.opt.backoff, r.c.opt.backoffTo, attempt)):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// follow yields records from *cursor on, advancing it. With wait it never ends
+// by itself; without, it ends at the head as it was when the call began.
+func (r *Reader) follow(ctx context.Context, cursor *uint64, wait bool, lease *Consumer) iter.Seq2[Record, error] {
+	return func(yield func(Record, error) bool) {
+		var head uint64
+		if !wait {
+			var err error
+			if head, err = r.Head(); err != nil {
+				yield(Record{}, err)
+				return
+			}
+		}
+		for wait || *cursor <= head {
+			var recs []Record
+			var err error
+			if wait {
+				recs, err = r.readWait(ctx, *cursor, 0, lease)
+			} else {
+				recs, err = r.read(ctx, *cursor, 0, 0, lease)
+			}
+			if ctx.Err() != nil {
+				return // the context ended: the sequence ends, as quill's does
+			}
+			if err != nil {
+				yield(Record{}, err)
+				return
+			}
+			if len(recs) == 0 {
+				return // retention took the rest since Head was read
+			}
+			for _, rec := range recs {
+				if !wait && rec.Seq > head {
+					return
+				}
+				*cursor = rec.Seq + 1
+				if !yield(rec, nil) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Records yields the records from offset up to the head as it is now. A gap
+// ends the sequence with its *quill.GapError; resume from To + 1.
+func (r *Reader) Records(ctx context.Context, offset uint64) iter.Seq2[Record, error] {
+	return r.follow(ctx, &offset, false, nil)
+}
+
+// Follow yields the records from offset and then waits for more, until the
+// context ends. It keeps trying while the relay cannot be reached. A gap, or a
+// refusal that no retry can change, ends the sequence with that error.
+func (r *Reader) Follow(ctx context.Context, offset uint64) iter.Seq2[Record, error] {
+	return r.follow(ctx, &offset, true, nil)
+}
+
+// Head returns the topic's last durable central sequence, 0 when it has none.
+func (r *Reader) Head() (uint64, error) {
+	resp, err := control[wire.HeadResponse](r.c, context.Background(), http.MethodGet, r.path("/head"), nil, "", nil)
+	return resp.Head, err
+}
+
+// Stat returns the topic log's statistics.
+func (r *Reader) Stat() (Stats, error) {
+	resp, err := control[wire.StatResponse](r.c, context.Background(), http.MethodGet, r.path("/stat"), nil, "", nil)
+	st := Stats{Head: resp.Head, First: resp.First, Records: resp.Records, Bytes: resp.Bytes, Segments: resp.Segments, DedupIncomplete: resp.DedupIncomplete}
+	for _, h := range resp.Holes {
+		st.Holes = append(st.Holes, quill.Hole{From: h.From, To: h.To})
+	}
+	return st, err
+}
+
+// OffsetForTime returns the smallest central sequence stored at or after t.
+func (r *Reader) OffsetForTime(t time.Time) (uint64, error) {
+	q := url.Values{"time": {strconv.FormatInt(t.Unix(), 10)}}
+	resp, err := control[wire.OffsetResponse](r.c, context.Background(), http.MethodGet, r.path("/offset"), q, "", nil)
+	return resp.Offset, err
+}

@@ -39,6 +39,9 @@ type topic struct {
 	tail    uint64         // the last central sequence assigned
 	dirty   bool           // the table changed since the last checkpoint
 	reopens uint64
+
+	lmu    sync.Mutex // the lease table and every use of a lease's consumer
+	leases map[string]*lease
 }
 
 func newTopic(s *Server, tc Topic) *topic {
@@ -208,6 +211,7 @@ func (t *topic) fail(log topicLog, cause error) {
 	t.log = nil
 	t.reopens++
 	t.mu.Unlock()
+	t.dropLeases()
 	t.s.log.Error("topic log failed; reopening", "topic", t.name, "cause", cause)
 	t.s.bg.Add(1)
 	go func() {
@@ -272,6 +276,7 @@ func (t *topic) close() error {
 	}
 	ck := t.table.Snapshot(t.logID, t.tail, t.s.cfg.now().Unix(), int64(t.s.cfg.StreamTTL/time.Second))
 	t.mu.Unlock()
+	t.dropLeases()
 	if err := log.Close(); err != nil {
 		return err
 	}

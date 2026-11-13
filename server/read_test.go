@@ -1,0 +1,596 @@
+package server
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// rawCall makes any request, with an optional lease token, and returns the raw answer.
+func rawCall(t testing.TB, ts *httptest.Server, method, path, principal, lease string, body any) (int, http.Header, []byte) {
+	t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case []byte:
+		rd = bytes.NewReader(b)
+	case string:
+		rd = strings.NewReader(b)
+	default:
+		rd = bytes.NewReader(wire.EncodeControl(b))
+	}
+	req, err := http.NewRequest(method, ts.URL+path, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Test-Principal", principal)
+	if lease != "" {
+		req.Header.Set(wire.LeaseHeader, lease)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, out
+}
+
+// get decodes a 200 JSON answer into T, and fails on anything else.
+func get[T any](t testing.TB, ts *httptest.Server, method, path, principal, lease string, body any) T {
+	t.Helper()
+	status, _, out := rawCall(t, ts, method, path, principal, lease, body)
+	if status != 200 {
+		t.Fatalf("%s %s: %d %s", method, path, status, out)
+	}
+	v, err := wire.DecodeControl[T](out)
+	if err != nil {
+		t.Fatalf("%s %s: %v: %s", method, path, err, out)
+	}
+	return v
+}
+
+// refused checks that a request is refused with a status and a code, and returns the error body.
+func refused(t testing.TB, ts *httptest.Server, method, path, principal, lease string, body any, status int, code string) wire.ErrorBody {
+	t.Helper()
+	got, _, out := rawCall(t, ts, method, path, principal, lease, body)
+	e, err := wire.DecodeError(out)
+	if got != status || err != nil || e.Code != code {
+		t.Fatalf("%s %s as %s: got %d %s, want %d %s", method, path, principal, got, out, status, code)
+	}
+	return e
+}
+
+// frames reads records and returns the central sequences and the decoded envelopes.
+func frames(t testing.TB, ts *httptest.Server, path, principal, lease string) (seqs []uint64, envs []envelope.Envelope) {
+	t.Helper()
+	status, h, out := rawCall(t, ts, "GET", path, principal, lease, nil)
+	if status != 200 || h.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("GET %s: %d %s", path, status, out)
+	}
+	fs, err := wire.DecodeFrames(out)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	for f := range fs.All() {
+		e, err := envelope.Decode(f.Envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seqs = append(seqs, f.Seq)
+		envs = append(envs, e)
+	}
+	return seqs, envs
+}
+
+const base = "/v1/topics/" + testTopic
+
+func TestReadRoutes(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	begun := time.Now().Unix()
+	mustAppend(t, s, "edge", sid(1), 1, 30)
+	mustAppend(t, s, "web", sid(2), 1, 10)
+
+	seqs, envs := frames(t, ts, base+"/records?from=1", "reader", "")
+	if len(seqs) != 40 || seqs[0] != 1 || seqs[39] != 40 || envs[0].Principal != "edge" || envs[30].Principal != "web" ||
+		envs[30].StreamSeq != 1 || string(envs[29].Payload) != string(payloadFor(sid(1), 30)) {
+		t.Fatalf("a read of everything: %v", seqs)
+	}
+	if seqs, _ := frames(t, ts, base+"/records?from=35&limit=3", "reader", ""); fmt.Sprint(seqs) != "[35 36 37]" {
+		t.Fatalf("from 35, limit 3: %v", seqs)
+	}
+	// max_bytes stops the answer once it is reached, after at least one record.
+	if seqs, _ := frames(t, ts, base+"/records?from=1&max_bytes=1", "reader", ""); len(seqs) != 1 {
+		t.Fatalf("max_bytes=1: %v", seqs)
+	}
+	if seqs, _ := frames(t, ts, base+"/records?from=1&max_bytes=200", "reader", ""); len(seqs) < 2 || len(seqs) > 8 {
+		t.Fatalf("max_bytes=200 over records of about 40 bytes: %v", seqs)
+	}
+	// At and past the head there is nothing, and that is not an error.
+	for _, from := range []string{"41", "500"} {
+		if seqs, _ := frames(t, ts, base+"/records?from="+from, "reader", ""); len(seqs) != 0 {
+			t.Fatalf("from %s: %v", from, seqs)
+		}
+	}
+	for _, q := range []string{"", "?from=0", "?from=x", "?from=-1", "?from=1&limit=many", "?from=1&max_bytes=1e3", "?from=1&wait=soon", "?from=99999999999999999999"} {
+		refused(t, ts, "GET", base+"/records"+q, "reader", "", nil, 400, wire.CodeMalformed)
+	}
+
+	if h := get[wire.HeadResponse](t, ts, "GET", base+"/head", "reader", "", nil); h.Head != 40 {
+		t.Fatalf("head %+v", h)
+	}
+	st := get[wire.StatResponse](t, ts, "GET", base+"/stat", "reader", "", nil)
+	if st.Head != 40 || st.First != 1 || st.Records != 40 || st.Segments != 1 || st.Bytes == 0 || st.DedupIncomplete || st.Holes != nil {
+		t.Fatalf("stat %+v", st)
+	}
+	if o := get[wire.OffsetResponse](t, ts, "GET", fmt.Sprintf("%s/offset?time=%d", base, begun), "reader", "", nil); o.Offset != 1 {
+		t.Fatalf("offset for the start: %+v", o)
+	}
+	if o := get[wire.OffsetResponse](t, ts, "GET", fmt.Sprintf("%s/offset?time=%d", base, begun+3600), "reader", "", nil); o.Offset != 41 {
+		t.Fatalf("offset for an hour from now: %+v", o)
+	}
+	refused(t, ts, "GET", base+"/offset", "reader", "", nil, 400, wire.CodeMalformed)
+	refused(t, ts, "GET", base+"/offset?time=noon", "reader", "", nil, 400, wire.CodeMalformed)
+
+	for _, route := range []string{"/records?from=1", "/head", "/stat", "/offset?time=1", "/streams"} {
+		refused(t, ts, "GET", "/v1/topics/nope"+route, "reader", "", nil, 404, wire.CodeUnknownTopic)
+		refused(t, ts, "POST", base+route, "reader", "", nil, 405, wire.CodeMethodNotAllowed)
+	}
+}
+
+// T11, the read part (G9): each bound of reading. The three sizes a client
+// asks for are cut to the relay's; the waiting reads are bounded on their own,
+// per principal and overall, and hold no request slot.
+func TestReadBounds(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{ReadRecords: 5, ReadBytes: 150, Wait: 300 * time.Millisecond, PerPrincipal: 1, WaitingPerPrincipal: 1, Waiting: 2}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 20)
+
+	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=1000&max_bytes=100000000", "reader", ""); len(seqs) < 2 || len(seqs) > 5 {
+		t.Fatalf("a read asking for everything got %d records against limits of 5 records and 150 bytes", len(seqs))
+	}
+	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=0", "reader", ""); len(seqs) == 0 {
+		t.Fatalf("limit=0 got nothing")
+	}
+	// A wait longer than the limit is cut to it: the answer is empty, and prompt.
+	begun := time.Now()
+	if seqs, _ := frames(t, ts, base+"/records?from=21&wait=600000", "reader", ""); len(seqs) != 0 {
+		t.Fatalf("a wait at the head returned %v", seqs)
+	}
+	if took := time.Since(begun); took < 250*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("a wait of 10 minutes against a limit of 300 ms took %v", took)
+	}
+
+	// A waiting read is woken by an append, which the same principal can make
+	// although its one request slot was taken by the read: waiting holds none.
+	got := background(ts, base+"/records?from=21&wait=300", "edge")
+	waitFor(t, "the read to wait", func() bool { return waitingNow(s) == 1 })
+	if a := post(t, ts, "edge", encoded(sid(1), 21, 1)); a.status != 200 {
+		t.Fatalf("an append while the principal's read waits: %d", a.status)
+	}
+	if fs, err := wire.DecodeFrames(<-got); err != nil || fs.Count != 1 {
+		t.Fatalf("the woken read returned %d records, %v", fs.Count, err)
+	}
+
+	// The bounds on waiting: one per principal, two overall.
+	s.cfg.Limits.Wait = 30 * time.Second
+	for _, p := range []string{"alice", "bob"} {
+		background(ts, base+"/records?from=22&wait=30000", p)
+	}
+	waitFor(t, "two reads to wait", func() bool { return waitingNow(s) == 2 })
+	refused(t, ts, "GET", base+"/records?from=22&wait=30000", "alice", "", nil, 429, wire.CodePrincipalBusy)
+	e := refused(t, ts, "GET", base+"/records?from=22&wait=30000", "carol", "", nil, 503, wire.CodeBusy)
+	if !strings.Contains(e.Message, "waiting") {
+		t.Errorf("the 503 does not say what is full: %q", e.Message)
+	}
+	// A read that does not wait is not affected.
+	frames(t, ts, base+"/records?from=22", "carol", "")
+	// Close answers the waiting reads at once, with nothing.
+	begun = time.Now()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(begun); took > 5*time.Second {
+		t.Fatalf("Close waited %v for reads that were waiting", took)
+	}
+	if waitingNow(s) != 0 {
+		t.Fatalf("%d reads still waiting after Close", waitingNow(s))
+	}
+}
+
+// background makes a GET from another goroutine and delivers the body, or nil.
+func background(ts *httptest.Server, path, principal string) <-chan []byte {
+	out := make(chan []byte, 1)
+	go func() {
+		req, _ := http.NewRequest("GET", ts.URL+path, nil)
+		req.Header.Set("Test-Principal", principal)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			out <- nil
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		out <- body
+	}()
+	return out
+}
+
+func waitingNow(s *Server) int {
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
+	return s.waiting.total
+}
+
+func leasePath(name string) string  { return base + "/consumers/" + name + "/lease" }
+func offsetPath(name string) string { return base + "/consumers/" + name + "/offset" }
+
+func takeLease(t testing.TB, ts *httptest.Server, principal, name string, req wire.LeaseRequest) wire.LeaseResponse {
+	t.Helper()
+	return get[wire.LeaseResponse](t, ts, "POST", leasePath(name), principal, "", req)
+}
+
+// localConsumer tries to take a consumer as a process on the relay host would:
+// through quill, with the consumer's lock.
+func localConsumer(root, name string) error {
+	r, err := quill.OpenReader(filepath.Join(root, testTopic), quill.ReaderOptions{})
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	c, err := r.Consumer(name, quill.ConsumerOptions{})
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// T16 (decision 12): a lease is exclusive; a commit needs it; a second client
+// gets 409 with the expiry; a read or a commit renews it; and its expiry
+// releases the quill consumer's lock, so the next client, or a process on the
+// relay host, can take the consumer.
+func TestLeases(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{Lease: 400 * time.Millisecond}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 20)
+
+	l := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
+	if len(l.Token) != 32 || l.Offset != 1 || l.Lag != 20 || l.TTLMillis != 400 || l.Protected {
+		t.Fatalf("a new lease: %+v", l)
+	}
+	// Exclusive: nobody else, not even the same principal without the token.
+	for _, p := range []string{"bob", "alice"} {
+		e := refused(t, ts, "POST", leasePath("billing"), p, "", wire.LeaseRequest{}, 409, wire.CodeLeaseHeld)
+		if now := time.Now().Unix(); e.Expires < now || e.Expires > now+2 {
+			t.Fatalf("lease_held for %s says expires %d, now %d", p, e.Expires, now)
+		}
+	}
+	// While it lives the relay holds the quill consumer's lock.
+	if err := localConsumer(cfg.Root, "billing"); err == nil {
+		t.Fatal("a local process took a leased consumer")
+	}
+	// A commit needs the lease: no token, a wrong token, the right token from
+	// another principal, the token of another consumer's lease.
+	other := takeLease(t, ts, "alice", "audit", wire.LeaseRequest{})
+	for name, c := range map[string][2]string{
+		"no token": {"alice", ""}, "wrong token": {"alice", strings.Repeat("0", 32)},
+		"another principal": {"bob", l.Token}, "another lease's token": {"alice", other.Token},
+	} {
+		got, _, out := rawCall(t, ts, "PUT", offsetPath("billing"), c[0], c[1], wire.CommitRequest{Next: 5})
+		if e, _ := wire.DecodeError(out); got != 409 || e.Code != wire.CodeLeaseLost {
+			t.Fatalf("a commit with %s: %d %s", name, got, out)
+		}
+	}
+	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 11}); o.Offset != 11 || o.Lag != 10 {
+		t.Fatalf("a commit under the lease: %+v", o)
+	}
+	// Reads and commits keep it alive well past its length.
+	// Reads alone, then commits alone, each for twice the lease's length.
+	for range 8 {
+		time.Sleep(100 * time.Millisecond)
+		frames(t, ts, base+"/records?from=11&consumer=billing", "alice", l.Token)
+	}
+	for range 8 {
+		time.Sleep(100 * time.Millisecond)
+		get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 12})
+	}
+	if r := get[wire.LeaseResponse](t, ts, "POST", leasePath("billing"), "alice", l.Token, wire.LeaseRequest{}); r.Token != l.Token || r.Offset != 12 || r.Lag != 9 {
+		t.Fatalf("a renewal after 1.6 s of use: %+v", r)
+	}
+	// A read for a consumer without its lease is refused, and renews nothing.
+	refused(t, ts, "GET", base+"/records?from=11&consumer=billing", "bob", l.Token, nil, 409, wire.CodeLeaseLost)
+
+	// Left alone, it expires: the lock is released and the token is dead.
+	waitFor(t, "the lease to expire and release the quill lock", func() bool { return localConsumer(cfg.Root, "billing") == nil })
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 13}, 409, wire.CodeLeaseLost)
+	l2 := takeLease(t, ts, "bob", "billing", wire.LeaseRequest{})
+	if l2.Offset != 12 || l2.Token == l.Token {
+		t.Fatalf("the next holder: %+v", l2)
+	}
+	// Released, it is free at once.
+	get[wire.LeaseResponse](t, ts, "POST", leasePath("billing"), "bob", l2.Token, wire.LeaseRequest{Release: true})
+	l3 := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
+	refused(t, ts, "POST", leasePath("billing"), "bob", l2.Token, wire.LeaseRequest{}, 409, wire.CodeLeaseLost)
+
+	// Seek by time, and the commit's own refusals.
+	far := time.Now().Unix() + 3600
+	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, wire.CommitRequest{Time: &far}); o.Offset != 21 || o.Lag != 0 {
+		t.Fatalf("a seek past the last record: %+v", o)
+	}
+	zero := int64(0)
+	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, wire.CommitRequest{Time: &zero}); o.Offset != 1 {
+		t.Fatalf("a seek to the beginning: %+v", o)
+	}
+	for name, body := range map[string]any{
+		"past the head": wire.CommitRequest{Next: 23}, "neither": wire.CommitRequest{}, "both": wire.CommitRequest{Next: 2, Time: &zero},
+		"an unknown field": `{"next":2,"force":true}`, "two objects": `{"next":2}{"next":3}`, "not JSON": `next=2`, "empty": ``,
+	} {
+		got, _, out := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, body)
+		if e, _ := wire.DecodeError(out); got != 400 || e.Code != wire.CodeMalformed {
+			t.Fatalf("a commit of %s: %d %s", name, got, out)
+		}
+	}
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, strings.Repeat(" ", 5000)+`{"next":2}`, 413, wire.CodeTooLarge)
+	refused(t, ts, "POST", leasePath("Billing"), "alice", "", wire.LeaseRequest{}, 400, wire.CodeMalformed)
+	refused(t, ts, "POST", leasePath("_archive"), "alice", "", wire.LeaseRequest{}, 400, wire.CodeMalformed)
+	refused(t, ts, "POST", leasePath("x"), "alice", "", wire.LeaseRequest{Protect: "maybe"}, 400, wire.CodeMalformed)
+
+	// A failed log takes its leases with it: the holder is told, and takes again.
+	s.topics[testTopic].fail(s.topics[testTopic].log, errInjected)
+	waitFor(t, "the reopen", func() bool { return !s.Stat().Topics[testTopic].Reopening })
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, wire.CommitRequest{Next: 2}, 409, wire.CodeLeaseLost)
+	if l4 := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{}); l4.Offset != 1 {
+		t.Fatalf("after the reopen: %+v", l4)
+	}
+	// Close releases every lock.
+	s.Close()
+	for _, name := range []string{"billing", "audit"} {
+		if err := localConsumer(cfg.Root, name); err != nil {
+			t.Fatalf("after Close, %s is still locked: %v", name, err)
+		}
+	}
+}
+
+// Registration, deletion, protection, a consumer held on the relay host, and a
+// consumer ahead of the log.
+func TestConsumerRoutes(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{LeasesPerPrincipal: 2}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 5)
+	consumer := func(name string) string { return base + "/consumers/" + name }
+
+	if c := get[wire.ConsumerResponse](t, ts, "POST", consumer("keep"), "alice", "", wire.RegisterRequest{Protect: true}); c.Offset != 1 || !c.Protected {
+		t.Fatalf("a protected registration: %+v", c)
+	}
+	// Registering again without protection leaves it as stored.
+	if c := get[wire.ConsumerResponse](t, ts, "POST", consumer("keep"), "alice", "", wire.RegisterRequest{}); !c.Protected {
+		t.Fatalf("a second registration cleared the protection: %+v", c)
+	}
+	// A lease can set and clear it.
+	l := takeLease(t, ts, "alice", "keep", wire.LeaseRequest{Protect: wire.ProtectOff})
+	if l.Protected {
+		t.Fatalf("protect=off: %+v", l)
+	}
+	// Leased, it can be neither registered nor deleted by anyone.
+	for _, e := range []wire.ErrorBody{
+		refused(t, ts, "POST", consumer("keep"), "bob", "", wire.RegisterRequest{}, 409, wire.CodeLeaseHeld),
+		refused(t, ts, "DELETE", consumer("keep"), "bob", "", nil, 409, wire.CodeLeaseHeld),
+	} {
+		if e.Expires < time.Now().Unix() {
+			t.Fatalf("lease_held without the lease's expiry: %+v", e)
+		}
+	}
+	get[wire.LeaseResponse](t, ts, "POST", leasePath("keep"), "alice", l.Token, wire.LeaseRequest{Release: true})
+	if l = takeLease(t, ts, "alice", "keep", wire.LeaseRequest{Protect: wire.ProtectOn}); !l.Protected {
+		t.Fatalf("protect=on: %+v", l)
+	}
+	get[wire.LeaseResponse](t, ts, "POST", leasePath("keep"), "alice", l.Token, wire.LeaseRequest{Release: true})
+
+	if status, _, out := rawCall(t, ts, "DELETE", consumer("keep"), "alice", "", nil); status != 200 {
+		t.Fatalf("delete: %d %s", status, out)
+	}
+	refused(t, ts, "DELETE", consumer("keep"), "alice", "", nil, 404, wire.CodeUnknownConsumer)
+	refused(t, ts, "DELETE", consumer("never"), "alice", "", nil, 404, wire.CodeUnknownConsumer)
+	refused(t, ts, "POST", consumer("x"), "alice", "", `{"protect":"yes"}`, 400, wire.CodeMalformed)
+	refused(t, ts, "GET", consumer("x"), "alice", "", nil, 405, wire.CodeMethodNotAllowed)
+
+	// The bound on leases: two for a principal on a topic.
+	takeLease(t, ts, "alice", "one", wire.LeaseRequest{})
+	two := takeLease(t, ts, "alice", "two", wire.LeaseRequest{})
+	refused(t, ts, "POST", leasePath("three"), "alice", "", wire.LeaseRequest{}, 429, wire.CodePrincipalBusy)
+	takeLease(t, ts, "bob", "three", wire.LeaseRequest{})
+	get[wire.LeaseResponse](t, ts, "POST", leasePath("two"), "alice", two.Token, wire.LeaseRequest{Release: true})
+	takeLease(t, ts, "alice", "four", wire.LeaseRequest{})
+
+	// A consumer a process on the relay host holds cannot be leased.
+	r, err := quill.OpenReader(filepath.Join(cfg.Root, testTopic), quill.ReaderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	local, err := r.Consumer("local", quill.ConsumerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(t, ts, "POST", leasePath("local"), "carol", "", wire.LeaseRequest{}, 409, wire.CodeLeaseHeld)
+	local.Close()
+
+	// A consumer whose offset is above the head (the log was restored to an
+	// older state) is refused, unless the client asks to rewind it.
+	file := filepath.Join(cfg.Root, testTopic, "consumers", "local")
+	stored, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, bytes.Replace(stored, []byte(" 1 "), []byte(" 900 "), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, ts, "POST", leasePath("local"), "carol", "", wire.LeaseRequest{}, 409, wire.CodeConsumerAhead)
+	ahead := takeLease(t, ts, "carol", "local", wire.LeaseRequest{Rewind: true})
+	if ahead.Offset != 900 || ahead.Lag != 0 {
+		t.Fatalf("a rewind lease: %+v", ahead)
+	}
+	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("local"), "carol", ahead.Token, wire.CommitRequest{Next: 3}); o.Offset != 3 || o.Lag != 3 {
+		t.Fatalf("the rewinding commit: %+v", o)
+	}
+}
+
+// rules is a test authorizer with the shape of the access file to come: per
+// principal, the topics it may append to and read, the consumer-name prefix it
+// may use, and whether it may set protection.
+type rules map[string]struct {
+	appendTo, read []string
+	consumerPrefix string
+	protect        bool
+}
+
+func (r rules) Authorize(a Access) bool {
+	p, ok := r[a.Principal]
+	if !ok {
+		return false
+	}
+	in := func(list []string) bool {
+		for _, t := range list {
+			if t == a.Topic {
+				return true
+			}
+		}
+		return false
+	}
+	switch a.Op {
+	case OpAppend:
+		return in(p.appendTo)
+	case OpRead:
+		return in(p.read)
+	case OpConsume:
+		return in(p.read) && p.consumerPrefix != "" && strings.HasPrefix(a.Consumer, p.consumerPrefix) && (!a.Protect || p.protect)
+	}
+	return false
+}
+
+// T24 (decision 18), with a test authorizer: a principal sees only its own
+// streams and the topics it may see, and what it may not do is 403 whether or
+// not the thing exists.
+func TestAPrincipalSeesOnlyItsOwnStreamsAndTopics(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Topics = append(cfg.Topics, Topic{Name: "audit", Log: quill.Config{Retention: -1}}, Topic{Name: "private", Log: quill.Config{Retention: -1}})
+	cfg.Authorizer = rules{
+		"edge-1": {appendTo: []string{testTopic}},
+		"edge-2": {appendTo: []string{testTopic, "audit"}},
+		"reader": {read: []string{testTopic}, consumerPrefix: "reader-"},
+		"admin":  {read: []string{testTopic, "audit", "private"}, appendTo: []string{"private"}, consumerPrefix: "a", protect: true},
+		"nobody": {},
+	}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	post(t, ts, "edge-1", encoded(sid(1), 1, 3))
+	post(t, ts, "edge-1", encoded(sid(2), 5, 1))
+	post(t, ts, "edge-2", encoded(sid(1), 1, 7))
+
+	// Streams: each principal gets its own, with nothing of the other's.
+	one := get[wire.StreamsResponse](t, ts, "GET", base+"/streams", "edge-1", "", nil).Streams
+	if len(one) != 2 || one[0].ID != "01ee0000000000000000000000000000" || one[0].HWM != 3 || one[1].HWM != 5 ||
+		one[1].GapsTotal != 1 || len(one[1].Gaps) != 1 || one[1].Gaps[0] != (wire.Gap{From: 1, To: 4}) {
+		t.Fatalf("edge-1's streams: %+v", one)
+	}
+	two := get[wire.StreamsResponse](t, ts, "GET", base+"/streams", "edge-2", "", nil).Streams
+	if len(two) != 1 || two[0].HWM != 7 || two[0].LastCentral != 11 {
+		t.Fatalf("edge-2's streams: %+v", two)
+	}
+	// There is no way to ask for another principal's: a parameter is ignored, and
+	// a principal that may not append may not ask at all.
+	if got := get[wire.StreamsResponse](t, ts, "GET", base+"/streams?principal=edge-2", "edge-1", "", nil).Streams; len(got) != 2 {
+		t.Fatalf("with a principal parameter: %+v", got)
+	}
+	if got := get[wire.StreamsResponse](t, ts, "GET", "/v1/topics/audit/streams", "edge-2", "", nil).Streams; len(got) != 0 {
+		t.Fatalf("a topic it has not written to: %+v", got)
+	}
+	refused(t, ts, "GET", base+"/streams", "reader", "", nil, 403, wire.CodeForbidden)
+
+	// Topics: what the principal may append to or read, and nothing else.
+	for principal, want := range map[string]string{
+		"edge-1": "[events]", "edge-2": "[audit events]", "reader": "[events]", "admin": "[audit events private]", "nobody": "[]", "stranger": "[]",
+	} {
+		if got := get[wire.TopicsResponse](t, ts, "GET", "/v1/topics", principal, "", nil).Topics; fmt.Sprint(got) != want {
+			t.Errorf("topics for %s: %v, want %s", principal, got, want)
+		}
+	}
+	// Forbidden is forbidden whether or not the topic exists: no way to probe.
+	for _, topic := range []string{"private", "does-not-exist"} {
+		for _, route := range []string{"/records?from=1", "/head", "/stat", "/offset?time=1", "/streams"} {
+			refused(t, ts, "GET", "/v1/topics/"+topic+route, "reader", "", nil, 403, wire.CodeForbidden)
+		}
+		refused(t, ts, "POST", "/v1/topics/"+topic+"/append", "reader", "", encoded(sid(1), 1, 1), 403, wire.CodeForbidden)
+		refused(t, ts, "POST", "/v1/topics/"+topic+"/consumers/reader-1/lease", "reader", "", wire.LeaseRequest{}, 403, wire.CodeForbidden)
+	}
+	// A writer cannot read, and a reader cannot write.
+	refused(t, ts, "GET", base+"/records?from=1", "edge-1", "", nil, 403, wire.CodeForbidden)
+	refused(t, ts, "POST", base+"/append", "reader", "", encoded(sid(1), 1, 1), 403, wire.CodeForbidden)
+
+	// Consumers: by name prefix, and protection only where allowed.
+	l := takeLease(t, ts, "reader", "reader-1", wire.LeaseRequest{})
+	refused(t, ts, "POST", leasePath("billing"), "reader", "", wire.LeaseRequest{}, 403, wire.CodeForbidden)
+	refused(t, ts, "POST", leasePath("reader-2"), "reader", "", wire.LeaseRequest{Protect: wire.ProtectOn}, 403, wire.CodeForbidden)
+	refused(t, ts, "POST", leasePath("reader-2"), "reader", "", wire.LeaseRequest{Protect: wire.ProtectOff}, 403, wire.CodeForbidden)
+	refused(t, ts, "POST", base+"/consumers/reader-2", "reader", "", wire.RegisterRequest{Protect: true}, 403, wire.CodeForbidden)
+	refused(t, ts, "DELETE", base+"/consumers/billing", "reader", "", nil, 403, wire.CodeForbidden)
+	refused(t, ts, "PUT", offsetPath("billing"), "reader", l.Token, wire.CommitRequest{Next: 2}, 403, wire.CodeForbidden)
+	refused(t, ts, "GET", base+"/records?from=1&consumer=billing", "reader", l.Token, nil, 403, wire.CodeForbidden)
+	if a := takeLease(t, ts, "admin", "archive", wire.LeaseRequest{Protect: wire.ProtectOn}); !a.Protected {
+		t.Fatalf("admin's protected lease: %+v", a)
+	}
+	// What a read returns names every sender: reading a topic is reading all of it.
+	_, envs := frames(t, ts, base+"/records?from=1&consumer=reader-1", "reader", l.Token)
+	seen := map[string]bool{}
+	for _, e := range envs {
+		seen[e.Principal] = true
+	}
+	if len(envs) != 11 || !seen["edge-1"] || !seen["edge-2"] {
+		t.Fatalf("a reader's view: %d records from %v", len(envs), seen)
+	}
+	if _, _, body := rawCall(t, ts, "GET", base+"/streams", "edge-2", "", nil); strings.Contains(string(body), "edge-1") {
+		t.Fatalf("edge-2's streams mention edge-1: %s", body)
+	}
+}
+
+// A lease ends at its time by the relay's clock, whether or not the timer that
+// closes it has run yet: the token is dead, and the consumer can be taken.
+func TestALeasePastItsTimeIsDeadBeforeItsTimerRuns(t *testing.T) {
+	clock := newFakeClock()
+	cfg := testConfig(t)
+	cfg.now = clock.Now
+	cfg.Limits = Limits{Lease: time.Hour} // the real timer never fires in this test
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 5)
+	l := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
+	clock.Advance(3599)
+	get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 2})
+	clock.Advance(3599) // renewed by the commit, so still live
+	get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 3})
+	clock.Advance(3600)
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 4}, 409, wire.CodeLeaseLost)
+	refused(t, ts, "GET", base+"/records?from=1&consumer=billing", "alice", l.Token, nil, 409, wire.CodeLeaseLost)
+	if next := takeLease(t, ts, "bob", "billing", wire.LeaseRequest{}); next.Offset != 3 {
+		t.Fatalf("the next holder: %+v", next)
+	}
+}
