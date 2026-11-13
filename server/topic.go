@@ -1,0 +1,291 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/streams"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// envelopeOverhead bounds what an envelope adds to a payload, beside the
+// principal: the version, the principal's length, the stream ID and two varints.
+const envelopeOverhead = 1 + 2 + 16 + 10 + 10
+
+// quillBatchOverhead is what quill's MaxBatchBytes check charges per record.
+const quillBatchOverhead = 34
+
+// topic is one declared topic: its quill log and its stream table.
+type topic struct {
+	s          *Server
+	name       string
+	cfg        quill.Config
+	maxPayload int // the largest envelope the log takes
+	maxBatch   int // the largest AppendBatch the log takes, as quill counts it
+	ckPath     string
+
+	// mu covers compare, append and advance (decision 7). The durable wait,
+	// Sync, runs outside it, so concurrent requests share one fsync.
+	mu      sync.Mutex
+	log     topicLog       // nil while the log is being reopened, and after close
+	logID   [16]byte       // the log's quill ID
+	table   *streams.Table // rebuilt from the log whenever log is replaced
+	tail    uint64         // the last central sequence assigned
+	dirty   bool           // the table changed since the last checkpoint
+	reopens uint64
+}
+
+func newTopic(s *Server, tc Topic) *topic {
+	t := &topic{s: s, name: tc.Name, cfg: tc.Log}
+	t.cfg.Dir = filepath.Join(s.cfg.Root, tc.Name)
+	t.ckPath = filepath.Join(s.cfg.Root, stateDir, tc.Name+".checkpoint")
+	t.maxPayload, t.maxBatch = t.cfg.MaxPayloadBytes, t.cfg.MaxBatchBytes
+	if t.maxPayload == 0 {
+		t.maxPayload = quill.MaxPayloadBytes
+	}
+	if t.maxBatch == 0 {
+		t.maxBatch = quill.DefaultMaxBatchBytes
+	}
+	return t
+}
+
+// failed reports whether err, or the log's own state, says the log must be
+// closed and reopened.
+func failed(log topicLog, err error) bool {
+	return errors.Is(err, quill.ErrFailed) || errors.Is(log.Err(), quill.ErrFailed)
+}
+
+// append is the ingest path for one request (docs/protocol.md, "What the relay
+// does with it").
+func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRequest) (wire.Ack, error) {
+	now := t.s.cfg.now().Unix()
+	last := req.First + uint64(req.Count) - 1
+
+	t.mu.Lock()
+	log := t.log
+	if log == nil {
+		t.mu.Unlock()
+		return wire.Ack{}, errReopening
+	}
+	var hwm uint64
+	if st := t.table.Get(principal, req.StreamID); st != nil {
+		hwm = st.HWM
+		st.Touch(now)
+	} else if !t.table.Room(principal, now) {
+		t.mu.Unlock()
+		return wire.Ack{}, errStreamsFull
+	}
+	ack := wire.Ack{HWM: hwm}
+	if hwm >= req.First {
+		ack.Duplicates = min(uint64(req.Count), hwm-req.First+1)
+	}
+	var appendErr error
+	reopen := false
+	if hwm < last {
+		// Nothing is stored unless every record to store fits the log.
+		for seq, rec := range req.Records() {
+			if seq > hwm && len(rec.Payload)+len(principal)+envelopeOverhead > t.maxPayload {
+				t.mu.Unlock()
+				return wire.Ack{}, fmt.Errorf("%w: stream sequence %d, %d bytes", errTooLarge, seq, len(rec.Payload))
+			}
+		}
+		reopen, appendErr = t.store(log, principal, req, hwm, now, &ack)
+	}
+	// Every record of the request is at or below the stream's last central
+	// sequence now, whichever request stored it.
+	var wait uint64
+	if st := t.table.Get(principal, req.StreamID); st != nil {
+		wait = st.LastCentral
+	}
+	t.mu.Unlock()
+
+	if appendErr != nil {
+		if reopen {
+			t.fail(log, appendErr)
+		}
+		return wire.Ack{}, appendErr
+	}
+	// Sync is called on the log the records were appended to, never on a log
+	// opened since: a sequence means something only on the log that assigned it.
+	if err := log.Sync(ctx, wait); err != nil {
+		if failed(log, err) {
+			t.fail(log, err)
+		}
+		return wire.Ack{}, fmt.Errorf("%w: sync: %w", errStorage, err)
+	}
+	return ack, nil
+}
+
+// store appends the records of req above hwm as envelopes, in as many batches
+// as the log's batch limit needs, and advances the table by exactly what the
+// log took. The caller holds t.mu. reopen is true when the log must be reopened.
+func (t *topic) store(log topicLog, principal string, req *wire.AppendRequest, hwm uint64, now int64, ack *wire.Ack) (reopen bool, err error) {
+	var (
+		buf      []byte
+		ends     []int
+		payloads [][]byte
+		size     int
+		first    uint64 // the stream sequence of the batch's first record
+	)
+	flush := func() error {
+		payloads = payloads[:0]
+		start := 0
+		for _, end := range ends {
+			payloads = append(payloads, buf[start:end:end])
+			start = end
+		}
+		central, err := log.AppendBatch(payloads)
+		if err != nil {
+			// A sequence beside the error means the records may be on disk: the
+			// table can no longer be trusted, and only the log can say.
+			reopen = central != 0 || failed(log, err)
+			if errors.Is(err, quill.ErrPayloadTooLarge) && !reopen {
+				return fmt.Errorf("%w: %w", errTooLarge, err)
+			}
+			return fmt.Errorf("%w: append: %w", errStorage, err)
+		}
+		if central != t.tail+1 {
+			reopen = true
+			return fmt.Errorf("%w: the log assigned %d after %d: the relay is not its only writer", errStorage, central, t.tail)
+		}
+		st, gap := t.table.Advance(principal, req.StreamID, first, len(payloads), central, now)
+		t.tail = st.LastCentral
+		t.dirty = true
+		if ack.Accepted == 0 {
+			ack.FirstCentral, ack.Gap = central, gap
+		}
+		ack.Accepted += uint64(len(payloads))
+		ack.LastCentral, ack.HWM = st.LastCentral, st.HWM
+		buf, ends, size = buf[:0], ends[:0], 0
+		return nil
+	}
+	for seq, rec := range req.Records() {
+		if seq <= hwm {
+			continue
+		}
+		cost := len(rec.Payload) + len(principal) + envelopeOverhead + quillBatchOverhead
+		if len(ends) > 0 && size+cost > t.maxBatch {
+			if err := flush(); err != nil {
+				return reopen, err
+			}
+		}
+		if len(ends) == 0 {
+			first = seq
+		}
+		buf, err = envelope.Append(buf, &envelope.Envelope{
+			Principal: principal, StreamID: req.StreamID, StreamSeq: seq, SourceAt: rec.SourceAt, Payload: rec.Payload,
+		})
+		if err != nil { // the principal is not a name: the caller's bug, not the client's
+			return false, fmt.Errorf("%w: %w", errStorage, err)
+		}
+		ends = append(ends, len(buf))
+		size += cost
+	}
+	err = flush()
+	return reopen, err
+}
+
+// fail takes a failed log out of service and starts reopening it. Requests get
+// errReopening until the reopen has rebuilt the stream table from the log.
+func (t *topic) fail(log topicLog, cause error) {
+	t.mu.Lock()
+	if t.log != log { // another request saw the same failure first
+		t.mu.Unlock()
+		return
+	}
+	t.log = nil
+	t.reopens++
+	t.mu.Unlock()
+	t.s.log.Error("topic log failed; reopening", "topic", t.name, "cause", cause)
+	t.s.bg.Add(1)
+	go func() {
+		defer t.s.bg.Done()
+		if err := log.Close(); err != nil {
+			t.s.log.Warn("closing the failed topic log", "topic", t.name, "err", err)
+		}
+		for wait := 50 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
+			err := t.load()
+			if err == nil {
+				t.s.log.Info("topic log reopened", "topic", t.name)
+				return
+			}
+			t.s.log.Warn("reopening the topic log", "topic", t.name, "err", err, "retry_in", wait)
+			select {
+			case <-t.s.ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+	}()
+}
+
+// checkpoint writes the topic's checkpoint if its table changed. The snapshot
+// is taken under the lock as of the last sequence assigned, and written only
+// once that sequence is durable, so the file never says more than the log.
+func (t *topic) checkpoint() {
+	t.mu.Lock()
+	log := t.log
+	if log == nil || !t.dirty {
+		t.mu.Unlock()
+		return
+	}
+	now := t.s.cfg.now().Unix()
+	ck := t.table.Snapshot(t.logID, t.tail, now, int64(t.s.cfg.StreamTTL/time.Second))
+	t.dirty = false
+	t.mu.Unlock()
+
+	err := log.Sync(t.s.ctx, ck.CentralSeq)
+	if err == nil {
+		err = writeCheckpoint(t.ckPath, &ck)
+	} else if failed(log, err) {
+		t.fail(log, err)
+	}
+	if err != nil {
+		t.s.log.Warn("checkpoint not written", "topic", t.name, "err", err)
+		t.mu.Lock()
+		t.dirty = true
+		t.mu.Unlock()
+	}
+}
+
+// close writes the final checkpoint and closes the log. The checkpoint is
+// written only if the log's last flush succeeded.
+func (t *topic) close() error {
+	t.mu.Lock()
+	log := t.log
+	t.log = nil
+	if log == nil {
+		t.mu.Unlock()
+		return nil
+	}
+	ck := t.table.Snapshot(t.logID, t.tail, t.s.cfg.now().Unix(), int64(t.s.cfg.StreamTTL/time.Second))
+	t.mu.Unlock()
+	if err := log.Close(); err != nil {
+		return err
+	}
+	if err := writeCheckpoint(t.ckPath, &ck); err != nil {
+		t.s.log.Warn("checkpoint not written", "topic", t.name, "err", err)
+	}
+	return nil
+}
+
+func (t *topic) stat() TopicStat {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := TopicStat{Reopening: t.log == nil, Reopens: t.reopens}
+	if t.table != nil {
+		at := t.table.IncompleteAt
+		st.DedupIncomplete = at != 0 && t.s.cfg.now().Unix()-at < int64(t.s.cfg.StreamTTL/time.Second)
+		st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
+	}
+	if t.log != nil {
+		st.Log, _ = t.log.Stat()
+	}
+	return st
+}

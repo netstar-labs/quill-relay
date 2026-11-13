@@ -1,0 +1,376 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+func TestAppendStoresAcknowledgesAndCountsGaps(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 3); ack != (wire.Ack{Accepted: 3, FirstCentral: 1, LastCentral: 3, HWM: 3}) {
+		t.Fatalf("first request: %+v", ack)
+	}
+	// Overlap: 2 and 3 are duplicates, 4 and 5 are new.
+	if ack := mustAppend(t, s, "edge", sid(1), 2, 4); ack != (wire.Ack{Accepted: 2, Duplicates: 2, FirstCentral: 4, LastCentral: 5, HWM: 5}) {
+		t.Fatalf("overlapping request: %+v", ack)
+	}
+	// A jump: 6 to 9 were never sent.
+	if ack := mustAppend(t, s, "edge", sid(1), 10, 1); ack != (wire.Ack{Accepted: 1, Gap: 4, FirstCentral: 6, LastCentral: 6, HWM: 10}) {
+		t.Fatalf("request after a jump: %+v", ack)
+	}
+	// An old request again: all duplicates, and the mark is the stream's, not the request's.
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 3); ack != (wire.Ack{Duplicates: 3, HWM: 10}) {
+		t.Fatalf("old request: %+v", ack)
+	}
+	// The same stream ID under another principal is another stream.
+	if ack := mustAppend(t, s, "web", sid(1), 1, 1); ack.Accepted != 1 || ack.FirstCentral != 7 {
+		t.Fatalf("another principal: %+v", ack)
+	}
+	if _, err := s.append(context.Background(), "edge", "nope", request(t, sid(1), 1, 1)); !errors.Is(err, errUnknownTopic) {
+		t.Fatalf("unknown topic: %v", err)
+	}
+	st := s.Stat().Topics[testTopic]
+	if st.Streams != 2 || st.Log.Head != 7 || st.Reopening || st.DedupIncomplete {
+		t.Fatalf("stat: %+v", st)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if _, err := s.append(context.Background(), "edge", testTopic, request(t, sid(1), 11, 1)); !errors.Is(err, errClosed) {
+		t.Fatalf("append after Close: %v", err)
+	}
+	got := stored(t, cfg.Root)
+	if seqs := got["edge/01ee"]; fmt.Sprint(seqs) != "[1 2 3 4 5 10]" {
+		t.Fatalf("stored for edge: %v", seqs)
+	}
+	wantOnce(t, got, "web", sid(1), 1)
+}
+
+// T4 (G2, decision 7): the same request sent again, one after the other and
+// sixteen at once, stores each record exactly once, and every sender is
+// acknowledged.
+func TestDuplicateRequestsAreStoredOnce(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	for range 3 {
+		mustAppend(t, s, "edge", sid(1), 1, 50)
+	}
+	const senders, rounds, batch = 16, 20, 25
+	for round := range rounds {
+		var wg sync.WaitGroup
+		acks := make([]wire.Ack, senders)
+		for i := range senders {
+			wg.Go(func() { acks[i] = mustAppend(t, s, "edge", sid(2), uint64(round*batch+1), batch) })
+		}
+		wg.Wait()
+		accepted := 0
+		for _, a := range acks {
+			if a.Accepted+a.Duplicates != batch || a.HWM != uint64((round+1)*batch) {
+				t.Fatalf("round %d: ack %+v", round, a)
+			}
+			accepted += int(a.Accepted)
+		}
+		if accepted != batch {
+			t.Fatalf("round %d: %d records accepted across %d identical requests, want %d", round, accepted, senders, batch)
+		}
+	}
+	s.Close()
+	got := stored(t, cfg.Root)
+	wantOnce(t, got, "edge", sid(1), 50)
+	wantOnce(t, got, "edge", sid(2), rounds*batch)
+}
+
+// A request is split into as many quill batches as the topic's MaxBatchBytes
+// needs, and its central sequences stay consecutive.
+func TestALargeRequestIsStoredInSeveralBatches(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Topics[0].Log.MaxBatchBytes = 1024
+	s := start(t, cfg)
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 500); ack != (wire.Ack{Accepted: 500, FirstCentral: 1, LastCentral: 500, HWM: 500}) {
+		t.Fatalf("ack %+v", ack)
+	}
+	s.Close()
+	wantOnce(t, stored(t, cfg.Root), "edge", sid(1), 500)
+}
+
+// A record that cannot fit the topic's log is refused before anything of the
+// request is stored, and as the client's error.
+func TestARecordTooLargeForTheTopicIsRefusedWhole(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Topics[0].Log.MaxPayloadBytes = 256
+	cfg.Topics[0].Log.MaxBatchBytes = 64 // every record is a batch of its own: the first two would be stored before the third is met
+	s := start(t, cfg)
+	b := wire.AppendRequestHeader(nil, sid(1), 1, 3)
+	b = wire.AppendRequestRecord(b, 0, payloadFor(sid(1), 1))
+	b = wire.AppendRequestRecord(b, 0, payloadFor(sid(1), 2))
+	b = wire.AppendRequestRecord(b, 0, make([]byte, 256))
+	q, err := wire.DecodeAppendRequest(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.append(context.Background(), "edge", testTopic, &q); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
+		t.Fatalf("an oversized third record: %v", err)
+	}
+	if st := s.Stat().Topics[testTopic]; st.Log.Head != 0 || st.Log.BufferedRecords != 0 || st.Streams != 0 {
+		t.Fatalf("something of a refused request was stored: %+v", st)
+	}
+	// The records that fit are not lost to the sender: it can send them alone.
+	mustAppend(t, s, "edge", sid(1), 1, 2)
+}
+
+// T5 (G2, G3): storage fails after the append and before Sync returns. The
+// client is not acknowledged, retries, and the record is stored once and
+// acknowledged only when durable. Each fault is one way the failure can fall.
+func TestAStorageFailureBetweenAppendAndSyncStoresOnce(t *testing.T) {
+	for name, c := range map[string]struct {
+		fault   fault
+		reopens uint64
+	}{
+		"Sync fails, the log is healthy":                {syncError, 0},
+		"Sync fails the log and the records are lost":   {syncFailLose, 1},
+		"Sync fails the log but the records are stored": {syncFailKeep, 1},
+		"AppendBatch fails the log after assigning":     {appendFail, 1},
+		"AppendBatch refuses, the log is healthy":       {appendRefuse, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &faults{}
+			cfg := testConfig(t)
+			cfg.open = f.open
+			s := start(t, cfg)
+			mustAppend(t, s, "edge", sid(1), 1, 10)
+
+			f.arm(c.fault)
+			_, err := s.append(context.Background(), "edge", testTopic, request(t, sid(1), 11, 10))
+			if !errors.Is(err, errStorage) {
+				t.Fatalf("the failed request returned %v, want a storage error", err)
+			}
+			// G3: nothing durable was acknowledged, and nothing undurable either: the
+			// records of the failed request are on disk or not, but never visible as acknowledged.
+			waitFor(t, "the topic to be back in service", func() bool { return !s.Stat().Topics[testTopic].Reopening })
+			if got := s.Stat().Topics[testTopic].Reopens; got != c.reopens {
+				t.Fatalf("%d reopens, want %d", got, c.reopens)
+			}
+			ack := mustAppend(t, s, "edge", sid(1), 11, 10)
+			if ack.Accepted+ack.Duplicates != 10 || ack.HWM != 20 {
+				t.Fatalf("the retry's ack: %+v", ack)
+			}
+			if head := s.Stat().Topics[testTopic].Log.Head; head != 20 {
+				t.Fatalf("after the retry was acknowledged the durable head is %d, want 20", head)
+			}
+			mustAppend(t, s, "edge", sid(1), 21, 5)
+			s.Close()
+			wantOnce(t, stored(t, cfg.Root), "edge", sid(1), 25)
+		})
+	}
+}
+
+// T9 (G2, G3): a topic log fails under requests in flight on several streams.
+// Each gets a storage error, never a client error; the relay reopens the log and
+// rebuilds the table from it; while it does, appends are told so; and every
+// retry is stored once.
+func TestAFailedLogIsReopenedAndRetriesAreStoredOnce(t *testing.T) {
+	for _, fault := range []fault{syncFailLose, syncFailKeep} {
+		f := &faults{gate: make(chan struct{})}
+		cfg := testConfig(t)
+		cfg.open = f.open
+		s := start(t, cfg)
+		const streams = 8
+		for i := range streams {
+			mustAppend(t, s, "edge", sid(byte(i)), 1, 5)
+		}
+		f.arm(fault)
+		var wg sync.WaitGroup
+		errs := make([]error, streams)
+		for i := range streams {
+			wg.Go(func() {
+				_, errs[i] = s.append(context.Background(), "edge", testTopic, request(t, sid(byte(i)), 6, 5))
+			})
+		}
+		wg.Wait()
+		for i, err := range errs {
+			// One request met the failure; the others were waiting on the same log,
+			// or arrived after it was taken out of service.
+			if !errors.Is(err, errStorage) && !errors.Is(err, errReopening) {
+				t.Fatalf("fault %d, stream %d: in-flight request returned %v", fault, i, err)
+			}
+		}
+		// The reopen is held at the gate: the topic says so, to Stat and to senders.
+		if st := s.Stat().Topics[testTopic]; !st.Reopening || st.Reopens != 1 {
+			t.Fatalf("fault %d: while the reopen is held: %+v", fault, st)
+		}
+		if _, err := s.append(context.Background(), "edge", testTopic, request(t, sid(0), 6, 5)); !errors.Is(err, errReopening) {
+			t.Fatalf("fault %d: an append during the reopen returned %v", fault, err)
+		}
+		close(f.gate)
+		waitFor(t, "the reopen", func() bool { return !s.Stat().Topics[testTopic].Reopening })
+		// The table was rebuilt from what is on disk: lost records are unknown
+		// again, kept ones are known.
+		for i := range streams {
+			if ack := mustAppend(t, s, "edge", sid(byte(i)), 6, 5); ack.HWM != 10 || ack.Accepted+ack.Duplicates != 5 {
+				t.Fatalf("fault %d, stream %d: retry ack %+v", fault, i, ack)
+			}
+		}
+		s.Close()
+		got := stored(t, cfg.Root)
+		for i := range streams {
+			wantOnce(t, got, "edge", sid(byte(i)), 10)
+		}
+	}
+}
+
+// A request cancelled while it waits for durability is not acknowledged, and
+// its retry is deduplicated once the records are durable.
+func TestACancelledWaitIsNotAnAcknowledgement(t *testing.T) {
+	f := &faults{}
+	cfg := testConfig(t)
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := f.open(c)
+		return &cancelOnSync{topicLog: l}, err
+	}
+	s := start(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.append(ctx, "edge", testTopic, request(t, sid(1), 1, 4)); !errors.Is(err, errStorage) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled append returned %v", err)
+	}
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 4); ack.Duplicates != 4 {
+		t.Fatalf("the retry: %+v", ack)
+	}
+}
+
+// cancelOnSync makes Sync honour a cancelled context before anything else, as quill does.
+type cancelOnSync struct{ topicLog }
+
+func (l *cancelOnSync) Sync(ctx context.Context, seq uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return l.topicLog.Sync(ctx, seq)
+}
+
+// T12 (decision 14): a principal's full table admits a new stream only when one
+// is idle; an active stream is never evicted; with none idle the new stream is
+// refused, and another principal is unaffected.
+func TestAFullStreamTableEvictsOnlyIdleStreams(t *testing.T) {
+	clock := newFakeClock()
+	cfg := testConfig(t)
+	cfg.StreamsPerPrincipal = 4
+	cfg.now = clock.Now
+	s := start(t, cfg)
+	for i := range 4 {
+		mustAppend(t, s, "edge", sid(byte(i)), 1, 1)
+		clock.Advance(10 * 60)
+	}
+	// 40 minutes on, the first stream has been unused for 40 minutes: not idle.
+	if _, err := s.append(context.Background(), "edge", testTopic, request(t, sid(9), 1, 1)); !errors.Is(err, errStreamsFull) {
+		t.Fatalf("a fifth stream with none idle: %v", err)
+	}
+	mustAppend(t, s, "web", sid(9), 1, 1)
+	// A duplicate-only request still counts as use: stream 0 stays active.
+	clock.Advance(15 * 60)
+	if ack := mustAppend(t, s, "edge", sid(0), 1, 1); ack.Duplicates != 1 {
+		t.Fatalf("ack %+v", ack)
+	}
+	// At 70 minutes stream 1 (used at 10) is idle; stream 0 (used at 55) is not.
+	clock.Advance(15 * 60)
+	mustAppend(t, s, "edge", sid(9), 1, 1)
+	st := s.Stat().Topics[testTopic]
+	if st.Streams != 5 || st.Evicted != 1 {
+		t.Fatalf("after one eviction: %+v", st)
+	}
+	// Stream 0 was not the one evicted: its record is still a duplicate. Stream 1
+	// was: its retry is stored again, which is the documented cost (decision 14).
+	if ack := mustAppend(t, s, "edge", sid(0), 1, 1); ack.Duplicates != 1 {
+		t.Fatalf("the active stream was evicted: %+v", ack)
+	}
+	clock.Advance(60 * 60)
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 1); ack.Accepted != 1 {
+		t.Fatalf("the evicted stream's retry: %+v", ack)
+	}
+}
+
+// Streams unused for StreamTTL are dropped at a checkpoint, and counted.
+func TestStreamsExpireAtTheCheckpoint(t *testing.T) {
+	clock := newFakeClock()
+	cfg := testConfig(t)
+	cfg.now = clock.Now
+	cfg.StreamTTL = 100 * 1e9
+	s := start(t, cfg)
+	mustAppend(t, s, "edge", sid(1), 1, 1)
+	clock.Advance(99)
+	mustAppend(t, s, "edge", sid(2), 1, 1)
+	clock.Advance(1)
+	s.topics[testTopic].checkpoint()
+	if st := s.Stat().Topics[testTopic]; st.Streams != 1 || st.Expired != 1 {
+		t.Fatalf("after the checkpoint: %+v", st)
+	}
+}
+
+func TestNewRefusesABadConfig(t *testing.T) {
+	root := t.TempDir()
+	topic := func(name string, log quill.Config) []Topic { return []Topic{{Name: name, Log: log}} }
+	for name, cfg := range map[string]Config{
+		"no root":            {},
+		"negative limit":     {Root: root, StreamsPerPrincipal: -1},
+		"negative ttl":       {Root: root, StreamTTL: -1},
+		"bad topic name":     {Root: root, Topics: topic(".relay", quill.Config{})},
+		"reserved name":      {Root: root, Topics: topic("_x", quill.Config{})},
+		"path in topic name": {Root: root, Topics: topic("a/b", quill.Config{})},
+		"topic twice":        {Root: root, Topics: append(topic("a", quill.Config{}), topic("a", quill.Config{})...)},
+		"dir set":            {Root: root, Topics: topic("a", quill.Config{Dir: "/tmp/x"})},
+		"sync appends":       {Root: root, Topics: topic("a", quill.Config{SyncAppends: true})},
+		"no maintenance":     {Root: root, Topics: topic("a", quill.Config{NoMaintenance: true})},
+	} {
+		if s, err := New(cfg); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: %v", name, err)
+			if s != nil {
+				s.Close()
+			}
+		}
+	}
+	// A topic quill refuses fails New and leaves the topics before it closed:
+	// the same root opens again at once.
+	bad := Config{Root: root, Topics: append(topic("a", quill.Config{}), topic("b", quill.Config{FlushBytes: -1})...)}
+	if _, err := New(bad); !errors.Is(err, quill.ErrConfig) {
+		t.Fatalf("a topic quill refuses: %v", err)
+	}
+	s, err := New(Config{Root: root, Topics: topic("a", quill.Config{})})
+	if err != nil {
+		t.Fatalf("the first topic's log was left locked: %v", err)
+	}
+	defer s.Close()
+	// The relay is each log's one writer: a second relay on the same root is refused.
+	if _, err := New(Config{Root: root, Topics: topic("a", quill.Config{})}); !errors.Is(err, quill.ErrLocked) {
+		t.Fatalf("a second relay on the root: %v", err)
+	}
+}
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now int64
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{now: 1_700_000_000} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(c.now, 0)
+}
+
+func (c *fakeClock) Advance(seconds int64) {
+	c.mu.Lock()
+	c.now += seconds
+	c.mu.Unlock()
+}

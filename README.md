@@ -4,9 +4,10 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: phase 1 of 7.** The formats and the protocol are specified, encoded and frozen by golden tests. No
-> relay, client or shipper exists yet. The build runs in seven phases
-> ([build prompt](docs/design/build-prompt.md)), and the layout table says which phase delivers what.
+> **Status: phase 2 of 7.** The formats are frozen, and the ingest core works in process: deduplication per
+> stream, durable acknowledgement, checkpoint and rebuild from the log, and reopening a failed log. There is no
+> network, client or shipper yet. The build runs in seven phases ([build prompt](docs/design/build-prompt.md)),
+> and the layout table says which phase delivers what.
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
@@ -32,8 +33,8 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
 - **Protocol**: [docs/protocol.md](docs/protocol.md), the normative wire and file formats, frozen by golden tests.
 - **Start here, deep dive, operations, examples**: the introduction, executive summary, architecture, user
   guide, command reference and examples are written in phase 7, against the software as built.
-- **Audits**: `docs/audits/`: the test ledger, what the tests cannot show and why, the benchmark baselines and
-  the live-topology runs (phase 7).
+- **Audits**: [what the tests cannot show and why](docs/audits/untestable-without-x.md); the test ledger, the
+  benchmark baselines and the live-topology runs come in phase 7.
 
 ## Layout
 

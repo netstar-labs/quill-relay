@@ -1,0 +1,144 @@
+package streams
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+func id(b byte) envelope.StreamID { return envelope.StreamID{b} }
+
+func TestAdvanceRecordsGapsAndSetsTheMark(t *testing.T) {
+	tb := New(4, 3600)
+	s, gap := tb.Advance("p", id(1), 1, 10, 100, 50)
+	if gap != 0 || s.HWM != 10 || s.LastCentral != 109 || s.LastSeen != 50 || len(s.Gaps) != 0 {
+		t.Fatalf("contiguous from 1: gap %d, %+v", gap, s.Stream)
+	}
+	s, gap = tb.Advance("p", id(1), 15, 2, 110, 51)
+	if gap != 4 || s.HWM != 16 || s.GapsTotal != 1 || !reflect.DeepEqual(s.Gaps, []wire.Gap{{From: 11, To: 14}}) {
+		t.Fatalf("a jump to 15: gap %d, %+v", gap, s.Stream)
+	}
+	// A first contact above 1 is a gap from 1.
+	s, gap = tb.Advance("p", id(2), 5000, 1, 112, 52)
+	if gap != 4999 || !reflect.DeepEqual(s.Gaps, []wire.Gap{{From: 1, To: 4999}}) {
+		t.Fatalf("first contact at 5000: gap %d, %+v", gap, s.Stream)
+	}
+	if tb.Len() != 2 || tb.Get("p", id(3)) != nil || tb.Get("q", id(1)) != nil {
+		t.Fatalf("Len %d", tb.Len())
+	}
+}
+
+// Decision 34: in a rebuild the last envelope of a stream sets its mark, so a
+// fall in the sequence, which only a reset produces, lowers it.
+func TestAdvanceTakesAFallAsAReset(t *testing.T) {
+	tb := New(4, 3600)
+	tb.Advance("p", id(1), 1, 1000, 1, 10)
+	s, gap := tb.Advance("p", id(1), 501, 1, 1001, 20)
+	if gap != 0 || s.HWM != 501 || s.Resets != 1 || s.LastResetAt != 20 || s.GapsTotal != 0 {
+		t.Fatalf("after a fall to 501: gap %d, %+v", gap, s.Stream)
+	}
+	if s, _ = tb.Advance("p", id(1), 502, 1, 1002, 21); s.HWM != 502 || s.Resets != 1 {
+		t.Fatalf("the next record: %+v", s.Stream)
+	}
+}
+
+func TestOnlyTheMostRecentGapsAreKept(t *testing.T) {
+	tb := New(4, 3600)
+	for i := range wire.MaxGaps + 3 {
+		tb.Advance("p", id(1), uint64(10*(i+1)), 1, uint64(i+1), 0)
+	}
+	s := tb.Get("p", id(1))
+	if s.GapsTotal != wire.MaxGaps+3 || len(s.Gaps) != wire.MaxGaps {
+		t.Fatalf("total %d, kept %d", s.GapsTotal, len(s.Gaps))
+	}
+	if first, last := s.Gaps[0], s.Gaps[wire.MaxGaps-1]; first.From != 31 || last.To != 10*(wire.MaxGaps+3)-1 {
+		t.Fatalf("kept %v … %v", first, last)
+	}
+}
+
+// T12 (decision 14): a full table admits a new stream only in place of one that
+// is idle, and then the least recently used one.
+func TestRoomAndEviction(t *testing.T) {
+	tb := New(3, 3600)
+	tb.Advance("p", id(1), 1, 1, 1, 1000)
+	tb.Advance("p", id(2), 1, 1, 2, 2000)
+	if !tb.Room("p", 2000) {
+		t.Fatal("no room under the limit")
+	}
+	tb.Advance("p", id(3), 1, 1, 3, 3000)
+	if tb.Room("p", 4599) {
+		t.Fatal("room although the oldest stream was used 3599 s ago")
+	}
+	if !tb.Room("q", 4599) {
+		t.Fatal("another principal's table is not full")
+	}
+	if !tb.Room("p", 4600) {
+		t.Fatal("no room although the oldest stream has been idle for the whole period")
+	}
+	// A request that names the oldest stream makes it active again, even if it stores nothing.
+	tb.Get("p", id(1)).Touch(4600)
+	if tb.Room("p", 5599) {
+		t.Fatal("room although every stream was used within the period")
+	}
+	if !tb.Room("p", 5600) { // stream 2, used at 2000
+		t.Fatal("no room for an idle stream 2")
+	}
+	tb.Advance("p", id(4), 1, 1, 4, 5600)
+	if tb.Get("p", id(2)) != nil || tb.Get("p", id(1)) == nil || tb.Get("p", id(3)) == nil || tb.Len() != 3 || tb.Evicted != 1 {
+		t.Fatalf("the least recently used stream was not the one evicted: len %d, evicted %d", tb.Len(), tb.Evicted)
+	}
+	// Touch never moves a stream's use backwards.
+	tb.Get("p", id(4)).Touch(1)
+	if tb.Room("p", 5601) {
+		t.Fatal("Touch with an older time made a stream idle")
+	}
+}
+
+func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
+	tb := New(8, 3600)
+	tb.Advance("web", id(9), 1, 3, 1, 100)
+	tb.Advance("edge", id(2), 4, 1, 4, 200)
+	tb.Advance("edge", id(1), 1, 1, 5, 300)
+	tb.IncompleteAt = 77
+	logID := [16]byte{7}
+	ck := tb.Snapshot(logID, 5, 300, 1000)
+	if len(ck.Streams) != 3 || ck.Streams[0].Principal != "edge" || ck.Streams[0].ID != id(1) || ck.Streams[1].ID != id(2) || ck.Streams[2].Principal != "web" {
+		t.Fatalf("snapshot order: %+v", ck.Streams)
+	}
+	// The snapshot is a valid checkpoint and shares nothing with the table.
+	b, err := wire.AppendCheckpoint(nil, &ck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb.Advance("edge", id(2), 9, 1, 6, 301)
+	if len(ck.Streams[1].Gaps) != 1 {
+		t.Fatalf("the snapshot changed with the table: %+v", ck.Streams[1])
+	}
+	dec, err := wire.DecodeCheckpoint(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := New(8, 3600)
+	back.Load(&dec)
+	if back.Len() != 3 || back.IncompleteAt != 77 || !reflect.DeepEqual(back.Snapshot(logID, 5, 300, 1000), ck) {
+		t.Fatalf("a loaded table snapshots differently")
+	}
+	if got := back.Of("edge"); len(got) != 2 || got[0].ID != id(1) || got[1].HWM != 4 || back.Of("nobody") != nil {
+		t.Fatalf("Of: %+v", got)
+	}
+	// A loaded stream's use is its last record's time: at 1100 the stream last
+	// seen at 100 has been unused for the whole TTL of 1000, the others not.
+	ck = back.Snapshot(logID, 5, 1100, 1000)
+	if len(ck.Streams) != 2 || back.Len() != 2 || back.Expired != 1 || back.Get("web", id(9)) != nil {
+		t.Fatalf("after expiry: %d streams, expired %d", back.Len(), back.Expired)
+	}
+	// Loading more streams than the limit keeps them, and the next new stream pushes one out.
+	small := New(1, 3600)
+	small.Load(&dec)
+	small.Advance("edge", id(5), 1, 1, 6, 400)
+	if small.Len() != 3 || small.Get("edge", id(2)) != nil {
+		t.Fatalf("over-limit load: len %d", small.Len())
+	}
+}

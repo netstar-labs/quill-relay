@@ -1,0 +1,141 @@
+package server
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/streams"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// foldBatch is how many records one read of a rebuild asks for.
+const foldBatch = 4096
+
+// load opens the topic's log and rebuilds its stream table: the checkpoint, if
+// it is this log's and not ahead of it, then every record after it (decision 6).
+// The log is the source of truth and the checkpoint only a lower bound, so the
+// table that results holds exactly what is durable. On success the topic is in
+// service with the new log.
+func (t *topic) load() error {
+	log, err := t.s.cfg.open(t.cfg)
+	if err != nil {
+		return err
+	}
+	table, id, head, err := t.rebuild(log)
+	if err != nil {
+		return errors.Join(err, log.Close())
+	}
+	t.mu.Lock()
+	t.log, t.logID, t.table, t.tail, t.dirty = log, id, table, head, true
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head uint64, err error) {
+	st, err := log.Stat()
+	if err != nil {
+		return nil, id, 0, err
+	}
+	head = st.Head
+	if n, err := hex.Decode(id[:], []byte(log.ID())); err != nil || n != len(id) || len(log.ID()) != 2*len(id) {
+		return nil, id, 0, fmt.Errorf("log id %q is not 32 hex digits", log.ID())
+	}
+	table = streams.New(t.s.cfg.StreamsPerPrincipal, int64(t.s.cfg.StreamIdle.Seconds()))
+	from := uint64(1)
+	ck, err := readCheckpoint(t.ckPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		t.s.log.Warn("checkpoint ignored", "topic", t.name, "err", err)
+	case ck.LogID != id:
+		t.s.log.Warn("checkpoint ignored: it belongs to another log", "topic", t.name)
+	case ck.CentralSeq > head:
+		// Never trusted beyond the log: a checkpoint cannot know of records the log does not hold.
+		// It is removed, not only skipped: once the log grew past it, it would look valid.
+		t.s.log.Warn("checkpoint ignored and removed: it is ahead of the log", "topic", t.name, "checkpoint", ck.CentralSeq, "head", head)
+		if err := os.Remove(t.ckPath); err != nil {
+			return nil, id, 0, fmt.Errorf("removing a checkpoint that is ahead of the log: %w", err)
+		}
+	default:
+		table.Load(&ck)
+		from = ck.CentralSeq + 1
+	}
+	for from <= head {
+		recs, err := log.Read(from, foldBatch)
+		var gap *quill.GapError
+		if errors.As(err, &gap) {
+			// Records the table never saw are gone: a stream whose last record
+			// was among them is unknown, and its retry will be stored again.
+			table.IncompleteAt = t.s.cfg.now().Unix()
+			t.s.log.Warn("deduplication state is incomplete: the rebuild met a gap in the log",
+				"topic", t.name, "from", gap.From, "to", gap.To)
+			from = gap.To + 1
+			continue
+		}
+		if err != nil {
+			return nil, id, 0, fmt.Errorf("rebuild: read at %d: %w", from, err)
+		}
+		if len(recs) == 0 {
+			return nil, id, 0, fmt.Errorf("rebuild: no record at %d, below the head %d", from, head)
+		}
+		for _, r := range recs {
+			e, err := envelope.Decode(r.Payload)
+			if err != nil {
+				return nil, id, 0, fmt.Errorf("rebuild: record %d is not an envelope this relay can read: %w", r.Seq, err)
+			}
+			table.Advance(e.Principal, e.StreamID, e.StreamSeq, 1, r.Seq, r.At)
+		}
+		from = recs[len(recs)-1].Seq + 1
+	}
+	return table, id, head, nil
+}
+
+func readCheckpoint(path string) (wire.Checkpoint, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return wire.Checkpoint{}, err
+	}
+	return wire.DecodeCheckpoint(b)
+}
+
+// writeCheckpoint replaces the file at path: a temporary file, synced, renamed
+// over it, and the directory synced.
+func writeCheckpoint(path string, ck *wire.Checkpoint) error {
+	b, err := wire.AppendCheckpoint(nil, ck)
+	if err != nil {
+		return err
+	}
+	// One goroutine writes a topic's checkpoint, so one temporary name is enough,
+	// and a crash leaves at most that one file behind.
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

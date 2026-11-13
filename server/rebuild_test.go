@@ -1,0 +1,266 @@
+package server
+
+import (
+	"bytes"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// tableOf returns the topic's stream table as a checkpoint would hold it, with
+// the times cleared: the live path stamps a stream with the relay's clock and a
+// rebuild with the record's, which may be a second apart.
+func tableOf(s *Server) []wire.Stream {
+	t := s.topics[testTopic]
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ck := t.table.Snapshot(t.logID, t.tail, 0, 1<<62)
+	for i := range ck.Streams {
+		ck.Streams[i].LastSeen = 0
+	}
+	return ck.Streams
+}
+
+func checkpointPath(cfg Config) string {
+	return filepath.Join(cfg.Root, stateDir, testTopic+".checkpoint")
+}
+
+// T7 (decision 6): whatever the checkpoint is (older than the head, missing,
+// damaged, another log's, or ahead of the log), the table after a restart is the
+// one the log gives. A checkpoint is never trusted beyond the log.
+func TestTheTableIsRebuiltFromTheLogWhateverTheCheckpointSays(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	mustAppend(t, s, "edge", sid(1), 1, 10)
+	mustAppend(t, s, "edge", sid(2), 1, 5)
+	s.topics[testTopic].checkpoint()
+	old, err := os.ReadFile(checkpointPath(cfg))
+	if err != nil {
+		t.Fatalf("no checkpoint after a checkpoint pass: %v", err)
+	}
+	if ck, err := wire.DecodeCheckpoint(old); err != nil || ck.CentralSeq != 15 || len(ck.Streams) != 2 {
+		t.Fatalf("the first checkpoint: %+v, %v", ck, err)
+	}
+	mustAppend(t, s, "edge", sid(1), 11, 10)
+	mustAppend(t, s, "web", sid(3), 7, 3)  // a gap from 1 to 6
+	mustAppend(t, s, "edge", sid(2), 9, 1) // a gap from 6 to 8
+	want := tableOf(s)
+	logID := s.topics[testTopic].logID
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	final, err := os.ReadFile(checkpointPath(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ck, err := wire.DecodeCheckpoint(final); err != nil || ck.CentralSeq != 29 || ck.LogID != logID {
+		t.Fatalf("the checkpoint written by Close: %+v, %v", ck, err)
+	}
+
+	forged := func(id [16]byte, central uint64) []byte {
+		b, err := wire.AppendCheckpoint(nil, &wire.Checkpoint{LogID: id, CentralSeq: central, Streams: []wire.Stream{
+			{Principal: "edge", ID: sid(1), HWM: 1 << 40, LastCentral: central},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	damaged := bytes.Clone(final)
+	damaged[len(damaged)/2] ^= 1
+	for name, c := range map[string]struct {
+		file    []byte
+		warning string
+	}{
+		"the checkpoint Close wrote":    {final, ""},
+		"a checkpoint older than head":  {old, ""},
+		"no checkpoint":                 {nil, ""},
+		"a damaged checkpoint":          {damaged, "checkpoint ignored"},
+		"a truncated checkpoint":        {final[:len(final)-9], "checkpoint ignored"},
+		"another log's checkpoint":      {forged([16]byte{1}, 20), "belongs to another log"},
+		"a checkpoint ahead of the log": {forged(logID, 30), "ahead of the log"},
+	} {
+		if c.file == nil {
+			os.Remove(checkpointPath(cfg))
+		} else if err := os.WriteFile(checkpointPath(cfg), c.file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var logged bytes.Buffer
+		cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+		s, err := New(cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(checkpointPath(cfg)); strings.Contains(c.warning, "ahead") && !os.IsNotExist(err) {
+			t.Errorf("%s: the checkpoint was left in place: %v", name, err)
+		}
+		if got := tableOf(s); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the table after the restart is\n%+v\nwant\n%+v", name, got, want)
+		}
+		if c.warning != "" && !strings.Contains(logged.String(), c.warning) {
+			t.Errorf("%s: no %q warning in:\n%s", name, c.warning, logged.String())
+		}
+		if c.warning == "" && logged.Len() != 0 {
+			t.Errorf("%s: logged:\n%s", name, logged.String())
+		}
+		if st := s.Stat().Topics[testTopic]; st.DedupIncomplete || st.Log.Head != 29 {
+			t.Errorf("%s: stat %+v", name, st)
+		}
+		// Retries of everything are duplicates; nothing is stored twice.
+		for _, a := range []wire.Ack{
+			mustAppend(t, s, "edge", sid(1), 1, 20), mustAppend(t, s, "edge", sid(2), 1, 5),
+			mustAppend(t, s, "edge", sid(2), 9, 1), mustAppend(t, s, "web", sid(3), 7, 3),
+		} {
+			if a.Accepted != 0 {
+				t.Errorf("%s: a retry was stored again: %+v", name, a)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := stored(t, cfg.Root); len(got["edge/01ee"]) != 20 || len(got["edge/02ee"]) != 6 || len(got["web/03ee"]) != 3 {
+		t.Fatalf("stored after all restarts: %v", got)
+	}
+}
+
+// T8 (decision 6): a rebuild that meets a gap in the log, because retention
+// deleted records the checkpoint does not cover, warns, marks the topic
+// dedup_incomplete, and starts. The mark survives a restart and ends after
+// StreamTTL, when the lost streams would have been forgotten anyway.
+func TestARebuildAcrossARetentionGapIsMarkedIncomplete(t *testing.T) {
+	clock := newFakeClock()
+	cfg := testConfig(t)
+	cfg.now = clock.Now
+	cfg.Topics[0].Log = quill.Config{Retention: -1, SegmentBytes: 4096, MaxBytes: 8192}
+	s := start(t, cfg)
+	mustAppend(t, s, "edge", sid(1), 1, 10)
+	s.topics[testTopic].checkpoint()
+	early, err := os.ReadFile(checkpointPath(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, s, "edge", sid(2), 1, 3) // stored after the checkpoint, deleted before the restart
+	for first := uint64(1); first < 2000; first += 100 {
+		mustAppend(t, s, "web", sid(3), first, 100)
+	}
+	st := s.Stat().Topics[testTopic]
+	if st.Log.First <= 14 {
+		t.Fatalf("the cap deleted nothing: first retained %d", st.Log.First)
+	}
+	first := st.Log.First
+	s.Close()
+	if err := os.WriteFile(checkpointPath(cfg), early, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged bytes.Buffer
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	s = start(t, cfg)
+	if st := s.Stat().Topics[testTopic]; !st.DedupIncomplete || st.Streams != 2 {
+		t.Fatalf("after a rebuild across the gap: %+v", st)
+	}
+	if !strings.Contains(logged.String(), "deduplication state is incomplete") || !strings.Contains(logged.String(), "from=11") {
+		t.Fatalf("no warning naming the gap (first retained %d):\n%s", first, logged.String())
+	}
+	// The stream the checkpoint knew is still known; the stream in the gap is
+	// not, and its retry is stored again: that is what the mark says.
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 10); ack.Duplicates != 10 {
+		t.Fatalf("a stream from the checkpoint: %+v", ack)
+	}
+	if ack := mustAppend(t, s, "edge", sid(2), 1, 3); ack.Accepted != 3 {
+		t.Fatalf("a stream lost in the gap: %+v", ack)
+	}
+	if ack := mustAppend(t, s, "web", sid(3), 1901, 100); ack.Duplicates != 100 {
+		t.Fatalf("a stream whose last record survived: %+v", ack)
+	}
+	// The mark is in the checkpoint: it survives a clean restart.
+	s.Close()
+	s = start(t, cfg)
+	if !s.Stat().Topics[testTopic].DedupIncomplete {
+		t.Fatal("the mark did not survive a restart")
+	}
+	clock.Advance(int64(DefaultStreamTTL.Seconds()) - 1)
+	if !s.Stat().Topics[testTopic].DedupIncomplete {
+		t.Fatal("the mark ended before StreamTTL")
+	}
+	clock.Advance(1)
+	if s.Stat().Topics[testTopic].DedupIncomplete {
+		t.Fatal("the mark outlived StreamTTL")
+	}
+}
+
+// A record in a topic's log that is not an envelope means the directory is not
+// the relay's, or was written by a newer relay. New refuses it and says which
+// record, and leaves the log closed.
+func TestALogThatIsNotTheRelaysIsRefused(t *testing.T) {
+	for name, payload := range map[string][]byte{
+		"not an envelope":       []byte("plain record"),
+		"a newer envelope":      {2, 1, 'a'},
+		"an envelope cut short": {1, 1, 'a', 0, 0},
+	} {
+		cfg := testConfig(t)
+		dir := filepath.Join(cfg.Root, testTopic)
+		l, err := quill.Open(quill.Config{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.Append(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = New(cfg)
+		if err == nil || !strings.Contains(err.Error(), "record 1 is not an envelope") {
+			t.Fatalf("%s: New returned %v", name, err)
+		}
+		if l, err = quill.Open(quill.Config{Dir: dir}); err != nil {
+			t.Fatalf("%s: the refused log was left locked: %v", name, err)
+		}
+		l.Close()
+	}
+}
+
+// The checkpoint is written by rename, and a failure to write it costs nothing
+// but a longer rebuild.
+func TestACheckpointThatCannotBeWrittenIsOnlyAWarning(t *testing.T) {
+	var logged bytes.Buffer
+	cfg := testConfig(t)
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	s := start(t, cfg)
+	mustAppend(t, s, "edge", sid(1), 1, 3)
+	// A directory where the temporary file should go.
+	if err := os.Mkdir(checkpointPath(cfg)+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.topics[testTopic].checkpoint()
+	if !strings.Contains(logged.String(), "checkpoint not written") {
+		t.Fatalf("no warning:\n%s", logged.String())
+	}
+	if _, err := os.Stat(checkpointPath(cfg)); !os.IsNotExist(err) {
+		t.Fatalf("a checkpoint exists: %v", err)
+	}
+	mustAppend(t, s, "edge", sid(1), 4, 3)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close with an unwritable checkpoint: %v", err)
+	}
+	os.Remove(checkpointPath(cfg) + ".tmp")
+	s = start(t, cfg)
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 6); ack.Duplicates != 6 {
+		t.Fatalf("after a restart with no checkpoint: %+v", ack)
+	}
+	// The next pass succeeds and leaves no temporary file.
+	mustAppend(t, s, "edge", sid(1), 7, 1)
+	s.topics[testTopic].checkpoint()
+	entries, _ := os.ReadDir(filepath.Join(cfg.Root, stateDir))
+	if len(entries) != 1 || entries[0].Name() != testTopic+".checkpoint" {
+		t.Fatalf("state directory holds %v", entries)
+	}
+}

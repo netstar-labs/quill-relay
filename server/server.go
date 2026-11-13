@@ -1,0 +1,268 @@
+// Package server is the relay: the single writer of one quill log per declared
+// topic. It deduplicates appends per stream, acknowledges only what is durable,
+// serves remote reads by central sequence, and keeps named consumers for remote
+// clients under an exclusive lease. Handler returns the HTTP API for embedding.
+//
+// Identity and access come through two seams, an Authenticator and an Authorizer.
+// New refuses a nil value for either, and the package exports no implementation
+// that trusts a header, an address or nothing at all.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/codec"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// The defaults of Config.
+const (
+	DefaultStreamsPerPrincipal = 1024
+	DefaultStreamIdle          = time.Hour
+	DefaultStreamTTL           = 7 * 24 * time.Hour
+	DefaultCheckpointInterval  = 10 * time.Second
+)
+
+// stateDir is the directory under Root that holds the relay's own files. No
+// topic can have this name: a name has no dot.
+const stateDir = ".relay"
+
+// Topic declares one topic: a quill log the relay writes.
+type Topic struct {
+	// Name is the topic's name and its directory under Root: 1 to 200
+	// characters of [a-z0-9_-], with no leading underscore.
+	Name string
+	// Log is the topic log's quill configuration: retention, caps, protected
+	// consumers and the rest. Dir is set by the relay and must be empty.
+	// SyncAppends and NoMaintenance must be off.
+	Log quill.Config
+}
+
+// Config configures a Server.
+type Config struct {
+	// Root is the directory that holds one quill log per topic, <Root>/<topic>/,
+	// and the relay's own state, <Root>/.relay/. It is created if missing.
+	Root string
+	// Topics are the topics the relay serves. Clients cannot create one.
+	Topics []Topic
+	// StreamsPerPrincipal bounds the streams the relay remembers per principal
+	// and topic (1024).
+	StreamsPerPrincipal int
+	// StreamIdle is how long a stream must be unused before a new stream of the
+	// same principal may take its place in a full table (1 h).
+	StreamIdle time.Duration
+	// StreamTTL is how long an unused stream is remembered (7 days). A retry
+	// that arrives later is stored again.
+	StreamTTL time.Duration
+	// CheckpointInterval is the longest a topic's stream table goes without
+	// being checkpointed while it changes (10 s).
+	CheckpointInterval time.Duration
+	// Logger receives the relay's own records. Nil discards them.
+	Logger *slog.Logger
+
+	open func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
+	now  func() time.Time                     // the clock; time.Now if nil
+}
+
+// ErrConfig reports a Config that cannot be used.
+var ErrConfig = errors.New("relay: invalid config")
+
+// The refusals of the ingest path. Each is one row of the status table in
+// docs/protocol.md; errStorage is the only one that is the relay's own fault.
+var (
+	errClosed       = errors.New("relay: closed")
+	errUnknownTopic = errors.New("relay: unknown topic")
+	errTooLarge     = errors.New("relay: record too large for the topic")
+	errStreamsFull  = errors.New("relay: the principal's stream table is full and no stream is idle")
+	errReopening    = errors.New("relay: the topic's log is being reopened")
+	errStorage      = errors.New("relay: storage failure")
+)
+
+// Server is a relay.
+type Server struct {
+	cfg    Config
+	log    *slog.Logger
+	topics map[string]*topic
+
+	ctx    context.Context // cancelled by Close, after the in-flight requests have ended
+	cancel context.CancelFunc
+	bg     sync.WaitGroup // the checkpointer and any reopen in progress
+
+	mu       sync.Mutex
+	closed   bool
+	inflight sync.WaitGroup
+}
+
+func (c *Config) withDefaults() error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w: %s", ErrConfig, fmt.Sprintf(format, args...))
+	}
+	if c.Root == "" {
+		return bad("Root is required")
+	}
+	if c.StreamsPerPrincipal < 0 || c.StreamIdle < 0 || c.StreamTTL < 0 || c.CheckpointInterval < 0 {
+		return bad("a count or duration is negative")
+	}
+	if c.StreamsPerPrincipal == 0 {
+		c.StreamsPerPrincipal = DefaultStreamsPerPrincipal
+	}
+	if c.StreamIdle == 0 {
+		c.StreamIdle = DefaultStreamIdle
+	}
+	if c.StreamTTL == 0 {
+		c.StreamTTL = DefaultStreamTTL
+	}
+	if c.CheckpointInterval == 0 {
+		c.CheckpointInterval = DefaultCheckpointInterval
+	}
+	if c.Logger == nil {
+		c.Logger = slog.New(slog.DiscardHandler)
+	}
+	if c.open == nil {
+		c.open = openQuill
+	}
+	if c.now == nil {
+		c.now = time.Now
+	}
+	seen := map[string]bool{}
+	for _, t := range c.Topics {
+		switch {
+		case !codec.ValidName(t.Name):
+			return bad("topic name %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", t.Name)
+		case seen[t.Name]:
+			return bad("topic %q is declared twice", t.Name)
+		case t.Log.Dir != "":
+			return bad("topic %q: Log.Dir is set by the relay", t.Name)
+		case t.Log.SyncAppends || t.Log.NoMaintenance:
+			return bad("topic %q: SyncAppends and NoMaintenance must be off", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	return nil
+}
+
+// New opens every declared topic's quill log, which makes this process the
+// log's one writer, and rebuilds each topic's stream table from its checkpoint
+// and its log. It fails if any topic cannot be opened or rebuilt, leaving none open.
+func New(cfg Config) (*Server, error) {
+	if err := cfg.withDefaults(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.Root, stateDir), 0o700); err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	for _, tc := range cfg.Topics {
+		t := newTopic(s, tc)
+		if err := t.load(); err != nil {
+			s.cancel()
+			for _, opened := range s.topics {
+				opened.close()
+			}
+			return nil, fmt.Errorf("relay: topic %s: %w", tc.Name, err)
+		}
+		s.topics[tc.Name] = t
+	}
+	s.bg.Add(1)
+	go s.checkpointer()
+	return s, nil
+}
+
+// enter admits one request, unless the server is closing.
+func (s *Server) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.inflight.Add(1)
+	return true
+}
+
+// append stores the records of req that the stream does not have yet and
+// returns once every record of req is durable.
+func (s *Server) append(ctx context.Context, principal, topic string, req *wire.AppendRequest) (wire.Ack, error) {
+	if !s.enter() {
+		return wire.Ack{}, errClosed
+	}
+	defer s.inflight.Done()
+	t := s.topics[topic]
+	if t == nil {
+		return wire.Ack{}, errUnknownTopic
+	}
+	return t.append(ctx, principal, req)
+}
+
+// checkpointer writes each changed topic's checkpoint once per interval.
+func (s *Server) checkpointer() {
+	defer s.bg.Done()
+	tick := time.NewTicker(s.cfg.CheckpointInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+			for _, t := range s.topics {
+				t.checkpoint()
+			}
+		}
+	}
+}
+
+// Close stops accepting requests, waits for those in flight, writes every
+// topic's checkpoint and closes the logs. It returns the first error a log's
+// final flush met. A second Close does nothing.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+	s.inflight.Wait()
+	s.cancel()
+	s.bg.Wait()
+	var errs []error
+	for _, t := range s.topics {
+		if err := t.close(); err != nil {
+			errs = append(errs, fmt.Errorf("relay: topic %s: %w", t.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// TopicStat describes one topic.
+type TopicStat struct {
+	Log             quill.Stats // the topic log's own statistics; zero while Reopening
+	Reopening       bool        // the log failed and is being reopened; appends get 503
+	Reopens         uint64      // how many times the log failed and was reopened
+	DedupIncomplete bool        // a rebuild met a gap less than StreamTTL ago: a retry for a stream last seen inside it is stored again
+	Streams         int         // streams remembered
+	Evicted         uint64      // streams dropped to make room, since the log was last opened
+	Expired         uint64      // streams dropped as unused for StreamTTL, since the log was last opened
+}
+
+// Stat describes a Server.
+type Stat struct {
+	Topics map[string]TopicStat
+}
+
+// Stat returns the state of every topic.
+func (s *Server) Stat() Stat {
+	st := Stat{Topics: map[string]TopicStat{}}
+	for name, t := range s.topics {
+		st.Topics[name] = t.stat()
+	}
+	return st
+}

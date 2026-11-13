@@ -1,0 +1,182 @@
+// Package streams is the relay's stream table for one topic: a high-water mark
+// and the recorded gaps per (principal, stream ID), bounded per principal, with
+// idle eviction. It is checkpointed to a file that is only a lower bound, and is
+// rebuilt by folding the topic's log forward from that checkpoint.
+//
+// A Table is not safe for concurrent use: the topic's lock covers it.
+package streams
+
+import (
+	"bytes"
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// Stream is one stream's state. The embedded fields are what a checkpoint keeps.
+type Stream struct {
+	wire.Stream
+	used int64 // when a request last named the stream, Unix seconds; for eviction only
+}
+
+// Table holds every stream of one topic.
+type Table struct {
+	limit int   // streams per principal
+	idle  int64 // seconds a stream must be unused before a new one may take its place
+
+	byPrincipal map[string]map[envelope.StreamID]*Stream
+	n           int
+
+	// IncompleteAt is when a rebuild last met a gap in the log, Unix seconds, so
+	// that streams may be missing from the table; 0 if never.
+	IncompleteAt int64
+	// Evicted counts streams dropped to make room, and Expired those dropped as
+	// idle past the TTL. A retry for such a stream is stored again.
+	Evicted, Expired uint64
+}
+
+// New returns an empty table that keeps at most limit streams per principal and
+// lets a new stream replace one unused for idleSeconds.
+func New(limit int, idleSeconds int64) *Table {
+	return &Table{limit: limit, idle: idleSeconds, byPrincipal: map[string]map[envelope.StreamID]*Stream{}}
+}
+
+// Len is the number of streams.
+func (t *Table) Len() int { return t.n }
+
+// Get returns the stream, or nil if the table does not hold it.
+func (t *Table) Get(principal string, id envelope.StreamID) *Stream {
+	return t.byPrincipal[principal][id]
+}
+
+// Touch records that a request named s at now, so it is not idle.
+func (s *Stream) Touch(now int64) { s.used = max(s.used, now) }
+
+// oldest returns the principal's least recently used stream.
+func oldest(of map[envelope.StreamID]*Stream) *Stream {
+	var victim *Stream
+	for _, s := range of {
+		if victim == nil || s.used < victim.used || (s.used == victim.used && bytes.Compare(s.ID[:], victim.ID[:]) < 0) {
+			victim = s
+		}
+	}
+	return victim
+}
+
+// Room reports whether a new stream of principal can be admitted at now: the
+// principal is under its limit, or its least recently used stream has been
+// unused for the idle period. It changes nothing.
+func (t *Table) Room(principal string, now int64) bool {
+	of := t.byPrincipal[principal]
+	return len(of) < t.limit || now-oldest(of).used >= t.idle
+}
+
+// Advance folds n consecutive records of a stream into the table: stream
+// sequences first … first+n−1, stored at central sequences central …
+// central+n−1 at time at. It is the one rule for the live path and for a rebuild:
+//
+//   - a first sequence above the mark + 1 is a gap, and is recorded;
+//   - a first sequence at or below the mark is a reset seen in the log (it
+//     cannot come from the live path, which stores nothing at or below the mark);
+//   - the mark becomes the last sequence either way.
+//
+// A stream the table does not hold is created. If its principal is at the
+// limit, the principal's least recently used stream makes room: the caller of
+// the live path has checked Room, so that stream is idle, and a rebuild replays
+// records the live path already admitted. It returns the stream and the number
+// of sequences in the gap, 0 if none.
+func (t *Table) Advance(principal string, id envelope.StreamID, first uint64, n int, central uint64, at int64) (*Stream, uint64) {
+	of := t.byPrincipal[principal]
+	s := of[id]
+	if s == nil {
+		if of == nil {
+			of = map[envelope.StreamID]*Stream{}
+			t.byPrincipal[principal] = of
+		} else if len(of) >= t.limit {
+			delete(of, oldest(of).ID)
+			t.n--
+			t.Evicted++
+		}
+		s = &Stream{Stream: wire.Stream{Principal: principal, ID: id}}
+		of[id] = s
+		t.n++
+	}
+	var gap uint64
+	switch {
+	case first > s.HWM+1:
+		gap = first - s.HWM - 1
+		s.GapsTotal++
+		if len(s.Gaps) == wire.MaxGaps {
+			s.Gaps = slices.Delete(s.Gaps, 0, 1)
+		}
+		s.Gaps = append(s.Gaps, wire.Gap{From: s.HWM + 1, To: first - 1})
+	case first <= s.HWM:
+		s.Resets++
+		s.LastResetAt = at
+	}
+	s.HWM = first + uint64(n) - 1
+	s.LastCentral = central + uint64(n) - 1
+	s.LastSeen = at
+	s.Touch(at)
+	return s, gap
+}
+
+// Snapshot returns the table as a checkpoint as of centralSeq, after dropping
+// every stream unused for ttlSeconds at now. The checkpoint shares nothing
+// with the table.
+func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int64) wire.Checkpoint {
+	c := wire.Checkpoint{LogID: logID, CentralSeq: centralSeq, IncompleteAt: t.IncompleteAt}
+	for principal, of := range t.byPrincipal {
+		for id, s := range of {
+			if now-s.used >= ttlSeconds {
+				delete(of, id)
+				t.n--
+				t.Expired++
+				continue
+			}
+			cp := s.Stream
+			cp.Gaps = slices.Clone(s.Gaps)
+			c.Streams = append(c.Streams, cp)
+		}
+		if len(of) == 0 {
+			delete(t.byPrincipal, principal)
+		}
+	}
+	slices.SortFunc(c.Streams, func(a, b wire.Stream) int {
+		return cmp.Or(strings.Compare(a.Principal, b.Principal), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	return c
+}
+
+// Load replaces the table's content with a checkpoint's. A principal with more
+// streams than the limit keeps them all until new streams push the oldest out.
+func (t *Table) Load(c *wire.Checkpoint) {
+	t.byPrincipal = map[string]map[envelope.StreamID]*Stream{}
+	t.n = len(c.Streams)
+	t.IncompleteAt = c.IncompleteAt
+	for i := range c.Streams {
+		s := &Stream{Stream: c.Streams[i], used: c.Streams[i].LastSeen}
+		s.Gaps = slices.Clone(s.Gaps)
+		of := t.byPrincipal[s.Principal]
+		if of == nil {
+			of = map[envelope.StreamID]*Stream{}
+			t.byPrincipal[s.Principal] = of
+		}
+		of[s.ID] = s
+	}
+}
+
+// Of returns a copy of the principal's streams, in stream ID order.
+func (t *Table) Of(principal string) []wire.Stream {
+	var out []wire.Stream
+	for _, s := range t.byPrincipal[principal] {
+		cp := s.Stream
+		cp.Gaps = slices.Clone(s.Gaps)
+		out = append(out, cp)
+	}
+	slices.SortFunc(out, func(a, b wire.Stream) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	return out
+}
