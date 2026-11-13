@@ -18,7 +18,7 @@ import (
 // Limits bounds what clients can make the relay hold (G9). A zero field takes
 // its default.
 type Limits struct {
-	BodyBytes    int64 // the largest request body (16 MiB); over it is 413
+	BodyBytes    int64 // the largest request body (4 MiB); over it is 413
 	Records      int   // the most records in one request (1 Mi); over it is 413
 	Concurrent   int   // requests being served at once (64); over it is 503
 	PerPrincipal int   // requests of one principal being served at once (8); over it is 429
@@ -32,7 +32,7 @@ type Limits struct {
 
 // The defaults of Limits.
 const (
-	DefaultBodyBytes     = 16 << 20
+	DefaultBodyBytes     = 4 << 20
 	DefaultRecords       = 1 << 20
 	DefaultConcurrent    = 64
 	DefaultPerPrincipal  = 8

@@ -34,8 +34,9 @@ type Options struct {
 	FlushBytes int
 	// FlushInterval is the longest a buffered record waits to be sent (250 ms).
 	FlushInterval time.Duration
-	// MaxBatchBytes bounds one request's records (4 MiB). A relay that answers
-	// 413 makes the Producer halve its batches, whatever this says.
+	// MaxBatchBytes bounds one request's records (1 MiB), well under a relay's
+	// default body limit of 4 MiB. A relay that answers 413 makes the Producer
+	// halve its batches, whatever this says.
 	MaxBatchBytes int
 	// RequestTimeout bounds one request, from sending it to reading the answer (30 s).
 	RequestTimeout time.Duration
@@ -56,7 +57,7 @@ const (
 	DefaultMaxBufferBytes = 16 << 20
 	DefaultFlushBytes     = 64 << 10
 	DefaultFlushInterval  = 250 * time.Millisecond
-	DefaultMaxBatchBytes  = 4 << 20
+	DefaultMaxBatchBytes  = 1 << 20
 	DefaultRequestTimeout = 30 * time.Second
 	DefaultCloseTimeout   = 10 * time.Second
 )
