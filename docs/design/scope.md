@@ -1,0 +1,157 @@
+# quill-relay — scope
+
+*What to build. [review.md](review.md) is what the reference relay taught; [decisions.md](decisions.md) is every
+choice and its status; [auth-options.md](auth-options.md) is the open authentication decision;
+[build-prompt.md](build-prompt.md) is how the build runs, phase by phase.*
+
+## One-line purpose
+
+A network overlay for [quill](https://github.com/netstar-labs/quill): **remote fan-in** of records from many
+producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by
+processes on other hosts. The relay host's logs stay ordinary quill logs.
+
+## Users
+
+- **Producers on other hosts** that append records, one at a time or in batches, without running a log of
+  their own (the *direct client*).
+- **Edge hosts that already write a local quill log** and want it delivered to a central host without loss or
+  duplication (the *shipper*).
+- **Consumers on other hosts** that read a topic by offset, follow it, and resume where they stopped through
+  a named consumer the relay keeps for them.
+- **Operators** who run one relay daemon, declare topics, enrol clients and inspect state.
+
+It is not a message broker cluster: one relay host, no replication, no consumer groups (see Non-goals).
+
+## The model in nine lines
+
+1. A **relay** is one process that is the **single writer of a set of quill logs**, one per **topic**, under one
+   root directory (`<root>/<topic>/`). Topics are declared in configuration; they are not created by clients.
+2. Records arrive on a **stream**: the pair *(principal, stream ID)*, where the principal is the authenticated
+   client identity and the stream ID is 128 bits. A stream numbers its records from its first one, contiguously.
+3. A **direct client** opens one stream per client instance: a random stream ID, records numbered 1, 2, 3… as
+   it appends. A **shipper** uses the edge log's quill log ID as the stream ID and the edge record's sequence as
+   the stream sequence.
+4. The relay appends each new record to the topic's log wrapped in an **envelope** carrying the principal,
+   stream ID, stream sequence and source time. The central quill log assigns its own sequence and `At`.
+5. **Each stream record is stored at most once.** The relay keeps a high-water mark per stream; a record at or
+   below it is a duplicate and is skipped; a record above `hwm + 1` is accepted and the jump is recorded as a
+   stream gap. That table is **rebuilt from the log itself** after any crash or failed flush, so it can never
+   disagree with what is on disk.
+6. **An acknowledgement means durable**: the relay answers only after quill's `Sync` covers every record of the
+   request, including records skipped as duplicates of an earlier, still-unsynced request.
+7. **Remote reading** is by central sequence: read, wait, follow, stat, head, seek by time. Gaps are reported as
+   quill reports them, never skipped.
+8. **Named consumers live on the relay** as ordinary quill consumer files in the topic's log. One remote client at
+   a time holds a consumer through a **lease**; it commits over the network; protection, `Lag` and
+   `ConsumerTTL` behave exactly as in quill.
+9. **Identity and access** come through two seams, an `Authenticator` and an `Authorizer`. The model behind them
+   is pinned-key mTLS with enrolment by one-time token, built in phase 6 ([auth-options.md](auth-options.md)).
+
+## Guarantees (each one needs a test that could falsify it; T-numbers are in build-prompt.md)
+
+| # | Guarantee |
+|---|---|
+| G1 | An acknowledged record is durable in the topic's log on the relay host (quill's fsync), and survives a relay process crash and a simulated power loss. |
+| G2 | **Effectively-once per stream.** A stream record is in the topic log at most once, across client retries, relay crashes and restarts, a failed flush and the log's reopen, provided the stream's state has not expired (`StreamTTL`). |
+| G3 | A request is never acknowledged unless every record it carries is durable, whether appended by this request or by an earlier one. A storage failure is a 5xx, never a 4xx. |
+| G4 | Within a stream, central order is stream-sequence order. Across streams, no order is promised beyond central sequence order. |
+| G5 | **Shipper:** every edge record is delivered to the central log, unless edge retention deletes it first. The shipper's edge consumer is **protected**, so only quill's caps (`MaxBytes`, `MinFreeBytes`, `MaxRecords`) and `ConsumerTTL` can delete unshipped records. Such a deletion is reported as a gap at both ends. |
+| G6 | **Rewind is never silent.** A **wiped** edge log is a new log with a new ID, hence a new stream: nothing is skipped. An edge **restored from an old copy** keeps its ID; the shipper detects it because the relay's high-water mark for the stream is above the edge head. It stops with a specific error and ships nothing until an operator runs an explicit, logged stream reset (decision 9). |
+| G7 | Remote reads never skip a gap: an unavailable range is returned as a typed gap `{From, To}`, as quill's `*GapError`. |
+| G8 | A remote consumer's commit has quill's durability: it survives a relay process crash; after an OS crash it may roll back but never forward, so consumers are at-least-once. |
+| G9 | Every resource a client can grow is bounded: body size, records per request, concurrent requests per principal and globally, connections, wait time, streams per principal, leases. Hitting a bound returns a specific, documented refusal. |
+| G10 | A malformed or unauthorised request is a 4xx that tells the client not to retry. A transient or storage condition is a 5xx or 503 that tells it to retry. The classification is one table, tested row by row. |
+
+## Library API (sketch; names are the builder's to settle and record)
+
+**Server (`github.com/netstar-labs/quill-relay/server`)**
+
+| Call | Purpose |
+|---|---|
+| `New(Config) (*Server, error)` | Open every declared topic's quill log (the relay becomes the writer), load and rebuild stream state, refuse a nil `Authenticator` or `Authorizer` |
+| `(*Server).Handler() http.Handler` | The HTTP API, for embedding; the daemon serves it over TLS |
+| `(*Server).Close()` | Stop accepting, drain in-flight requests, release leases, write stream checkpoints, close the logs |
+| `(*Server).Stat()` | Per-topic quill stats plus per-stream high-water marks, gaps, leases and refusal counts |
+
+**Client (`github.com/netstar-labs/quill-relay/client`)**
+
+| Call | Purpose |
+|---|---|
+| `Dial(Options) (*Client, error)` | Endpoint, the client's key file and the relay's pins, timeouts, buffer bounds |
+| `(*Client).Topic(name) *Producer` | One stream per producer per client instance |
+| `Append(payload)` / `AppendBatch(payloads)` | Buffer records into the stream; sent in batches by size and interval, as quill buffers |
+| `Flush()` / `Sync(ctx, streamSeq)` / `Close()` | Send now; block until acknowledged as durable; flush and stop. `SyncAppends` makes every append synchronous |
+| `(*Client).Reader(topic)` | `Read`, `ReadWait`, `Records`, `Follow`, `Head`, `Stat`, `OffsetForTime`: quill's `Reader` shape over the network |
+| `(*Reader).Consumer(name, opts)` | Take the lease: `Offset`, `Commit`, `SeekToTime`, `Lag`, `Records`, `Follow`, `Close` (releases the lease) |
+
+Records returned by remote reads carry the central `Seq` and `At` and the decoded envelope: `Principal`,
+`StreamID`, `StreamSeq`, `SourceAt` and `Payload`.
+
+**Envelope (`github.com/netstar-labs/quill-relay/envelope`)**: the exported encoder and decoder, so a process on the
+relay host can read a topic directly with `quill.OpenReader` and decode records itself.
+
+**Shipper (`github.com/netstar-labs/quill-relay/ship` and `cmd/quill-ship`)**: tails one edge log with
+`quill.OpenReader` and a protected consumer, pushes it, and commits after each acknowledgement.
+
+## Wire protocol (normative text goes in `docs/protocol.md`, written in phase 1)
+
+HTTP/1.1 and HTTP/2 over TLS 1.3 using `net/http`; versioned paths; binary bodies for records, JSON for control
+and errors.
+
+| Method and path | Purpose |
+|---|---|
+| `POST /v1/topics/{topic}/append` | A batch on one stream: header fields stream ID and first stream sequence, then the records. The answer is the ack: accepted, duplicate and gap counts, and the central sequence range |
+| `GET /v1/topics/{topic}/records?from=&limit=&max_bytes=&wait=` | Read from a central sequence; with `wait`, block up to a bounded time for new records (long poll; `Follow` is a loop of these) |
+| `GET /v1/topics/{topic}/head` / `stat` / `offset?time=` | As quill |
+| `GET /v1/topics` | Topics this principal may see |
+| `POST /v1/topics/{topic}/consumers/{name}/lease` | Take or renew a lease (exclusive, with an expiry); returns the committed offset |
+| `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit (lease required) |
+| `POST /v1/topics/{topic}/consumers/{name}` / `DELETE` | Register (optionally protected) / delete |
+| `GET /v1/topics/{topic}/streams` | The caller's own streams: high-water marks and gaps (never another principal's) |
+| `POST /v1/enrol` | Redeem a one-time token (decision 27); the only route an unenrolled key can reach |
+| `POST /v1/keys/rotate` | Bind a new client key to the caller's principal; the old key is retired after a grace period |
+| `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's high-water mark to a stated sequence after a detected rewind. It needs a reason, is logged, and is allowed only by the access rules (decision 9) |
+
+**Envelope bytes** (version 1): `version(1) | uvarint(len principal) | principal | stream_id(16) | uvarint(stream_seq) | varint(source_at) | payload`.
+It carries an explicit version byte from day one.
+
+## Configuration (daemon; strict JSON, unknown fields refused)
+
+Listen address; the relay's key, plus the next key during a rotation; root directory; **topics**, each with its quill `Config`
+(`Retention`, `MaxBytes`, `MinFreeBytes`, `ProtectedConsumers`, …); limits (table below); access rules (phase 6);
+`StreamTTL`; checkpoint interval; logger level.
+
+| Limit | Proposed default |
+|---|---|
+| Request body | 16 MiB (matches quill's `MaxBatchBytes`) |
+| Records per request | 1 Mi |
+| Concurrent requests | 64 global, 8 per principal |
+| Connections | 1024, or half of `RLIMIT_NOFILE` if lower |
+| Long-poll `wait` | at most 30 s |
+| Streams per principal | 1024. When full, the least recently used stream idle for at least 1 h is evicted; if none is, the new stream is refused with 503 and `Retry-After` (decision 14) |
+| `StreamTTL` | 7 days idle |
+| Lease | 30 s, renewed by any read or commit on it |
+| Server timeouts | header 10 s, read 2 min, write 2 min plus `wait`, idle 5 min |
+
+## Scale target (decision 19, accepted 2026-11-13)
+
+Up to about 100 principals, tens of topics, and a sustained aggregate of tens of thousands of records per second
+on one relay, with payloads typically under 1 KiB. Throughput is fsync-bound; quill's group commit
+(`Sync` shares one fsync among waiters) is the design's answer, and the phase 7 baseline measures it.
+
+## Non-goals
+
+- Replication, several relays, failover, or a relay that forwards to another relay.
+- Consumer groups, partitions, rebalancing. A consumer is a name, an offset and at most one lease.
+- Exactly-once across a **direct client's** crash: records buffered in a client that dies before the ack are lost
+  (use the shipper for edge durability). Exactly-once for the *consumer* side.
+- Topics created by clients; transactions or atomic writes across topics; per-record keys; compaction;
+  compression; transforms; push delivery (webhooks), WebSockets or browser clients.
+- Compatibility with the reference relay's wire format or state files.
+- Any dependency other than quill itself; platforms other than linux and darwin.
+
+## Versioning
+
+v0-forever, as quill: tags `v0.y.z`, breaking changes bump the minor with a migration note. The wire version
+(`/v1`), the envelope version byte and the checkpoint file version are separate from the module version. Each
+changes only with a golden-byte test update and a note in `docs/protocol.md`.
