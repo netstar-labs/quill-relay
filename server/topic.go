@@ -95,7 +95,13 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 				return wire.Ack{}, fmt.Errorf("%w: stream sequence %d, %d bytes", errTooLarge, seq, len(rec.Payload))
 			}
 		}
+		evicted := t.table.Evicted
 		reopen, appendErr = t.store(log, principal, req, hwm, now, &ack)
+		if t.table.Evicted != evicted {
+			// A principal that fills its table is usually a client that starts a new
+			// stream at every restart (decision 14).
+			t.s.notice(principal, "stream_evicted", "a full stream table dropped its least recently used stream", "topic", t.name)
+		}
 	}
 	// Every record of the request is at or below the stream's last central
 	// sequence now, whichever request stored it.

@@ -1,0 +1,373 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	crand "crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/codec"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// recordOverhead is what a buffered record counts beside its payload.
+const recordOverhead = 16
+
+type record struct {
+	at      int64
+	payload []byte
+}
+
+// Producer appends records to one topic on one stream. The stream has a random
+// ID and numbers its records from 1, so the relay stores each record once
+// however often a request is retried. A Producer is safe for concurrent use.
+type Producer struct {
+	c     *Client
+	topic string
+	id    envelope.StreamID
+
+	ctx    context.Context // cancelled when Close gives up
+	cancel context.CancelFunc
+	wake   chan struct{} // tells the sender there is work; buffered, never blocks
+	done   chan struct{} // closed when the sender has stopped
+
+	mu      sync.Mutex
+	recs    []record      // not yet acknowledged; recs[0] is sequence acked+1
+	bytes   int           // their size
+	next    uint64        // the next sequence Append assigns
+	acked   uint64        // every sequence up to here is durable on the relay
+	err     error         // permanent: the relay refused, and no retry can help
+	failing bool          // the last attempt did not get an acknowledgement
+	closing bool          // Close was called
+	limit   int           // records per request after a 413 halved it; 0 is no limit
+	changed chan struct{} // closed and replaced whenever acked, err or failing change
+}
+
+// Topic returns the Producer for a topic, creating it on the first call. A
+// Client has one Producer, and so one stream, per topic.
+func (c *Client) Topic(name string) *Producer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.producers[name]; p != nil {
+		return p
+	}
+	p := &Producer{c: c, topic: name, next: 1, wake: make(chan struct{}, 1), done: make(chan struct{}), changed: make(chan struct{})}
+	p.ctx, p.cancel = context.WithCancel(context.Background())
+	crand.Read(p.id[:])
+	switch {
+	case c.closed:
+		p.err = ErrClosed
+	case !codec.ValidName(name):
+		p.err = fmt.Errorf("%w: topic name %q", ErrConfig, name)
+	}
+	if p.err != nil {
+		close(p.done)
+		return p
+	}
+	c.producers[name] = p
+	go p.run()
+	return p
+}
+
+// StreamID returns the producer's stream ID.
+func (p *Producer) StreamID() envelope.StreamID { return p.id }
+
+// Append buffers one record and returns its stream sequence. The record is
+// durable on the relay once Sync of that sequence returns nil. When the buffer
+// is full, Append waits for room while the relay is acknowledging, and fails
+// at once with ErrBackpressure while it is not: nothing is dropped silently.
+func (p *Producer) Append(payload []byte) (uint64, error) {
+	return p.AppendBatch([][]byte{payload})
+}
+
+// AppendBatch buffers records with consecutive sequences and returns the
+// first. Either all of them are buffered or none.
+func (p *Producer) AppendBatch(payloads [][]byte) (uint64, error) {
+	size := 0
+	for _, pl := range payloads {
+		size += len(pl) + recordOverhead
+	}
+	if size > p.c.opt.MaxBufferBytes {
+		return 0, fmt.Errorf("%w: %d bytes", ErrTooLarge, size)
+	}
+	p.mu.Lock()
+	for {
+		switch {
+		case p.err != nil:
+			p.mu.Unlock()
+			return 0, p.err
+		case p.closing:
+			p.mu.Unlock()
+			return 0, ErrClosed
+		}
+		if p.bytes+size <= p.c.opt.MaxBufferBytes {
+			break
+		}
+		if p.failing {
+			p.mu.Unlock()
+			return 0, ErrBackpressure
+		}
+		changed := p.changed
+		p.mu.Unlock()
+		p.kick() // room comes only from an acknowledgement
+		<-changed
+		p.mu.Lock()
+	}
+	if len(payloads) == 0 {
+		p.mu.Unlock()
+		return 0, nil
+	}
+	first, now := p.next, p.c.opt.now().Unix()
+	for _, pl := range payloads {
+		p.recs = append(p.recs, record{at: now, payload: bytes.Clone(pl)})
+	}
+	p.next += uint64(len(payloads))
+	p.bytes += size
+	full := p.bytes >= p.c.opt.FlushBytes
+	p.mu.Unlock()
+	if p.c.opt.SyncAppends {
+		return first, p.Sync(context.Background(), first+uint64(len(payloads))-1)
+	}
+	if full {
+		p.kick()
+	}
+	return first, nil
+}
+
+func (p *Producer) kick() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Flush sends what is buffered now, without waiting for FlushInterval, and
+// returns without waiting for the answer. It returns the error that stopped
+// the Producer, if one has.
+func (p *Producer) Flush() error {
+	p.kick()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+// Sync sends what is buffered and waits until the relay has acknowledged every
+// record up to seq as durable. An error means unknown, not lost: the records
+// may be stored, and the Producer keeps retrying after a cancelled context.
+func (p *Producer) Sync(ctx context.Context, seq uint64) error {
+	p.kick()
+	for {
+		p.mu.Lock()
+		acked, next, err, changed := p.acked, p.next, p.err, p.changed
+		p.mu.Unlock()
+		switch {
+		case seq == 0 || seq >= next:
+			return fmt.Errorf("%w: %d", ErrNotAppended, seq)
+		case acked >= seq:
+			return nil
+		case err != nil:
+			return err
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.done:
+			// The sender stopped; one more look, then the records are undelivered.
+			p.mu.Lock()
+			acked, err = p.acked, p.err
+			p.mu.Unlock()
+			if acked >= seq {
+				return nil
+			}
+			return errors.Join(ErrClosed, err)
+		}
+	}
+}
+
+// Close delivers what is buffered, for at most CloseTimeout, and stops the
+// Producer. It returns the error that stopped it, or one wrapping
+// ErrUndelivered if records were still unacknowledged.
+func (p *Producer) Close() error {
+	p.mu.Lock()
+	already := p.closing
+	p.closing = true
+	p.signal() // an Append waiting for room returns ErrClosed
+	p.mu.Unlock()
+	if !already {
+		p.kick()
+		t := time.AfterFunc(p.c.opt.CloseTimeout, p.cancel)
+		defer t.Stop()
+	}
+	<-p.done
+	p.cancel()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil && !errors.Is(p.err, ErrClosed) {
+		return p.err
+	}
+	if n := len(p.recs); n > 0 {
+		return fmt.Errorf("%w: %d records of stream %x, from sequence %d", ErrUndelivered, n, p.id, p.acked+1)
+	}
+	return nil
+}
+
+// signal wakes everything waiting on a state change. The caller holds p.mu.
+func (p *Producer) signal() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// run is the sender. It waits for a kick or for FlushInterval, then sends
+// until the buffer is empty, so nothing is sent before one of the two.
+func (p *Producer) run() {
+	defer close(p.done)
+	tick := time.NewTicker(p.c.opt.FlushInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.wake:
+		case <-tick.C:
+		case <-p.ctx.Done():
+			return
+		}
+		if !p.drain() {
+			return
+		}
+	}
+}
+
+// drain sends until the buffer is empty, retrying as long as it takes. It
+// returns false when the Producer is finished: closed and empty, refused for
+// good, or given up on by Close.
+func (p *Producer) drain() bool {
+	attempt := 0
+	for {
+		p.mu.Lock()
+		pending, closing := len(p.recs), p.closing
+		p.mu.Unlock()
+		if pending == 0 {
+			return !closing
+		}
+		wait, err := p.send()
+		p.mu.Lock()
+		var se *StatusError
+		switch {
+		case err == nil:
+			attempt = 0
+			if p.failing {
+				p.failing = false
+				p.signal()
+			}
+		case errors.As(err, &se) && se.Permanent():
+			p.err = err
+			p.signal()
+			p.mu.Unlock()
+			return false
+		default:
+			// The relay is unreachable or asked for a retry. The records stay
+			// buffered, and a full buffer now refuses instead of waiting.
+			attempt++
+			if !p.failing {
+				p.failing = true
+				p.signal()
+			}
+			wait = max(wait, backoff(p.c.opt.backoff, p.c.opt.backoffTo, attempt))
+		}
+		p.mu.Unlock()
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-p.ctx.Done():
+				return false
+			}
+		}
+	}
+}
+
+// backoff is the delay before retry number attempt: doubling from base to
+// limit, with up to a quarter taken off at random so that clients that failed
+// together do not return together.
+func backoff(base, limit time.Duration, attempt int) time.Duration {
+	d := base
+	for i := 1; i < attempt && d < limit; i++ {
+		d *= 2
+	}
+	d = min(d, limit)
+	return d - time.Duration(rand.Int64N(int64(d)/4+1))
+}
+
+// send posts one request, the oldest buffered records that fit a batch, and
+// applies the answer. It returns a delay the relay asked for and the error
+// that says the records were not acknowledged.
+func (p *Producer) send() (wait time.Duration, err error) {
+	p.mu.Lock()
+	first := p.acked + 1
+	n, size := 0, 0
+	for n < len(p.recs) && (p.limit == 0 || n < p.limit) {
+		size += len(p.recs[n].payload) + recordOverhead
+		if n > 0 && size > p.c.opt.MaxBatchBytes {
+			break
+		}
+		n++
+	}
+	body := wire.AppendRequestHeader(nil, p.id, first, n)
+	for _, r := range p.recs[:n] {
+		body = wire.AppendRequestRecord(body, r.at, r.payload)
+	}
+	p.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(p.ctx, p.c.opt.RequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.c.base+"/v1/topics/"+p.topic+"/append", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := p.c.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxErrorBody+1))
+	if err != nil {
+		return 0, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		se := p.c.statusError(resp, answer)
+		if resp.StatusCode == http.StatusRequestEntityTooLarge && n > 1 {
+			// The batch is too big for this relay: halve it and send again at
+			// once. A single record that is too large is permanent.
+			p.mu.Lock()
+			p.limit = n / 2
+			p.mu.Unlock()
+			return 0, nil
+		}
+		return se.RetryAfter, se
+	}
+	ack, err := wire.DecodeAck(answer)
+	if err == nil && (ack.Accepted+ack.Duplicates != uint64(n) || ack.HWM < first+uint64(n)-1) {
+		err = fmt.Errorf("the ack %+v does not cover sequences %d to %d", ack, first, first+uint64(n)-1)
+	}
+	if err != nil {
+		// A 200 that is not an acknowledgement of this request acknowledges nothing.
+		return 0, fmt.Errorf("relay client: unusable answer: %w", err)
+	}
+	p.mu.Lock()
+	for i := range p.recs[:n] {
+		p.bytes -= len(p.recs[i].payload) + recordOverhead
+	}
+	p.recs = slices.Delete(p.recs, 0, n)
+	p.acked += uint64(n)
+	p.signal()
+	p.mu.Unlock()
+	return 0, nil
+}

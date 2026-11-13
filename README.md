@@ -4,10 +4,11 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: phase 2 of 7.** The formats are frozen, and the ingest core works in process: deduplication per
-> stream, durable acknowledgement, checkpoint and rebuild from the log, and reopening a failed log. There is no
-> network, client or shipper yet. The build runs in seven phases ([build prompt](docs/design/build-prompt.md)),
-> and the layout table says which phase delivers what.
+> **Status: phase 3 of 7.** The formats are frozen. The relay takes appends over TLS 1.3 with every limit of
+> the design, and the direct client buffers, retries and backs off. There is no remote reading, no shipper,
+> and **no authentication yet**: the server needs an `Authenticator` and an `Authorizer` and this module does
+> not ship one until phase 6, so it cannot be run for real. The build runs in seven phases
+> ([build prompt](docs/design/build-prompt.md)), and the layout table says which phase delivers what.
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer

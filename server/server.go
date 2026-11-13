@@ -13,9 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netstar-labs/quill"
@@ -65,11 +68,18 @@ type Config struct {
 	// CheckpointInterval is the longest a topic's stream table goes without
 	// being checkpointed while it changes (10 s).
 	CheckpointInterval time.Duration
+	// Authenticator names the principal of each request and Authorizer says
+	// what it may do. New refuses a nil value for either.
+	Authenticator Authenticator
+	Authorizer    Authorizer
+	// Limits bounds what clients can make the relay hold.
+	Limits Limits
 	// Logger receives the relay's own records. Nil discards them.
 	Logger *slog.Logger
 
-	open func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
-	now  func() time.Time                     // the clock; time.Now if nil
+	open  func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
+	now   func() time.Time                     // the clock; time.Now if nil
+	drain time.Duration                        // how long Close waits for requests in flight; 30 s if zero
 }
 
 // ErrConfig reports a Config that cannot be used.
@@ -96,9 +106,15 @@ type Server struct {
 	cancel context.CancelFunc
 	bg     sync.WaitGroup // the checkpointer and any reopen in progress
 
+	slots        slots
+	budget       budget
+	connsRefused atomic.Uint64
+
 	mu       sync.Mutex
 	closed   bool
 	inflight sync.WaitGroup
+	servers  []*http.Server
+	refusals map[string]uint64 // by code
 }
 
 func (c *Config) withDefaults() error {
@@ -107,6 +123,15 @@ func (c *Config) withDefaults() error {
 	}
 	if c.Root == "" {
 		return bad("Root is required")
+	}
+	if c.Authenticator == nil || c.Authorizer == nil {
+		return bad("an Authenticator and an Authorizer are required")
+	}
+	if err := c.Limits.withDefaults(); err != nil {
+		return err
+	}
+	if c.drain == 0 {
+		c.drain = 30 * time.Second
 	}
 	if c.StreamsPerPrincipal < 0 || c.StreamIdle < 0 || c.StreamTTL < 0 || c.CheckpointInterval < 0 {
 		return bad("a count or duration is negative")
@@ -159,7 +184,7 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.Root, stateDir), 0o700); err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}}
+	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}, refusals: map[string]uint64{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	for _, tc := range cfg.Topics {
 		t := newTopic(s, tc)
@@ -219,8 +244,8 @@ func (s *Server) checkpointer() {
 	}
 }
 
-// Close stops accepting requests, waits for those in flight, writes every
-// topic's checkpoint and closes the logs. It returns the first error a log's
+// Close stops accepting requests and connections, waits for the requests in
+// flight, writes every topic's checkpoint and closes the logs. It returns the first error a log's
 // final flush met. A second Close does nothing.
 func (s *Server) Close() error {
 	s.mu.Lock()
@@ -229,7 +254,16 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
+	servers := s.servers
 	s.mu.Unlock()
+	// Requests in flight get the drain period to finish; then their connections are cut.
+	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.drain)
+	for _, srv := range servers {
+		if err := srv.Shutdown(ctx); err != nil {
+			srv.Close()
+		}
+	}
+	cancel()
 	s.inflight.Wait()
 	s.cancel()
 	s.bg.Wait()
@@ -255,12 +289,17 @@ type TopicStat struct {
 
 // Stat describes a Server.
 type Stat struct {
-	Topics map[string]TopicStat
+	Topics       map[string]TopicStat
+	Refusals     map[string]uint64 // requests refused, by error code, since New
+	ConnsRefused uint64            // connections closed on arrival because Limits.Conns were open
 }
 
 // Stat returns the state of every topic.
 func (s *Server) Stat() Stat {
-	st := Stat{Topics: map[string]TopicStat{}}
+	st := Stat{Topics: map[string]TopicStat{}, ConnsRefused: s.connsRefused.Load()}
+	s.mu.Lock()
+	st.Refusals = maps.Clone(s.refusals)
+	s.mu.Unlock()
 	for name, t := range s.topics {
 		st.Topics[name] = t.stat()
 	}

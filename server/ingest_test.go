@@ -321,16 +321,19 @@ func TestNewRefusesABadConfig(t *testing.T) {
 	root := t.TempDir()
 	topic := func(name string, log quill.Config) []Topic { return []Topic{{Name: name, Log: log}} }
 	for name, cfg := range map[string]Config{
-		"no root":            {},
-		"negative limit":     {Root: root, StreamsPerPrincipal: -1},
-		"negative ttl":       {Root: root, StreamTTL: -1},
-		"bad topic name":     {Root: root, Topics: topic(".relay", quill.Config{})},
-		"reserved name":      {Root: root, Topics: topic("_x", quill.Config{})},
-		"path in topic name": {Root: root, Topics: topic("a/b", quill.Config{})},
-		"topic twice":        {Root: root, Topics: append(topic("a", quill.Config{}), topic("a", quill.Config{})...)},
-		"dir set":            {Root: root, Topics: topic("a", quill.Config{Dir: "/tmp/x"})},
-		"sync appends":       {Root: root, Topics: topic("a", quill.Config{SyncAppends: true})},
-		"no maintenance":     {Root: root, Topics: topic("a", quill.Config{NoMaintenance: true})},
+		"no root":            {Authenticator: headerAuth{}, Authorizer: allowAll{}},
+		"no authenticator":   {Root: root, Authorizer: allowAll{}},
+		"no authorizer":      {Root: root, Authenticator: headerAuth{}},
+		"negative body":      {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Limits: Limits{BodyBytes: -1}},
+		"negative limit":     {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, StreamsPerPrincipal: -1},
+		"negative ttl":       {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, StreamTTL: -1},
+		"bad topic name":     {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic(".relay", quill.Config{})},
+		"reserved name":      {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("_x", quill.Config{})},
+		"path in topic name": {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a/b", quill.Config{})},
+		"topic twice":        {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: append(topic("a", quill.Config{}), topic("a", quill.Config{})...)},
+		"dir set":            {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a", quill.Config{Dir: "/tmp/x"})},
+		"sync appends":       {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a", quill.Config{SyncAppends: true})},
+		"no maintenance":     {Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a", quill.Config{NoMaintenance: true})},
 	} {
 		if s, err := New(cfg); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: %v", name, err)
@@ -341,17 +344,17 @@ func TestNewRefusesABadConfig(t *testing.T) {
 	}
 	// A topic quill refuses fails New and leaves the topics before it closed:
 	// the same root opens again at once.
-	bad := Config{Root: root, Topics: append(topic("a", quill.Config{}), topic("b", quill.Config{FlushBytes: -1})...)}
+	bad := Config{Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: append(topic("a", quill.Config{}), topic("b", quill.Config{FlushBytes: -1})...)}
 	if _, err := New(bad); !errors.Is(err, quill.ErrConfig) {
 		t.Fatalf("a topic quill refuses: %v", err)
 	}
-	s, err := New(Config{Root: root, Topics: topic("a", quill.Config{})})
+	s, err := New(Config{Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a", quill.Config{})})
 	if err != nil {
 		t.Fatalf("the first topic's log was left locked: %v", err)
 	}
 	defer s.Close()
 	// The relay is each log's one writer: a second relay on the same root is refused.
-	if _, err := New(Config{Root: root, Topics: topic("a", quill.Config{})}); !errors.Is(err, quill.ErrLocked) {
+	if _, err := New(Config{Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a", quill.Config{})}); !errors.Is(err, quill.ErrLocked) {
 		t.Fatalf("a second relay on the root: %v", err)
 	}
 }

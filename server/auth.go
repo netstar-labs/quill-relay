@@ -1,0 +1,38 @@
+package server
+
+import "net/http"
+
+// Authenticator names the principal behind a request. The relay calls it once
+// per request, before anything else, and takes identity from nothing but its
+// answer: never from a header or a body it reads itself.
+//
+// The package exports no implementation. The one this module ships
+// authenticates the TLS connection (docs/design/auth-options.md).
+type Authenticator interface {
+	// Authenticate returns the request's principal, a name of 1 to 200
+	// characters of [a-z0-9_-] with no leading underscore, or an error if the
+	// request carries no accepted credential. The error is logged, not sent.
+	Authenticate(r *http.Request) (principal string, err error)
+}
+
+// Operation is what a principal asks to do.
+type Operation int
+
+// The operations an Authorizer is asked about.
+const (
+	OpAppend Operation = iota + 1 // append to a topic
+)
+
+// Access is one question to an Authorizer.
+type Access struct {
+	Principal string
+	Topic     string
+	Op        Operation
+}
+
+// Authorizer says whether a principal may do something. It is asked before the
+// relay looks at the topic, so a principal learns nothing about topics it may
+// not use.
+type Authorizer interface {
+	Authorize(a Access) bool
+}

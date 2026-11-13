@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -41,10 +42,29 @@ func request(t testing.TB, id envelope.StreamID, first uint64, n int) *wire.Appe
 // testConfig is one topic that never expires, under a fresh root.
 func testConfig(t testing.TB) Config {
 	return Config{
-		Root:   filepath.Join(t.TempDir(), "root"),
-		Topics: []Topic{{Name: testTopic, Log: quill.Config{Retention: -1}}},
+		Root:          filepath.Join(t.TempDir(), "root"),
+		Topics:        []Topic{{Name: testTopic, Log: quill.Config{Retention: -1}}},
+		Authenticator: headerAuth{},
+		Authorizer:    allowAll{},
 	}
 }
+
+// The test authenticators. They live in test files only: nothing that trusts a
+// header or allows everything is ever exported (decision 18).
+
+// headerAuth takes the principal from a header, and refuses a request without one.
+type headerAuth struct{}
+
+func (headerAuth) Authenticate(r *http.Request) (string, error) {
+	if p := r.Header.Get("Test-Principal"); p != "" {
+		return p, nil
+	}
+	return "", errors.New("no Test-Principal header")
+}
+
+type allowAll struct{}
+
+func (allowAll) Authorize(Access) bool { return true }
 
 func start(t testing.TB, cfg Config) *Server {
 	t.Helper()

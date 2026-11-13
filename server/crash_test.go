@@ -31,7 +31,7 @@ const (
 
 func crashConfig(root string) Config {
 	return Config{
-		Root: root,
+		Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{},
 		// Small segments, so kills land around rotations too, and a checkpoint
 		// interval short enough that many kills land inside a checkpoint write.
 		Topics:             []Topic{{Name: testTopic, Log: quill.Config{Retention: -1, SegmentBytes: 16 << 10}}},

@@ -184,19 +184,40 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 401 | `unauthenticated` | No accepted credential | Permanent |
 | 403 | `forbidden` | The principal may not do this | Permanent |
 | 404 | `unknown_topic`, `unknown_consumer` | No such topic, or no such consumer | Permanent |
+| 404 | `unknown_route` | No such path | Permanent |
+| 405 | `method_not_allowed` | The path exists, for another method; `Allow` names it | Permanent |
 | 409 | `lease_held` | Another client holds the consumer's lease; `expires` says until when | Retry after `expires`, or give up |
 | 409 | `lease_lost` | A commit without a live lease | Take the lease again |
 | 409 | `not_rewound` | A reset whose preconditions do not hold | Permanent |
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
 | 429 | `principal_busy` | The principal has too many requests in flight | Retry with backoff |
-| 500 | `storage` | The relay could not store or read | Retry with backoff |
-| 503 | `busy` | The relay has too many requests in flight | Retry after `Retry-After` |
-| 503 | `streams_full` | The principal's stream table is full and nothing is idle | Retry after `Retry-After` |
-| 503 | `reopening` | The topic's log is being reopened after a failure | Retry after `Retry-After` |
+| 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
+| 503 | `busy` | The relay has too many requests in flight, or is shutting down. `Retry-After: 1` | Retry after `Retry-After` |
+| 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
+| 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1` | Retry after `Retry-After` |
 
-Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date. A status that is not
-in the table is permanent if it is 4xx and retried with backoff if it is 5xx.
+Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date, and need not wait
+longer than five minutes whatever it says. A status that is not in the table is permanent if it is 4xx, retried
+with backoff if it is 5xx, and permanent if it is anything else that is not 200: a redirect is never followed.
+
+### The order of checks
+
+A request is refused by the first of these that applies, so what a caller can learn is limited by what it has
+proved:
+
+1. **The connection limit.** A connection that arrives while the relay holds its limit is closed at once, before
+   the TLS handshake, so there is no status: the client sees the connection end, and retries with backoff.
+2. **401.** The request did not arrive over TLS 1.3, or carries no accepted credential. Nothing else is checked
+   first: an unauthenticated caller cannot tell a route that exists from one that does not.
+3. **404 `unknown_route`, 405.**
+4. **429, then 503 `busy`**: the two concurrency limits. They are taken before the body is read, so a client
+   that sends its body slowly holds one of its own slots while it does.
+5. **403.** Authorisation is asked before the topic is looked up: a principal that may not use a topic gets 403
+   whether or not the topic exists.
+6. **404 `unknown_topic`.**
+7. **413, 400**: the body's size, then its content.
+8. **413, 503, 500** from storing it.
 
 ## Checkpoint file (version 1)
 
@@ -235,3 +256,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 |---|---|
 | 2026-11-13 | Wire version 1, envelope version 1 and checkpoint version 1 specified and frozen |
 | 2026-11-13 | Text only, no byte changed: `resets` counts every fall in a stream's sequence, whatever caused it (owner's sign-off after phase 2) |
+| 2026-11-13 | Phase 3. Codes added: `unknown_route`, `method_not_allowed`. `Retry-After` values, the order of checks, and the rule for a status outside the table stated |

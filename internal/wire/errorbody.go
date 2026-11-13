@@ -17,21 +17,23 @@ const maxErrorMessage = 512
 // The error codes. A client decides whether to retry from the HTTP status; the
 // code says which row of the status table (docs/protocol.md) produced it.
 const (
-	CodeMalformed       = "malformed"        // 400
-	CodeUnauthenticated = "unauthenticated"  // 401
-	CodeForbidden       = "forbidden"        // 403
-	CodeUnknownTopic    = "unknown_topic"    // 404
-	CodeUnknownConsumer = "unknown_consumer" // 404
-	CodeLeaseHeld       = "lease_held"       // 409, with Expires
-	CodeLeaseLost       = "lease_lost"       // 409
-	CodeNotRewound      = "not_rewound"      // 409
-	CodeTooLarge        = "too_large"        // 413
-	CodeGap             = "gap"              // 416, with From and To
-	CodePrincipalBusy   = "principal_busy"   // 429
-	CodeStorage         = "storage"          // 500
-	CodeBusy            = "busy"             // 503
-	CodeStreamsFull     = "streams_full"     // 503
-	CodeReopening       = "reopening"        // 503
+	CodeMalformed        = "malformed"          // 400
+	CodeUnauthenticated  = "unauthenticated"    // 401
+	CodeForbidden        = "forbidden"          // 403
+	CodeUnknownTopic     = "unknown_topic"      // 404
+	CodeUnknownConsumer  = "unknown_consumer"   // 404
+	CodeUnknownRoute     = "unknown_route"      // 404
+	CodeMethodNotAllowed = "method_not_allowed" // 405
+	CodeLeaseHeld        = "lease_held"         // 409, with Expires
+	CodeLeaseLost        = "lease_lost"         // 409
+	CodeNotRewound       = "not_rewound"        // 409
+	CodeTooLarge         = "too_large"          // 413
+	CodeGap              = "gap"                // 416, with From and To
+	CodePrincipalBusy    = "principal_busy"     // 429
+	CodeStorage          = "storage"            // 500
+	CodeBusy             = "busy"               // 503
+	CodeStreamsFull      = "streams_full"       // 503
+	CodeReopening        = "reopening"          // 503
 )
 
 // ErrorBody is the JSON body of every response that is not a success.
