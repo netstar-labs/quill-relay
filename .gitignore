@@ -1,0 +1,36 @@
+# Test binary, built with `go test -c`
+*.test
+
+# Editor/IDE
+.vscode/
+.claude
+
+# macOS
+**/.DS_Store
+**/~*
+
+# transient work dirs
+_bin/
+_dev/
+_*
+sandbox/
+install/
+
+# working plans and owner notes stay local; the rest of docs/ is committed
+docs/plan/
+docs/_scratch/
+
+# binaries built at the repository root (anchored: cmd/<name>/ is tracked)
+/quill-relayd
+/quill-ship
+/quill-relay
+
+# build/ tracks only the build script (build/quill-relay); its output is not tracked
+build/install/
+build/bin/
+build/host
+
+# profiles, coverage and fuzz output that is not a regression corpus
+*.prof
+coverage.out
+/build/quill-relay.version

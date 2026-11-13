@@ -1,0 +1,64 @@
+# quill-relay
+
+A network overlay for [quill](https://github.com/netstar-labs/quill): **remote fan-in** of records from many
+producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
+on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
+
+> **Status: scaffold.** The design is written and the repository is laid out; no behaviour is built yet. The
+> build runs in seven phases ([build prompt](docs/design/build-prompt.md)), and each section below says which
+> phase delivers it.
+
+```
+   producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
+   (no local log; one stream)    │   TLS 1.3, pinned keys             │   (read, follow, commit under a lease)
+                                 ▼                                    │
+   edge quill log ── ship ────► relay (server) ───────────────────────┘
+   (stream = edge log ID)        │  per stream: skip what is at or below the high-water mark,
+                                 │  append the rest in an envelope, acknowledge after Sync
+                                 ▼
+                    <root>/<topic>/        one ordinary quill log per declared topic
+                    <root>/.relay/         stream checkpoints and key bindings (never inside a log)
+                                 ▲
+                                 │  quill.OpenReader + envelope.Decode
+                    a process on the relay host
+```
+
+## Documents
+
+- **Design** (read first): [scope](docs/design/scope.md) (what is built and the guarantees),
+  [review](docs/design/review.md) (what an earlier relay taught), [decisions](docs/design/decisions.md) (every
+  choice, with its reason and status), [authentication options](docs/design/auth-options.md), and the
+  [build prompt](docs/design/build-prompt.md) (how the build runs, phase by phase).
+- **Protocol**: `docs/protocol.md`, the normative wire and file formats, frozen by golden tests (phase 1).
+- **Start here, deep dive, operations, examples**: the introduction, executive summary, architecture, user
+  guide, command reference and examples are written in phase 7, against the software as built.
+- **Audits**: `docs/audits/`: the test ledger, what the tests cannot show and why, the benchmark baselines and
+  the live-topology runs (phase 7).
+
+## Layout
+
+There is no root package. The import paths are `github.com/netstar-labs/quill-relay/server`, `/client`,
+`/envelope` and `/ship`.
+
+| Path | Purpose | Phase |
+|---|---|---|
+| `envelope/` | The envelope around every stored record: encode and decode, exported for local readers | 1 |
+| `internal/wire/` | Append request, ack, record frames, error body, checkpoint file; golden fixtures | 1 |
+| `internal/streams/` | The stream table: high-water marks, gaps, eviction, checkpoint, rebuild by scan | 2 |
+| `server/` | The relay: topic registry, ingest, reads, leases, the `Authenticator` and `Authorizer` seams | 2–4, 6 |
+| `client/` | `Dial`, `Producer`, `Reader`, `Consumer` | 3–4 |
+| `ship/` | The shipper library: one edge quill log delivered to a relay | 5 |
+| `cmd/quill-ship/` | The shipper command | 5 |
+| `cmd/quill-relayd/` | The daemon | 7 |
+| `cmd/quill-relay/` | The operator CLI | 7 |
+| `live/` | The container topology tier, opt-in | 7 |
+| `hack/gate.sh` | The commit gate; `hack/fuzz.sh` runs every fuzz target | — |
+
+## Building and checking
+
+Go 1.27 (the toolchain line in `go.mod`). The only dependency is quill, at a pinned tag.
+
+```sh
+GOWORK=off go build ./...
+hack/gate.sh            # gofmt, vet, build, test -race, staticcheck, deadcode, fuzz, tidy
+```

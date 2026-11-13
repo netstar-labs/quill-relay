@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+# The token needs to read the repository and nothing else.
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: vet
+        run: go vet ./...
+      - name: build
+        run: go build ./...
+      - name: cross-vet the other supported platform
+        run: GOOS=${{ matrix.os == 'ubuntu-latest' && 'darwin' || 'linux' }} go vet ./...
+      - name: test (race)
+        run: go test -race -count=1 ./...
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: every fuzz target for the gate's budget
+        run: FUZZTIME=20s hack/fuzz.sh
+
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # Pinned, not @latest: a check that can start failing with no change in the repo is
+      # not a gate. The same pins are in hack/gate.sh; bump them together.
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      # deadcode exits 0 even when it finds something; only an empty report passes.
+      - run: test -z "$(go run golang.org/x/tools/cmd/deadcode@v0.52.0 -test ./...)"
+      - run: go mod tidy && git diff --exit-code -- go.mod go.sum
+      - name: one dependency, quill
+        run: test "$(go list -m all | sed 1d | cut -d' ' -f1)" = github.com/netstar-labs/quill
+      - name: no unmarked TLS exception
+        run: "! grep -rn --include='*.go' InsecureSkipVerify . | grep -v 'tls-exception: #[0-9][0-9]*'"
+      # Reachable vulnerabilities fail the job. The Go patch level comes from go.mod's
+      # toolchain line; raise it when this reports a fix.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  # The one check name the branch-protection ruleset requires. `if: always()` keeps it
+  # from being skipped (a skipped required check counts as passed) when a job fails, and
+  # it fails unless every job succeeded.
+  ci:
+    needs: [test, fuzz, static]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$(printf '%s\n' $RESULTS | sort -u)" = success

@@ -1,0 +1,11 @@
+# Review routing. GitHub ignores an owner it cannot resolve, or one without write
+# access to the repository, WITHOUT ERROR. After editing, confirm each login below
+# can write here:
+#     gh api repos/netstar-labs/quill-relay/collaborators/<login>/permission --jq .permission
+
+*                       @zxdev
+
+# Paths that always need a second look, whoever wrote the change.
+/.github/workflows/     @zxdev
+/docs/protocol.md       @zxdev
+/hack/                  @zxdev
