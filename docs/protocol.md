@@ -223,7 +223,7 @@ gap    = uvarint(from) | uvarint(to)
 | `hwm` | The stream's high-water mark, 0 to 2^63 − 2 |
 | `last_central`, `last_seen` | The central sequence and time of the stream's last stored record; `1 ≤ last_central ≤ central_seq` |
 | `gaps_total`, `gaps` | Every gap ever recorded, as a count, and the most recent of them, oldest first, at most 16. `1 ≤ from ≤ to ≤ 2^63 − 2` |
-| `resets`, `last_reset_at` | How many times the stream was reset, and when last; advisory |
+| `resets`, `last_reset_at` | How many times the stream's sequence fell in the log, and when last: an operator's reset, or records stored again after the relay had forgotten the stream. Advisory |
 
 Streams are in strictly ascending order of principal, then stream ID, compared as bytes; a stream appears once.
 The smallest file, for an all-zero log ID and no streams, is 28 bytes:
@@ -234,3 +234,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | Date | Change |
 |---|---|
 | 2026-11-13 | Wire version 1, envelope version 1 and checkpoint version 1 specified and frozen |
+| 2026-11-13 | Text only, no byte changed: `resets` counts every fall in a stream's sequence, whatever caused it (owner's sign-off after phase 2) |

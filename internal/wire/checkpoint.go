@@ -45,8 +45,8 @@ type Stream struct {
 	LastSeen    int64  // the central time of that record, Unix seconds
 	GapsTotal   uint64 // every gap ever recorded for the stream
 	Gaps        []Gap  // the most recent, oldest first, at most MaxGaps
-	Resets      uint64 // how many times an operator reset the stream
-	LastResetAt int64  // when the last reset happened, Unix seconds; 0 if never
+	Resets      uint64 // how many times the stream's sequence fell in the log: a reset, or a forgotten stream's records stored again
+	LastResetAt int64  // when it last fell, Unix seconds; 0 if never
 }
 
 // Checkpoint is the stream table of one topic as of CentralSeq. It is a lower
