@@ -4,9 +4,9 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: scaffold.** The design is written and the repository is laid out; no behaviour is built yet. The
-> build runs in seven phases ([build prompt](docs/design/build-prompt.md)), and each section below says which
-> phase delivers it.
+> **Status: phase 1 of 7.** The formats and the protocol are specified, encoded and frozen by golden tests. No
+> relay, client or shipper exists yet. The build runs in seven phases
+> ([build prompt](docs/design/build-prompt.md)), and the layout table says which phase delivers what.
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
@@ -29,7 +29,7 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
   [review](docs/design/review.md) (what an earlier relay taught), [decisions](docs/design/decisions.md) (every
   choice, with its reason and status), [authentication options](docs/design/auth-options.md), and the
   [build prompt](docs/design/build-prompt.md) (how the build runs, phase by phase).
-- **Protocol**: `docs/protocol.md`, the normative wire and file formats, frozen by golden tests (phase 1).
+- **Protocol**: [docs/protocol.md](docs/protocol.md), the normative wire and file formats, frozen by golden tests.
 - **Start here, deep dive, operations, examples**: the introduction, executive summary, architecture, user
   guide, command reference and examples are written in phase 7, against the software as built.
 - **Audits**: `docs/audits/`: the test ledger, what the tests cannot show and why, the benchmark baselines and
@@ -44,6 +44,7 @@ There is no root package. The import paths are `github.com/netstar-labs/quill-re
 |---|---|---|
 | `envelope/` | The envelope around every stored record: encode and decode, exported for local readers | 1 |
 | `internal/wire/` | Append request, ack, record frames, error body, checkpoint file; golden fixtures | 1 |
+| `internal/codec/` | What the encodings share: canonical varints, a bounds-checked reader, the name rule | 1 |
 | `internal/streams/` | The stream table: high-water marks, gaps, eviction, checkpoint, rebuild by scan | 2 |
 | `server/` | The relay: topic registry, ingest, reads, leases, the `Authenticator` and `Authorizer` seams | 2–4, 6 |
 | `client/` | `Dial`, `Producer`, `Reader`, `Consumer` | 3–4 |

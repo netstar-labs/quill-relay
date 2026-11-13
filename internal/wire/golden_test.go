@@ -1,0 +1,195 @@
+package wire
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/netstar-labs/quill-relay/envelope"
+)
+
+// T1 (decision 4): every format's bytes are frozen. The hex below was derived
+// by hand from docs/protocol.md, not produced by this package, and the same
+// bytes are the worked examples there. A changed byte fails here.
+
+func unhex(t testing.TB, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+var (
+	id1 = envelope.StreamID{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	idA = envelope.StreamID(bytes.Repeat([]byte{0xaa}, 16))
+)
+
+const (
+	goldenEnvelope    = "0107656467652d3037000102030405060708090a0b0c0d0e0fac0280c49fd50c68656c6c6f"
+	goldenEnvelopeMin = "010161ffffffffffffffffffffffffffffffff0101"
+
+	goldenAppendRequest = "01000102030405060708090a0b0c0d0e0f290280c49fd50c0568656c6c6f0000"
+	goldenAck           = "01020103e807e9072a"
+	goldenFrames        = "0102" +
+		"e80782c49fd50c25" + goldenEnvelope +
+		"e90784c49fd50c15" + goldenEnvelopeMin
+	goldenErrorGap   = `{"version":1,"code":"gap","message":"records 5 to 9 are unavailable","from":5,"to":9}`
+	goldenErrorLease = `{"version":1,"code":"lease_held","message":"consumer billing is leased","expires":1700000030}`
+	goldenCheckpoint = "5152434b01" + "101112131415161718191a1b1c1d1e1f" + "e907" + "00" + "02" +
+		"07656467652d3037" + "000102030405060708090a0b0c0d0e0f" + "ad02" + "e907" + "84c49fd50c" + "01" + "01" + "2aab02" + "00" + "00" +
+		"03776562" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "07" + "8407" + "fec39fd50c" + "00" + "00" + "01" + "e0a79ed50c" +
+		"4b341033"
+	goldenCheckpointEmpty = "5152434b01" + "00000000000000000000000000000000" + "00" + "00" + "00" + "bcd1c135"
+)
+
+var goldenCheckpointValue = Checkpoint{
+	LogID:      [16]byte{16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
+	CentralSeq: 1001,
+	Streams: []Stream{
+		{Principal: "edge-07", ID: id1, HWM: 301, LastCentral: 1001, LastSeen: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}},
+		{Principal: "web", ID: idA, HWM: 7, LastCentral: 900, LastSeen: 1699999999, Resets: 1, LastResetAt: 1699990000},
+	},
+}
+
+func TestGoldenAppendRequest(t *testing.T) {
+	want := unhex(t, goldenAppendRequest)
+	got := AppendRequestHeader(nil, id1, 41, 2)
+	got = AppendRequestRecord(got, 1700000000, []byte("hello"))
+	got = AppendRequestRecord(got, 0, nil)
+	if !bytes.Equal(got, want) {
+		t.Errorf("encoded %x\nwant    %x", got, want)
+	}
+	q, err := DecodeAppendRequest(want)
+	if err != nil || q.StreamID != id1 || q.First != 41 || q.Count != 2 {
+		t.Fatalf("decoded %+v, %v", q, err)
+	}
+	type rec struct {
+		seq uint64
+		at  int64
+		p   string
+	}
+	var recs []rec
+	for seq, r := range q.Records() {
+		recs = append(recs, rec{seq, r.SourceAt, string(r.Payload)})
+	}
+	if want := []rec{{41, 1700000000, "hello"}, {42, 0, ""}}; !reflect.DeepEqual(recs, want) {
+		t.Errorf("records %+v, want %+v", recs, want)
+	}
+}
+
+func TestGoldenAck(t *testing.T) {
+	want := unhex(t, goldenAck)
+	a := Ack{Accepted: 2, Duplicates: 1, Gap: 3, FirstCentral: 1000, LastCentral: 1001, HWM: 42}
+	got, err := AppendAck(nil, &a)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("encoded %x, %v\nwant    %x", got, err, want)
+	}
+	if dec, err := DecodeAck(want); err != nil || dec != a {
+		t.Errorf("decoded %+v, %v", dec, err)
+	}
+}
+
+func TestGoldenFrames(t *testing.T) {
+	want := unhex(t, goldenFrames)
+	e1, e2 := unhex(t, goldenEnvelope), unhex(t, goldenEnvelopeMin)
+	got := AppendFramesHeader(nil, 2)
+	got = AppendFrame(got, 1000, 1700000001, e1)
+	got = AppendFrame(got, 1001, 1700000002, e2)
+	if !bytes.Equal(got, want) {
+		t.Errorf("encoded %x\nwant    %x", got, want)
+	}
+	f, err := DecodeFrames(want)
+	if err != nil || f.Count != 2 {
+		t.Fatalf("decoded %+v, %v", f, err)
+	}
+	var frames []Frame
+	for fr := range f.All() {
+		frames = append(frames, fr)
+	}
+	if want := []Frame{{1000, 1700000001, e1}, {1001, 1700000002, e2}}; !reflect.DeepEqual(frames, want) {
+		t.Errorf("frames %+v", frames)
+	}
+	// The envelopes inside are the envelope package's own golden bytes.
+	if e, err := envelope.Decode(frames[0].Envelope); err != nil || e.StreamSeq != 300 {
+		t.Errorf("the first frame's envelope: %+v, %v", e, err)
+	}
+	// An empty read is a header with no frames.
+	if f, err := DecodeFrames(AppendFramesHeader(nil, 0)); err != nil || f.Count != 0 {
+		t.Errorf("an empty response: %+v, %v", f, err)
+	}
+}
+
+func TestGoldenErrorBody(t *testing.T) {
+	for want, e := range map[string]ErrorBody{
+		goldenErrorGap:   {Code: CodeGap, Message: "records 5 to 9 are unavailable", From: 5, To: 9},
+		goldenErrorLease: {Code: CodeLeaseHeld, Message: "consumer billing is leased", Expires: 1700000030},
+	} {
+		if got := EncodeError(e); string(got) != want {
+			t.Errorf("encoded %s\nwant    %s", got, want)
+		}
+		e.Version = Version
+		if dec, err := DecodeError([]byte(want)); err != nil || dec != e {
+			t.Errorf("decoded %+v, %v", dec, err)
+		}
+	}
+}
+
+func TestGoldenCheckpoint(t *testing.T) {
+	for name, g := range map[string]struct {
+		hex string
+		c   Checkpoint
+	}{
+		"two streams": {goldenCheckpoint, goldenCheckpointValue},
+		"empty":       {goldenCheckpointEmpty, Checkpoint{}},
+	} {
+		want := unhex(t, g.hex)
+		got, err := AppendCheckpoint(nil, &g.c)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: encoded %x, %v\nwant    %x", name, got, err, want)
+		}
+		dec, err := DecodeCheckpoint(want)
+		if err != nil || !reflect.DeepEqual(dec, g.c) {
+			t.Errorf("%s: decoded %+v, %v", name, dec, err)
+		}
+	}
+}
+
+// Every binary format refuses each proper prefix of a valid encoding and any
+// byte after it: a truncated or padded body is never read as a shorter one.
+func TestEveryPrefixAndEveryTrailingByteIsRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		hex    string
+		decode func([]byte) error
+	}{
+		"append request": {goldenAppendRequest, func(b []byte) error { _, err := DecodeAppendRequest(b); return err }},
+		"ack":            {goldenAck, func(b []byte) error { _, err := DecodeAck(b); return err }},
+		"frames":         {goldenFrames, func(b []byte) error { _, err := DecodeFrames(b); return err }},
+		"checkpoint":     {goldenCheckpoint, func(b []byte) error { _, err := DecodeCheckpoint(b); return err }},
+	} {
+		good := unhex(t, c.hex)
+		if err := c.decode(good); err != nil {
+			t.Fatalf("%s: the golden bytes: %v", name, err)
+		}
+		for n := 0; n < len(good); n++ {
+			if err := c.decode(good[:n]); !errors.Is(err, ErrMalformed) {
+				t.Errorf("%s: a %d-byte prefix: %v", name, n, err)
+			}
+		}
+		if err := c.decode(append(bytes.Clone(good), 0)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: a trailing byte: %v", name, err)
+		}
+		bad := bytes.Clone(good)
+		if name == "checkpoint" {
+			bad[4] = 2
+		} else {
+			bad[0] = 2
+		}
+		if err := c.decode(bad); !errors.Is(err, ErrVersion) {
+			t.Errorf("%s: version 2: %v", name, err)
+		}
+	}
+}
