@@ -27,6 +27,19 @@ type Limits struct {
 	Concurrent   int   // requests being served at once (64); over it is 503
 	PerPrincipal int   // requests of one principal being served at once (8); over it is 429
 	Conns        int   // connections Serve keeps open (1024, or half the file descriptor limit if lower); over it the connection is closed
+	// ConnsPerAddress is how many of those one source address may hold (128,
+	// or Conns if lower); over it the connection is closed. An address is an
+	// IPv4 address or an IPv6 /64.
+	ConnsPerAddress int
+	// AuthTimeout is how long a connection may live without one authenticated
+	// request (20 s); then it is closed. It bounds what a peer with no
+	// enrolled key can hold.
+	AuthTimeout time.Duration
+	// EnrolAttempts and EnrolAttemptsPerAddress bound the calls of /v1/enrol
+	// in one minute, in all (60) and from one source address (5); over them
+	// is 503 and 429.
+	EnrolAttempts           int
+	EnrolAttemptsPerAddress int
 
 	ReadRecords         int           // the most records in one read response (10,000); a larger limit is cut to it
 	ReadBytes           int           // the size after which a read response stops (4 MiB); a larger max_bytes is cut to it
@@ -49,6 +62,10 @@ const (
 	DefaultConcurrent          = 64
 	DefaultPerPrincipal        = 8
 	DefaultConns               = 1024
+	DefaultConnsPerAddress     = 128
+	DefaultAuthTimeout         = 20 * time.Second
+	DefaultEnrolAttempts       = 60
+	DefaultEnrolPerAddress     = 5
 	DefaultReadRecords         = 10_000
 	DefaultReadBytes           = 4 << 20
 	DefaultWait                = 30 * time.Second
@@ -72,6 +89,7 @@ const (
 func (l *Limits) withDefaults() error {
 	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.Conns < 0 ||
 		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
+		l.ConnsPerAddress < 0 || l.AuthTimeout < 0 || l.EnrolAttempts < 0 || l.EnrolAttemptsPerAddress < 0 ||
 		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 {
 		return fmt.Errorf("%w: a limit is negative", ErrConfig)
 	}
@@ -92,6 +110,10 @@ func (l *Limits) withDefaults() error {
 	def(&l.Concurrent, DefaultConcurrent)
 	def(&l.PerPrincipal, DefaultPerPrincipal)
 	def(&l.Conns, min(DefaultConns, fileLimit()/2))
+	def(&l.ConnsPerAddress, min(DefaultConnsPerAddress, l.Conns))
+	def(&l.EnrolAttempts, DefaultEnrolAttempts)
+	def(&l.EnrolAttemptsPerAddress, DefaultEnrolPerAddress)
+	dur(&l.AuthTimeout, DefaultAuthTimeout)
 	def(&l.ReadRecords, DefaultReadRecords)
 	def(&l.ReadBytes, DefaultReadBytes)
 	def(&l.Waiting, DefaultWaiting)
@@ -241,14 +263,37 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(consumer, s.route(routes{http.MethodPost: s.handleRegister, http.MethodDelete: s.handleDelete}))
 	mux.Handle(consumer+"/lease", s.route(routes{http.MethodPost: s.handleLease}))
 	mux.Handle(consumer+"/offset", s.route(routes{http.MethodPut: s.handleCommit}))
+	mux.Handle("/v1/keys/rotate", s.route(routes{http.MethodPost: s.handleRotate}))
+	enrol := s.route(routes{http.MethodPost: s.handleEnrol})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Identity first: a caller without one learns nothing, not even which routes exist.
 		principal, err := s.authenticate(r)
-		if err != nil {
-			ref := refuse(http.StatusUnauthorized, wire.CodeUnauthenticated, "no accepted credential")
-			ref.cause = err
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrUnavailable):
+			ref := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay cannot check keys now")
+			ref.retry, ref.cause = retryBusy, err
 			s.send(w, "", ref)
 			return
+		case s.auth != nil && r.URL.Path == "/v1/enrol" && wellFormed(r):
+			// The one route a key with no principal can reach (decision 27).
+			enrol.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, "")))
+			return
+		default:
+			ref := refuse(http.StatusUnauthorized, wire.CodeUnauthenticated, "no accepted credential")
+			ref.cause = err
+			// Nothing more will be served on this connection, so it is not kept.
+			w.Header().Set("Connection", "close")
+			s.send(w, "", ref)
+			return
+		}
+		if c, ok := r.Context().Value(connKey{}).(*limitConn); ok {
+			c.authenticated()
+		}
+		if s.auth != nil {
+			if next := s.auth.cur.Load().next; next != "" {
+				w.Header().Set(wire.NextPinHeader, next)
+			}
 		}
 		if _, pattern := mux.Handler(r); pattern == "" {
 			s.send(w, principal, refuse(http.StatusNotFound, wire.CodeUnknownRoute, "no such route"))

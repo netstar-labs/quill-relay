@@ -2,33 +2,43 @@
 // records into one stream and retries until they are acknowledged as durable, and
 // a Reader and Consumer with the shapes of quill's own, over the network.
 //
-// It refuses any endpoint that is not https.
+// A client is known to the relay by its key, and knows the relay by the
+// relay's key: both are in the client's key file, which Enrol writes. It
+// refuses any endpoint that is not https.
 package client
 
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/netstar-labs/quill-relay/internal/testhook"
+	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
-// Options configures a Client. The zero value of every field but Endpoint is
+// Options configures a Client. The zero value of every field but Identity is
 // its default.
 type Options struct {
-	// Endpoint is the relay's address, "https://host:port". Any other scheme
-	// is refused: there is no plaintext mode.
+	// Identity is the path of the client's key file, written by "quill-relay
+	// enrol" or "quill-relay keygen": the client's key, the relay's address
+	// and the relay keys the client accepts. Only its owner may be able to
+	// read it. A missing file is an error; the client never makes a key.
+	Identity string
+	// Endpoint is the relay's address, "https://host:port", if it is not the
+	// one in the key file. Any other scheme is refused: there is no plaintext
+	// mode.
 	Endpoint string
+	// Logger is told when the relay's keys change. Nil discards.
+	Logger *slog.Logger
 	// MaxBufferBytes bounds the records a Producer holds that the relay has
 	// not acknowledged (16 MiB). They are in memory only: a process that dies
 	// loses them. A producer that must not lose records writes a local quill
@@ -51,7 +61,6 @@ type Options struct {
 	// acknowledged the records as durable.
 	SyncAppends bool
 
-	tlsConfig *tls.Config      // tests; the client's key and the relay's pins arrive with authentication
 	now       func() time.Time // the clock; time.Now if nil
 	backoff   time.Duration    // the first retry delay; 100 ms if zero
 	backoffTo time.Duration    // the longest retry delay; 30 s if zero
@@ -133,6 +142,7 @@ func (e *StatusError) Permanent() bool {
 // Client is a connection pool to one relay.
 type Client struct {
 	opt  Options
+	id   *identity
 	base string
 	http *http.Client
 
@@ -141,9 +151,32 @@ type Client struct {
 	closed    bool
 }
 
-// Dial checks the options and returns a Client. It does not connect: the first
-// request does.
+// Dial reads the key file, checks the options and returns a Client. It does
+// not connect: the first request does.
 func Dial(opt Options) (*Client, error) {
+	if opt.Identity == "" {
+		return nil, fmt.Errorf("%w: Identity, the key file, is required", ErrConfig)
+	}
+	f, err := keys.Load(opt.Identity)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	return dialWith(opt, f, opt.Identity)
+}
+
+// dialWith is Dial with the key file already read. An empty path keeps changes to
+// the pins in memory only.
+func dialWith(opt Options, f keys.File, path string) (*Client, error) {
+	if opt.Endpoint == "" {
+		opt.Endpoint = f.Relay
+	}
+	if opt.Logger == nil {
+		opt.Logger = slog.New(slog.DiscardHandler)
+	}
+	id, err := newIdentity(f, path, opt.Logger)
+	if err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(opt.Endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("%w: endpoint: %v", ErrConfig, err)
@@ -179,16 +212,11 @@ func Dial(opt Options) (*Client, error) {
 		opt.now = time.Now
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{}
-	if opt.tlsConfig != nil {
-		tr.TLSClientConfig = opt.tlsConfig.Clone()
-	} else if testhook.RootCAs != nil {
-		tr.TLSClientConfig.RootCAs = testhook.RootCAs
-	}
-	tr.TLSClientConfig.MinVersion = tls.VersionTLS13
+	tr.TLSClientConfig = id.tlsConfig()
 	tr.Proxy = nil // the relay is reached directly; a proxy would end the TLS session somewhere else
 	return &Client{
 		opt:  opt,
+		id:   id,
 		base: "https://" + u.Host,
 		http: &http.Client{
 			Transport: tr,
@@ -272,6 +300,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		return nil, err
 	}
 	defer resp.Body.Close()
+	c.id.learn(resp)
 	limit := int64(maxResponse)
 	if resp.StatusCode != http.StatusOK {
 		limit = wire.MaxErrorBody
@@ -338,6 +367,7 @@ func (c *Client) postAppend(ctx context.Context, topic string, body []byte, firs
 		return wire.Ack{}, err
 	}
 	defer resp.Body.Close()
+	c.id.learn(resp)
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxErrorBody+1))
 	if err != nil {
 		return wire.Ack{}, err

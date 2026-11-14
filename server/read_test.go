@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -592,5 +593,21 @@ func TestALeasePastItsTimeIsDeadBeforeItsTimerRuns(t *testing.T) {
 	refused(t, ts, "GET", base+"/records?from=1&consumer=billing", "alice", l.Token, nil, 409, wire.CodeLeaseLost)
 	if next := takeLease(t, ts, "bob", "billing", wire.LeaseRequest{}); next.Offset != 3 {
 		t.Fatalf("the next holder: %+v", next)
+	}
+}
+
+// A stream ID of any length but 32 hex digits is malformed: a 400, whatever
+// its length. (A longer one once reached hex.Decode, which panics on a source
+// longer than its room.)
+func TestAStreamIDOfTheWrongLengthIsMalformed(t *testing.T) {
+	for _, v := range []string{"", "ab", strings.Repeat("ab", 15), strings.Repeat("ab", 16) + "a", strings.Repeat("ab", 17), strings.Repeat("ab", 4096), strings.Repeat("zz", 16)} {
+		_, err := streamID(v)
+		var ref *refusal
+		if !errors.As(err, &ref) || ref.status != 400 {
+			t.Errorf("streamID of %d characters = %v", len(v), err)
+		}
+	}
+	if id, err := streamID(strings.Repeat("ab", 16)); err != nil || id[0] != 0xab {
+		t.Errorf("a good stream ID: %v", err)
 	}
 }

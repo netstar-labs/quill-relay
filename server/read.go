@@ -241,10 +241,13 @@ func (s *Server) handleStreams(c *call) error {
 
 // streamID parses a stream ID as it appears in a path or a query.
 func streamID(v string) (id envelope.StreamID, err error) {
-	if n, err := hex.Decode(id[:], []byte(v)); err != nil || n != len(id) || len(v) != 2*len(id) {
-		return id, refuse(http.StatusBadRequest, wire.CodeMalformed, "a stream ID is 32 hex digits")
+	// The length first: hex.Decode panics on a source longer than its room.
+	if len(v) == hex.EncodedLen(len(id)) {
+		if _, err := hex.Decode(id[:], []byte(v)); err == nil {
+			return id, nil
+		}
 	}
-	return id, nil
+	return envelope.StreamID{}, refuse(http.StatusBadRequest, wire.CodeMalformed, "a stream ID is 32 hex digits")
 }
 
 // lastSum is RecordSum of the record a stream's mark names, read back from the

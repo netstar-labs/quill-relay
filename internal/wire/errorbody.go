@@ -20,6 +20,7 @@ const (
 	CodeMalformed        = "malformed"          // 400
 	CodeUnauthenticated  = "unauthenticated"    // 401
 	CodeForbidden        = "forbidden"          // 403
+	CodeEnrolRefused     = "enrol_refused"      // 403: every token that cannot be redeemed, whatever the reason
 	CodeUnknownTopic     = "unknown_topic"      // 404
 	CodeUnknownConsumer  = "unknown_consumer"   // 404
 	CodeUnknownRoute     = "unknown_route"      // 404
@@ -31,6 +32,7 @@ const (
 	CodeTooLarge         = "too_large"          // 413
 	CodeGap              = "gap"                // 416, with From and To
 	CodePrincipalBusy    = "principal_busy"     // 429
+	CodeRateLimited      = "rate_limited"       // 429, with Retry-After
 	CodeStorage          = "storage"            // 500
 	CodeBusy             = "busy"               // 503
 	CodeStreamsFull      = "streams_full"       // 503

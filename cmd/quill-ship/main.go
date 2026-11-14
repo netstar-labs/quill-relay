@@ -1,7 +1,11 @@
 // Command quill-ship delivers one edge quill log to a relay.
 //
-//	quill-ship run   -dir DIR -relay https://HOST:PORT -topic TOPIC [-consumer NAME] [-batch-bytes N]
-//	quill-ship reset -dir DIR -relay https://HOST:PORT -topic TOPIC [-consumer NAME] -reason TEXT
+//	quill-ship run   -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N]
+//	quill-ship reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] -reason TEXT
+//
+// The identity is this host's key file, written by "quill-relay enrol": its
+// key, the relay's address and the relay's key. -relay is for a relay that is
+// reached at another address than the one in the file.
 //
 // run ships until it is interrupted. It exits 3 if the edge log was restored
 // to an older state: it then ships nothing until reset has been run, which is
@@ -39,7 +43,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: quill-ship run|reset -dir DIR -relay https://HOST:PORT -topic TOPIC [-consumer NAME] [-batch-bytes N] [-reason TEXT]")
+		fmt.Fprintln(stderr, "usage: quill-ship run|reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N] [-reason TEXT]")
 		return exitUsage
 	}
 	if len(args) == 0 || (args[0] != "run" && args[0] != "reset") {
@@ -50,13 +54,14 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var (
 		dir      = fs.String("dir", "", "the edge log's directory")
-		relay    = fs.String("relay", "", "the relay's address, https://host:port")
+		identity = fs.String("identity", "", "this host's key file, written by quill-relay enrol")
+		relay    = fs.String("relay", "", "the relay's address, https://host:port, if not the one in the key file")
 		topic    = fs.String("topic", "", "the relay topic to deliver to")
 		consumer = fs.String("consumer", ship.DefaultConsumer, "the shipper's consumer name in the edge log")
 		batch    = fs.Int("batch-bytes", ship.DefaultBatchBytes, "the size after which one batch stops")
 		reason   = fs.String("reason", "", "reset: why the stream is reset; it is logged on the relay")
 	)
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || *dir == "" || *relay == "" || *topic == "" || (verb == "reset" && *reason == "") {
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || *dir == "" || *identity == "" || *topic == "" || (verb == "reset" && *reason == "") {
 		return usage()
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
@@ -67,7 +72,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		return exitError
 	}
-	c, err := client.Dial(client.Options{Endpoint: *relay})
+	c, err := client.Dial(client.Options{Identity: *identity, Endpoint: *relay, Logger: logger})
 	if err != nil {
 		return fail(err)
 	}

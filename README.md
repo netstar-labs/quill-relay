@@ -4,12 +4,13 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: phase 5 of 7.** The formats are frozen. The relay takes appends and serves reads and named
+> **Status: phase 6 of 7.** The formats are frozen. The relay takes appends and serves reads and named
 > consumers over TLS 1.3, with every limit of the design; the client library has a `Producer`, a `Reader` and a
-> `Consumer`; and the shipper delivers an edge quill log, detects a rewound log and stops until an explicit
-> reset. **There is no authentication yet**: the server needs an `Authenticator` and an `Authorizer` and this
-> module does not ship one until phase 6, so it cannot be run for real. The build runs in seven phases
-> ([build prompt](docs/design/build-prompt.md)), and the layout table says which phase delivers what.
+> `Consumer`; the shipper delivers an edge quill log, detects a rewound log and stops until an explicit
+> reset; and each end knows the other by its key: clients enrol with a one-time token, and an access file says
+> what each may do. **There is no daemon yet**: `quill-relayd`, the rest of the operator CLI and the user
+> guide are phase 7. The build runs in seven phases ([build prompt](docs/design/build-prompt.md)), and the
+> layout table says which phase delivers what.
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
@@ -35,7 +36,8 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
 - **Protocol**: [docs/protocol.md](docs/protocol.md), the normative wire and file formats, frozen by golden tests.
 - **Start here, deep dive, operations, examples**: the introduction, executive summary, architecture, user
   guide, command reference and examples are written in phase 7, against the software as built.
-- **Audits**: [what the tests cannot show and why](docs/audits/untestable-without-x.md); the test ledger, the
+- **Audits**: [what the tests cannot show and why](docs/audits/untestable-without-x.md) and
+  [where TLS verification is replaced, and by what](docs/audits/tls-exceptions.md); the test ledger, the
   benchmark baselines and the live-topology runs come in phase 7.
 
 ## Layout
@@ -48,14 +50,15 @@ There is no root package. The import paths are `github.com/netstar-labs/quill-re
 | `envelope/` | The envelope around every stored record: encode and decode, exported for local readers | 1 |
 | `internal/wire/` | Append request, ack, record frames, error body, checkpoint file; golden fixtures | 1 |
 | `internal/codec/` | What the encodings share: canonical varints, a bounds-checked reader, the name rule | 1 |
-| `internal/testhook/` | What this module's tests need to reach across packages; removed with authentication | 5 |
+| `internal/keys/` | Keys and how they are named, the key file, the enrolment token, the relay's key bindings | 6 |
+| `internal/keystest/` | Real keys for this module's tests; nothing in it weakens a check | 6 |
 | `internal/streams/` | The stream table: high-water marks, gaps, eviction, checkpoint, rebuild by scan | 2 |
-| `server/` | The relay: topic registry, ingest, reads, leases, the `Authenticator` and `Authorizer` seams | 2–4, 6 |
-| `client/` | `Dial`, `Producer`, `Reader`, `Consumer` | 3–4 |
+| `server/` | The relay: topic registry, ingest, reads, leases; `Keys` and `Rules`, which say who a client is and what it may do | 2–4, 6 |
+| `client/` | `Dial`, `Producer`, `Reader`, `Consumer`, `Stream`; `Enrol` and `Rotate` | 3–6 |
 | `ship/` | The shipper library: one edge quill log delivered to a relay | 5 |
 | `cmd/quill-ship/` | The shipper command | 5 |
 | `cmd/quill-relayd/` | The daemon | 7 |
-| `cmd/quill-relay/` | The operator CLI | 7 |
+| `cmd/quill-relay/` | The operator CLI: keys and enrolment now, the rest in phase 7 | 6–7 |
 | `live/` | The container topology tier, opt-in | 7 |
 | `hack/gate.sh` | The commit gate; `hack/fuzz.sh` runs every fuzz target | — |
 

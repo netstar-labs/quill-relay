@@ -1,13 +1,10 @@
 # quill-relay — protocol
 
-*Normative. This is the wire protocol version 1 (`/v1`), the envelope version 1 and the checkpoint file
-version 1. Every byte layout here is frozen by a golden test (`envelope/envelope_test.go`,
-`internal/wire/golden_test.go`) whose expected bytes were derived from this text, not from the code. A layout
+*Normative. This is the wire protocol version 1 (`/v1`), the envelope version 1, the checkpoint file
+version 1, and version 1 of the enrolment token, the key file, the bindings file and the access file. Every
+byte layout here is frozen by a golden test (`envelope/envelope_test.go`, `internal/wire/golden_test.go`,
+`internal/keys/golden_test.go`) whose expected bytes were derived from this text, not from the code. A layout
 changes only with a new version number, a golden-test update and a note in [Changes](#changes).*
-
-*The formats are complete. The routes are specified as the build reaches them: a route marked **Phase N** in
-the table under Transport has its path and purpose fixed here, and its parameters and JSON bodies are added in
-that phase.*
 
 ## Conventions
 
@@ -60,7 +57,8 @@ The smallest envelope (principal `a`, stream ID all `ff`, sequence 1, source tim
 
 HTTP/1.1 or HTTP/2 over TLS 1.3. There is no plaintext listener, and a client MUST refuse a URL that is not
 `https`. Binary bodies are `application/octet-stream`; JSON bodies are `application/json`. The principal is
-taken from the authenticated connection and never from a header or a body.
+taken from the authenticated connection and never from a header or a body: it is the one the client's TLS key
+is bound to ([Keys and enrolment](#keys-and-enrolment)).
 
 | Method and path | Purpose | Specified |
 |---|---|---|
@@ -73,7 +71,8 @@ taken from the authenticated connection and never from a header or a body.
 | `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit, or seek by time; needs the lease | [Consumers](#consumers) |
 | `POST`, `DELETE /v1/topics/{topic}/consumers/{name}` | Register, delete | [Consumers](#consumers) |
 | `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's mark after a rewind | [Streams and reset](#streams-and-reset) |
-| `POST /v1/enrol`, `POST /v1/keys/rotate` | Enrolment and key rotation | Phase 6 |
+| `POST /v1/enrol` | Redeem a one-time token: bind the caller's key to a principal | [Keys and enrolment](#keys-and-enrolment) |
+| `POST /v1/keys/rotate` | Start replacing the caller's key with a new one | [Keys and enrolment](#keys-and-enrolment) |
 
 **JSON bodies.** A request body is at most 4096 bytes and is decoded strictly: one object, known fields only,
 nothing after it. In an answer the relay may add fields within `/v1`, and a client ignores those it does not
@@ -255,6 +254,201 @@ consumer is leased.
 | 429 `principal_busy` | More than 64 leases for one principal on one topic |
 | 403 `forbidden` | The principal may not use that consumer name, or may not change protection |
 
+## Keys and enrolment
+
+### Keys
+
+Each end of a connection is known by an **Ed25519 key** and by nothing else. A key is named, in files, logs,
+tokens and on the command line, by its public half: 32 bytes, written as **64 hex digits**. A key of small
+order (one of the eight torsion points, in any encoding) is not a key and is refused wherever one is read.
+
+Go's TLS has no raw public keys, so each end presents its key in a self-signed X.509 certificate. **Nothing in
+that certificate is trusted**: not its names, its dates or its signature. Exactly one certificate is sent; a
+peer that sends none, or more than one, or a key that is not Ed25519, is refused in the handshake.
+
+**The relay**:
+
+- serves TLS 1.3 only, requires a client certificate, and issues no session tickets, so every connection's
+  identity is proved on that connection;
+- during the handshake checks only the *shape* of the client's certificate, as above. It MUST NOT test there
+  whether the key is enrolled: the handshake's callbacks run before the client has proved it holds the key, so
+  a different alert for a known key and an unknown one would let anyone test which keys are enrolled;
+- looks the proved key up **on every request**. A key that is not bound to a principal, or whose binding has
+  expired, gets 401 and `Connection: close`, on every route but `POST /v1/enrol`. A key revoked between two
+  requests is refused on the second.
+
+**A client**:
+
+- holds the relay's key as a **pin**, at most two of them, and MUST complete the handshake only with a relay
+  whose key is one of its pins. TLS then proves the relay holds that key before the client sends anything;
+- follows the relay's key as it changes. On every answer to an authenticated request the relay sends, while it
+  has a next key, the header **`Relay-Next-Pin`** with that key. After a **200**, the client's pins are exactly:
+  the key the relay proved on that connection, and the key in `Relay-Next-Pin` if there is one. The client
+  writes a change of pins to its key file. An answer that is not a 200 changes nothing.
+
+So the relay's key is changed in two steps, far enough apart for every client to have made a request in
+between: announce the new key as the next one; then use it. A client that missed the announcement no longer
+reaches the relay, and is given the new pin by hand or enrolled again.
+
+**Connections.** Besides the limit on all connections, the relay keeps at most a set number from one source
+address (an IPv4 address, or an IPv6 /64), and closes a connection that has made no authenticated request
+within a set time of arriving (20 s by default).
+
+### Enrolment token (version 1)
+
+```
+token = "qre1_" | base64url( pin(32) | secret(32) | addr )      no padding
+```
+
+| Field | Meaning |
+|---|---|
+| `qre1_` | The prefix; the `1` is the version |
+| `pin` | The relay's key |
+| `secret` | 32 random bytes. The relay stores only their SHA-256 |
+| `addr` | Where the relay is reached: `host:port`, the host an IP address or a name of letters, digits, dots and hyphens, the port 1 to 65535 with no leading zero |
+
+A token is at most 1024 characters. The token for pin `01 02 … 20`, secret `a0 a1 … bf` and address
+`relay.example:7443` is
+`qre1_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyCgoaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v3JlbGF5LmV4YW1wbGU6NzQ0Mw`.
+
+A token is redeemed once, by whoever presents it first, and expires (one hour after issue by default).
+
+### `POST /v1/enrol`
+
+The one route a key with no principal can reach. The client makes a new key, connects to `addr` presenting it
+with `pin` as its only pin, and sends:
+
+```json
+{"secret":"a0a1…bf"}
+```
+
+The relay binds **the key the handshake proved** to the token's principal, removes the token in the same step,
+and answers `{"principal":"edge-07"}`. The body cannot name a key or a principal: an unknown field is 400.
+
+- **One answer for every token that cannot be redeemed**: 403 `enrol_refused`, the same bytes whether the
+  secret was never issued, has expired, was spent, is not 64 hex digits, or is redeemed by a key that another
+  token bound a moment before. The relay's log, not the answer, has the caller's key and address.
+- **Rate limits**, counted in whole minutes before the token is looked at: 5 attempts from one source address
+  (429 `rate_limited`) and 60 in all (503 `busy`), by default. Both carry `Retry-After`, the seconds to the
+  next minute.
+- A key that is already bound is authenticated like any other and finds no such route (404).
+
+If the answer is lost, the client asks the relay anything (`GET /v1/topics`) with the new key: a 200 means the
+key was bound.
+
+### `POST /v1/keys/rotate`
+
+A client replaces its own key. With its current key it sends `POST /v1/keys/rotate`, with no body, and gets:
+
+```json
+{"secret":"…","expires":1700000300,"grace_s":86400}
+```
+
+It then connects with a **new key** and redeems `secret` at `POST /v1/enrol`. The relay binds the new key to
+the same principal and sets the key that asked for the rotation to expire `grace_s` seconds later. The secret
+lasts five minutes; asking again replaces it. A principal that already has eight keys, retired ones included,
+gets 429 `principal_busy` until one expires.
+
+### Key file (version 1)
+
+A private key, readable by its owner only (mode 0600), as JSON:
+
+```json
+{
+  "version": 1,
+  "key": "000102…1f",
+  "relay": "https://relay.example:7443",
+  "pins": [
+    "0102…20"
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `key` | The 32-byte Ed25519 seed, 64 hex digits |
+| `relay` | A client's file: the relay's address. Absent in the relay's own key file |
+| `pins` | A client's file: the relay keys it accepts, at most two. Absent in the relay's own key file |
+
+A key file is made once and never overwritten. A reader MUST refuse a file that is missing, that anyone but its
+owner can read, or that does not decode strictly (unknown fields, a name given twice, anything after the
+object), and MUST NOT make a new key in its place: a new key is a new identity. A change (new pins, a rotated
+key) is written to a temporary file beside it, synced and renamed, under a lock on `<file>.lock`.
+
+### Bindings file (version 1)
+
+`<root>/.relay/bindings`: which key is which principal, and the tokens not yet redeemed. The relay and the
+operator's command both change it, each under a lock on `bindings.lock`, by writing a temporary file, syncing
+it and renaming it over the old one. It is readable by its owner only.
+
+```json
+{
+  "version": 1,
+  "bindings": [
+    {
+      "key": "0102…20",
+      "principal": "edge-07",
+      "at": 1700000000,
+      "by": "operator",
+      "expires": 1700090000,
+      "rotated_from": "2122…40"
+    }
+  ],
+  "tokens": [
+    {
+      "hash": "00e9…9227",
+      "principal": "edge-08",
+      "at": 1700000000,
+      "by": "operator",
+      "expires": 1700003600,
+      "retires": "0102…20"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `bindings[].key`, `principal` | The key is that principal. A key appears once; a principal may have several keys |
+| `at`, `by` | When it was bound, in Unix seconds, and who issued the token or bound it by hand |
+| `expires` | When the binding ends; absent for never. Set when a rotation retires the key |
+| `rotated_from` | The key whose holder rotated to this one; absent otherwise. Revoking that key removes this one too |
+| `tokens[].hash` | SHA-256 of the token's secret, 64 hex digits |
+| `tokens[].expires` | When the token stops being redeemable |
+| `retires` | A rotation's token: the key it will retire. Absent in an operator's token |
+
+The file holds at most 4096 bindings and tokens together. Expired entries are dropped whenever the file is
+written. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
+the next request with no reload. **A file the relay cannot read or decode is never treated as empty**: every
+request then gets 503 `busy`, which clients retry, until the file is put right.
+
+### Access file (version 1)
+
+The operator's file of what each principal may do. The relay reads it at start and when told to reload; only
+its owner may be able to write it.
+
+```json
+{
+  "version": 1,
+  "principals": {
+    "edge-07": {"append": ["events"], "reset": ["events"]},
+    "billing": {"read": ["events"], "consume": {"events": ["billing", "job-*"]}, "protect": true}
+  }
+}
+```
+
+| Field | The principal may |
+|---|---|
+| `append` | Append to these topics, and list its own streams in them |
+| `read` | Read these topics: records, head, stat, offset by time |
+| `consume` | By topic: take, commit, register and delete these consumers. A consumer is a name, a prefix followed by `*`, or `*` |
+| `protect` | Set and clear a consumer's protection, where `consume` allows the consumer |
+| `reset` | Reset its own streams in these topics |
+
+A topic is a name, or `*` for every topic. A principal that is not in the file may do nothing, and one that is
+may do only what is listed: there is no default. The file is decoded strictly, and a file that fails any check
+is refused whole: on a reload the rules in force stay as they were.
+
 ## Errors
 
 Every answer that is not a success has a JSON body:
@@ -285,6 +479,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 400 | `malformed` | A body or request that does not decode or breaks a rule above | Permanent |
 | 401 | `unauthenticated` | No accepted credential | Permanent |
 | 403 | `forbidden` | The principal may not do this | Permanent |
+| 403 | `enrol_refused` | A token that cannot be redeemed, for whatever reason | Permanent; a new token is needed |
 | 404 | `unknown_topic`, `unknown_consumer` | No such topic, or no such consumer | Permanent |
 | 404 | `unknown_route` | No such path | Permanent |
 | 405 | `method_not_allowed` | The path exists, for another method; `Allow` names it | Permanent |
@@ -294,9 +489,10 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 409 | `not_rewound` | A reset whose preconditions do not hold | Permanent |
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
-| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, or leases | Retry with backoff |
+| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys | Retry with backoff |
+| 429 | `rate_limited` | Too many enrolment attempts from this address this minute; `Retry-After` | Retry after `Retry-After` |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
-| 503 | `busy` | The relay has too many requests in flight or reads waiting, or is shutting down. `Retry-After: 1` | Retry after `Retry-After` |
+| 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After` | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
 | 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
 
@@ -309,10 +505,13 @@ with backoff if it is 5xx, and permanent if it is anything else that is not 200:
 A request is refused by the first of these that applies, so what a caller can learn is limited by what it has
 proved:
 
-1. **The connection limit.** A connection that arrives while the relay holds its limit is closed at once, before
-   the TLS handshake, so there is no status: the client sees the connection end, and retries with backoff.
-2. **401.** The request did not arrive over TLS 1.3, or carries no accepted credential. Nothing else is checked
-   first: an unauthenticated caller cannot tell a route that exists from one that does not.
+1. **The connection limits.** A connection that arrives while the relay holds its limit, in all or from that
+   address, is closed at once, before the TLS handshake, so there is no status: the client sees the connection
+   end, and retries with backoff.
+2. **503 `busy`, 401.** The relay cannot read its key bindings (503); or the request did not arrive over
+   TLS 1.3, or its key is not bound to a principal (401). Nothing else is checked first: an unauthenticated
+   caller cannot tell a route that exists from one that does not. The one exception is `POST /v1/enrol`, which
+   a key with no principal reaches, and which answers as its own section says.
 3. **404 `unknown_route`, 405.**
 4. **429, then 503 `busy`**: the two concurrency limits. They are taken before the body is read, so a client
    that sends its body slowly holds one of its own slots while it does.
@@ -358,6 +557,7 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | Date | Change |
 |---|---|
 | 2026-11-13 | Wire version 1, envelope version 1 and checkpoint version 1 specified and frozen |
+| 2026-11-13 | `POST /v1/enrol` and `POST /v1/keys/rotate` specified, with the `Relay-Next-Pin` header and the codes `enrol_refused` and `rate_limited`, which version 1 allows to be added. Version 1 of the enrolment token, the key file, the bindings file and the access file specified and frozen |
 | 2026-11-13 | Text only, no byte changed: `resets` counts every fall in a stream's sequence, whatever caused it (owner's sign-off after phase 2) |
 | 2026-11-13 | Phase 3. Codes added: `unknown_route`, `method_not_allowed`. `Retry-After` values, the order of checks, and the rule for a status outside the table stated |
 | 2026-11-13 | Phase 4. Reading and Consumers specified: the read parameters, the JSON bodies, the `Relay-Lease` header. Code added: `consumer_ahead` |

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 	"github.com/netstar-labs/quill-relay/server"
 )
@@ -93,24 +95,40 @@ func (r *relay) stop(t testing.TB) {
 	}
 }
 
+// testRelay is the key of every test server in this package that stands in
+// for a relay.
+var testRelay *keystest.Relay
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "relay-client-test")
+	if err != nil {
+		panic(err)
+	}
+	testRelay = keystest.NewRelay(dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func serveTLS(t testing.TB, h http.Handler) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewUnstartedServer(h)
 	ts.EnableHTTP2 = true
+	ts.TLS = testRelay.TLS()
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	return ts
 }
 
-// dial returns a Client for a test server, trusting its certificate, with
-// short delays so that tests of retry do not take long.
+// dial returns a Client for a test server, with a new key that pins
+// testRelay, and with short delays so that tests of retry do not take long.
 func dial(t testing.TB, ts *httptest.Server, edit func(*Options)) *Client {
 	t.Helper()
+	identity, _ := testRelay.Client(t.TempDir(), ts.URL)
 	opt := Options{
-		Endpoint:      ts.URL,
+		Identity:      identity,
 		FlushInterval: 5 * time.Millisecond,
 		CloseTimeout:  2 * time.Second,
-		tlsConfig:     ts.Client().Transport.(*http.Transport).TLSClientConfig,
 		backoff:       2 * time.Millisecond,
 	}
 	if edit != nil {

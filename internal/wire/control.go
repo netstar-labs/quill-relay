@@ -130,6 +130,30 @@ type StreamsResponse struct {
 	Streams []StreamInfo `json:"streams"`
 }
 
+// NextPinHeader is on every answer to an authenticated request while the
+// relay has a next key: that key, as 64 hex digits. A client then accepts the
+// key the relay just proved and this one, and no other.
+const NextPinHeader = "Relay-Next-Pin"
+
+// EnrolRequest is the body of POST /v1/enrol. The key that is bound is the
+// one the caller's TLS handshake proved; the body cannot name one.
+type EnrolRequest struct {
+	Secret string `json:"secret"` // the token's secret, 64 hex digits
+}
+
+// EnrolResponse answers an enrolment.
+type EnrolResponse struct {
+	Principal string `json:"principal"` // who the caller's key now is
+}
+
+// RotateResponse answers POST /v1/keys/rotate: a secret to redeem at
+// /v1/enrol over a connection made with the new key.
+type RotateResponse struct {
+	Secret       string `json:"secret"`
+	Expires      int64  `json:"expires"` // when the secret stops working, Unix seconds
+	GraceSeconds int64  `json:"grace_s"` // how long the old key works after the new one is bound
+}
+
 // EncodeControl returns the JSON body for one of the types above.
 func EncodeControl(v any) []byte {
 	b, _ := json.Marshal(v) // structs of strings, integers and booleans always marshal

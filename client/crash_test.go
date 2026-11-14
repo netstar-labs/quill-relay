@@ -3,14 +3,12 @@ package client
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"math/rand/v2"
 	"net"
-	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,6 +17,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/server"
 )
 
@@ -34,16 +33,25 @@ import (
 
 const netCrashRunsEnv = "QUILL_RELAY_CRASH_RUNS"
 
-// testTLS returns a server configuration with a certificate for 127.0.0.1 and
-// a client configuration that trusts it, borrowed from net/http/httptest. The
-// certificate is the same in every process.
-func testTLS() (srv, client *tls.Config) {
-	ts := httptest.NewUnstartedServer(nil)
-	ts.StartTLS()
-	defer ts.Close()
-	pool := x509.NewCertPool()
-	pool.AddCert(ts.Certificate())
-	return &tls.Config{Certificates: ts.TLS.Certificates}, &tls.Config{RootCAs: pool}
+// keyedRelay sets up what a real, authenticated relay on root needs, in dir:
+// its key, and an access file that lets the principal "edge" use the test
+// topic. client returns a key file for a client that is "edge".
+type keyedRelay struct {
+	dir, root, addr string
+	relay           *keystest.Relay
+}
+
+func newKeyedRelay(t testing.TB, root, addr string) *keyedRelay {
+	k := &keyedRelay{dir: t.TempDir(), root: root, addr: addr}
+	k.relay = keystest.NewRelay(k.dir)
+	keystest.WriteAccess(filepath.Join(k.dir, "access.json"), `{"edge":{"append":["events"],"read":["events"],"consume":{"events":["*"]},"protect":true,"reset":["events"]}}`)
+	return k
+}
+
+func (k *keyedRelay) client() string {
+	path, id := k.relay.Client(k.dir, "https://"+k.addr)
+	keystest.Bind(k.root, id, "edge")
+	return path
 }
 
 // TestNetworkCrashHelper is the relay process that gets killed.
@@ -56,7 +64,19 @@ func TestNetworkCrashHelper(t *testing.T) {
 		fmt.Printf("fatal %s: %v\n", what, err)
 		os.Exit(3)
 	}
+	// Authenticated as a real relay is: by key, with the bindings and the
+	// access file the test wrote.
+	dir := os.Getenv("QUILL_RELAY_NETCRASH_KEYS")
+	relayKeys, err := server.OpenKeys(server.KeysConfig{Root: root, KeyFile: filepath.Join(dir, "relay.key")})
+	if err != nil {
+		fatal("OpenKeys", err)
+	}
+	rules, err := server.LoadRules(filepath.Join(dir, "access.json"))
+	if err != nil {
+		fatal("LoadRules", err)
+	}
 	cfg := relayConfig(root)
+	cfg.Authenticator, cfg.Authorizer = relayKeys, rules
 	cfg.Topics[0].Log = quill.Config{Retention: -1, SegmentBytes: 16 << 10}
 	cfg.CheckpointInterval = 2 * time.Millisecond
 	s, err := server.New(cfg)
@@ -73,9 +93,8 @@ func TestNetworkCrashHelper(t *testing.T) {
 	if err != nil {
 		fatal("listen", err)
 	}
-	srvTLS, _ := testTLS()
 	os.Stdout.WriteString("ready\n")
-	fatal("Serve", s.Serve(ln, srvTLS))
+	fatal("Serve", s.Serve(ln))
 }
 
 func TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce(t *testing.T) {
@@ -96,9 +115,9 @@ func TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce(t *testing.
 
 // relayProcess runs the helper on root and addr, and returns it with a channel
 // that is closed when it is serving.
-func relayProcess(t *testing.T, root, addr string) (*exec.Cmd, chan struct{}) {
+func relayProcess(t *testing.T, k *keyedRelay) (*exec.Cmd, chan struct{}) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestNetworkCrashHelper$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "QUILL_RELAY_NETCRASH_ROOT="+root, "QUILL_RELAY_NETCRASH_ADDR="+addr)
+	cmd.Env = append(os.Environ(), "QUILL_RELAY_NETCRASH_ROOT="+k.root, "QUILL_RELAY_NETCRASH_ADDR="+k.addr, "QUILL_RELAY_NETCRASH_KEYS="+k.dir)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -134,9 +153,9 @@ func freeAddr(t *testing.T) string {
 func netCrash(t *testing.T, kills int, rng *rand.Rand) {
 	root := t.TempDir()
 	addr := freeAddr(t)
-	_, clientTLS := testTLS()
+	keyed := newKeyedRelay(t, root, addr)
 
-	startRelay := func() (*exec.Cmd, chan struct{}) { return relayProcess(t, root, addr) }
+	startRelay := func() (*exec.Cmd, chan struct{}) { return relayProcess(t, keyed) }
 
 	// The writers: one Client, so one stream, each.
 	const writers = 3
@@ -150,7 +169,7 @@ func netCrash(t *testing.T, kills int, rng *rand.Rand) {
 	)
 	for i := range writers {
 		c, err := Dial(Options{
-			Endpoint: "https://" + addr, tlsConfig: clientTLS,
+			Identity:      keyed.client(),
 			FlushInterval: time.Millisecond, RequestTimeout: 5 * time.Second, CloseTimeout: 20 * time.Second,
 			// The relay is up for a tenth of a second at a time: a client that backed off for longer would never meet it.
 			backoff: time.Millisecond, backoffTo: 8 * time.Millisecond,

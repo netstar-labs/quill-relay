@@ -34,10 +34,11 @@ step gofmt
 unformatted=$(gofmt -l .)
 [ -z "$unformatted" ] || fail "gofmt -w needed:"$'\n'"$unformatted"
 
-# A line that turns TLS verification off must carry the issue that justifies it, on the same
-# line: `tls-exception: #N`. Test files are not exempt.
+# A line that sets InsecureSkipVerify must carry the exception that justifies it, on the same
+# line: `tls-exception: #N`, where N is its number in docs/audits/tls-exceptions.md. Test files
+# are not exempt. A line that only reads the field (a test that it is off) sets nothing.
 step "no unmarked TLS exception"
-unmarked=$(grep -rn --include='*.go' 'InsecureSkipVerify' . | grep -v 'tls-exception: #[0-9][0-9]*' || true)
+unmarked=$(grep -rnE --include='*.go' 'InsecureSkipVerify[[:space:]]*(:|=[^=])' . | grep -v 'tls-exception: #[0-9][0-9]*' || true)
 [ -z "$unmarked" ] || fail "InsecureSkipVerify without a 'tls-exception: #N' marker:"$'\n'"$unmarked"
 
 step "go vet";        go vet ./...

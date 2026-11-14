@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -515,20 +517,21 @@ func TestSyncAppends(t *testing.T) {
 // T22 (decision 16): the client has no plaintext mode, and does not follow a
 // relay's redirect to one.
 func TestTheClientRefusesPlaintext(t *testing.T) {
+	identity, _ := testRelay.Client(t.TempDir(), "") // a key file that names no relay
 	for _, endpoint := range []string{"http://relay.example:8443", "relay.example:8443", "ws://relay.example", "HTTP://relay.example", "//relay.example", ""} {
-		if c, err := Dial(Options{Endpoint: endpoint}); !errors.Is(err, ErrInsecure) {
+		if c, err := Dial(Options{Identity: identity, Endpoint: endpoint}); !errors.Is(err, ErrInsecure) {
 			t.Errorf("Dial(%q) = %v, %v", endpoint, c, err)
 		}
 	}
 	for _, endpoint := range []string{"https://", "https://relay.example/path", "https://user@relay.example", "https://relay.example?x=1", "https://relay.example:port"} {
-		if _, err := Dial(Options{Endpoint: endpoint}); !errors.Is(err, ErrConfig) {
+		if _, err := Dial(Options{Identity: identity, Endpoint: endpoint}); !errors.Is(err, ErrConfig) {
 			t.Errorf("Dial(%q) = %v", endpoint, err)
 		}
 	}
-	if _, err := Dial(Options{Endpoint: "https://relay.example", MaxBufferBytes: -1}); !errors.Is(err, ErrConfig) {
+	if _, err := Dial(Options{Identity: identity, Endpoint: "https://relay.example", MaxBufferBytes: -1}); !errors.Is(err, ErrConfig) {
 		t.Errorf("a negative size: %v", err)
 	}
-	if c, err := Dial(Options{Endpoint: "https://relay.example:8443/"}); err != nil || c.Close() != nil {
+	if c, err := Dial(Options{Identity: identity, Endpoint: "https://relay.example:8443/"}); err != nil || c.Close() != nil {
 		t.Errorf("a good endpoint: %v", err)
 	}
 	// A relay that redirects to plaintext is not followed there.
@@ -542,26 +545,30 @@ func TestTheClientRefusesPlaintext(t *testing.T) {
 	if err := p.Sync(context.Background(), 1); !errors.As(err, &se) || se.Status != 307 {
 		t.Fatalf("a redirect: %v", err)
 	}
-	// A server with a certificate the client does not trust is not spoken to.
-	untrusted := httptest.NewUnstartedServer(&script{answer: ok})
-	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0) // the refused handshakes are the point
-	untrusted.StartTLS()
-	defer untrusted.Close()
-	c, err := Dial(Options{Endpoint: untrusted.URL, CloseTimeout: 20 * time.Millisecond, backoff: time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
+	// A server whose key the client does not pin is not spoken to, whether
+	// its certificate is one an authority signed or another relay's key.
+	for name, tlsConfig := range map[string]*tls.Config{"a web certificate": nil, "another relay's key": keystest.NewRelay(t.TempDir()).TLS()} {
+		untrusted := httptest.NewUnstartedServer(&script{answer: ok})
+		untrusted.Config.ErrorLog = log.New(io.Discard, "", 0) // the refused handshakes are the point
+		untrusted.TLS = tlsConfig
+		untrusted.StartTLS()
+		defer untrusted.Close()
+		c, err := Dial(Options{Identity: identity, Endpoint: untrusted.URL, CloseTimeout: 20 * time.Millisecond, backoff: time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = c.Topic(testTopic)
+		p.Append([]byte("x"))
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		if err := p.Sync(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s: Sync = %v", name, err)
+		}
+		if n := len(untrusted.Config.Handler.(*script).seen()); n != 0 {
+			t.Fatalf("%s: %d requests reached a relay whose key was not pinned", name, n)
+		}
+		c.Close()
 	}
-	p = c.Topic(testTopic)
-	p.Append([]byte("x"))
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if err := p.Sync(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Sync to an untrusted relay: %v", err)
-	}
-	if n := len(untrusted.Config.Handler.(*script).seen()); n != 0 {
-		t.Fatalf("%d requests reached a relay whose certificate was not trusted", n)
-	}
-	c.Close()
 }
 
 // A well-formed ack that does not cover the request (fewer records than were

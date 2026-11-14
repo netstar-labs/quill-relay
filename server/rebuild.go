@@ -43,7 +43,11 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		return nil, id, 0, err
 	}
 	head = st.Head
-	if n, err := hex.Decode(id[:], []byte(log.ID())); err != nil || n != len(id) || len(log.ID()) != 2*len(id) {
+	// The length first: hex.Decode panics on a source longer than its room.
+	if len(log.ID()) != hex.EncodedLen(len(id)) {
+		return nil, id, 0, fmt.Errorf("log id %q is not 32 hex digits", log.ID())
+	}
+	if _, err := hex.Decode(id[:], []byte(log.ID())); err != nil {
 		return nil, id, 0, fmt.Errorf("log id %q is not 32 hex digits", log.ID())
 	}
 	table = streams.New(t.s.cfg.StreamsPerPrincipal, int64(t.s.cfg.StreamIdle.Seconds()))

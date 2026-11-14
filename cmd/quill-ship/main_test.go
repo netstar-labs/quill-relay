@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
 
 func TestUsageAndStartupErrors(t *testing.T) {
@@ -18,7 +19,9 @@ func TestUsageAndStartupErrors(t *testing.T) {
 	}
 	l.Append([]byte("x"))
 	l.Close()
-	base := []string{"-dir", dir, "-relay", "https://127.0.0.1:1", "-topic", "events"}
+	relay := keystest.NewRelay(t.TempDir())
+	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
+	base := []string{"-dir", dir, "-identity", identity, "-topic", "events"}
 	for name, c := range map[string]struct {
 		args []string
 		exit int
@@ -31,8 +34,11 @@ func TestUsageAndStartupErrors(t *testing.T) {
 		"a stray argument":       {append(append([]string{"run"}, base...), "now"), exitUsage, "usage:"},
 		"reset without a reason": {append([]string{"reset"}, base...), exitUsage, "usage:"},
 		// No plaintext, from the command line too (decision 16).
-		"a plaintext relay": {[]string{"run", "-dir", dir, "-relay", "http://127.0.0.1:1", "-topic", "events"}, exitError, "must be https"},
-		"no log there":      {[]string{"run", "-dir", filepath.Join(dir, "nope"), "-relay", "https://127.0.0.1:1", "-topic", "events"}, exitError, "not a log"},
+		"a plaintext relay": {append([]string{"run", "-relay", "http://127.0.0.1:1"}, base...), exitError, "must be https"},
+		"no log there":      {[]string{"run", "-dir", filepath.Join(dir, "nope"), "-identity", identity, "-topic", "events"}, exitError, "not a log"},
+		// A key file that is not there is an error, never a new key (decision 27).
+		"no key file": {[]string{"run", "-dir", dir, "-identity", filepath.Join(dir, "no.key"), "-topic", "events"}, exitError, "no such file"},
+		"no identity": {[]string{"run", "-dir", dir, "-topic", "events"}, exitUsage, "usage:"},
 	} {
 		var stderr bytes.Buffer
 		if got := run(context.Background(), c.args, &stderr); got != c.exit || !strings.Contains(stderr.String(), c.says) {

@@ -6,12 +6,14 @@ import "net/http"
 // per request, before anything else, and takes identity from nothing but its
 // answer: never from a header or a body it reads itself.
 //
-// The package exports no implementation. The one this module ships
-// authenticates the TLS connection (docs/design/auth-options.md).
+// Keys is the implementation, and the only one New accepts outside a test.
+// The interface is the seam at which another could be added to this module
+// (docs/design/auth-options.md).
 type Authenticator interface {
 	// Authenticate returns the request's principal, a name of 1 to 200
 	// characters of [a-z0-9_-] with no leading underscore, or an error if the
-	// request carries no accepted credential. The error is logged, not sent.
+	// request carries no accepted credential. The error is logged, not sent:
+	// the answer is 401, or 503 if the error wraps ErrUnavailable.
 	Authenticate(r *http.Request) (principal string, err error)
 }
 

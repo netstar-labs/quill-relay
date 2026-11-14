@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -14,14 +16,20 @@ import (
 )
 
 // Serve serves the relay's API on ln over TLS 1.3 until Close, and then
-// returns nil. It has no plaintext mode: tlsConfig is required, and its
-// MinVersion is raised to TLS 1.3. At most Limits.Conns connections are kept;
-// one that arrives beyond that is closed at once.
-func (s *Server) Serve(ln net.Listener, tlsConfig *tls.Config) error {
-	if tlsConfig == nil {
-		return fmt.Errorf("%w: Serve needs a TLS configuration", ErrConfig)
+// returns nil. It has no plaintext mode, and its TLS configuration is the
+// Keys' own (Keys.TLSConfig). At most Limits.Conns connections are kept, and
+// Limits.ConnsPerAddress from one address; one that arrives beyond that is
+// closed at once, and one that makes no authenticated request within
+// Limits.AuthTimeout is closed then.
+func (s *Server) Serve(ln net.Listener) error {
+	cfg := s.cfg.tls
+	if s.auth != nil {
+		cfg = s.auth.TLSConfig()
 	}
-	cfg := tlsConfig.Clone()
+	if cfg == nil {
+		return fmt.Errorf("%w: Serve needs the Keys authenticator, which has the relay's key", ErrConfig)
+	}
+	cfg = cfg.Clone()
 	cfg.MinVersion = tls.VersionTLS13
 	lim := &s.cfg.Limits
 	srv := &http.Server{
@@ -33,6 +41,18 @@ func (s *Server) Serve(ln net.Listener, tlsConfig *tls.Config) error {
 		IdleTimeout:       lim.IdleTimeout,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+		// The handler finds its connection here, to tell it when a request
+		// has been authenticated.
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if tc, ok := c.(*tls.Conn); ok {
+				c = tc.NetConn()
+			}
+			return context.WithValue(ctx, connKey{}, c)
+		},
+	}
+	limited := &limitListener{
+		Listener: ln, max: lim.Conns, perAddr: lim.ConnsPerAddress, authTimeout: lim.AuthTimeout,
+		refused: &s.connsRefused, byAddr: map[netip.Addr]int{},
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -40,20 +60,29 @@ func (s *Server) Serve(ln net.Listener, tlsConfig *tls.Config) error {
 		return errClosed
 	}
 	s.servers = append(s.servers, srv)
+	s.listens = append(s.listens, limited)
 	s.mu.Unlock()
-	err := srv.ServeTLS(&limitListener{Listener: ln, max: int64(lim.Conns), refused: &s.connsRefused}, "", "")
+	err := srv.ServeTLS(limited, "", "")
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-// limitListener closes every connection that arrives while max are open.
+type connKey struct{}
+
+// limitListener closes every connection that arrives while max are open, or
+// perAddr from its address, and every connection that goes authTimeout
+// without an authenticated request.
 type limitListener struct {
 	net.Listener
-	max     int64
-	open    atomic.Int64
-	refused *atomic.Uint64
+	max, perAddr int
+	authTimeout  time.Duration
+	refused      *atomic.Uint64
+
+	mu     sync.Mutex
+	open   int
+	byAddr map[netip.Addr]int
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
@@ -62,24 +91,52 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if l.open.Add(1) > l.max {
-			l.open.Add(-1)
+		src := source(c.RemoteAddr().String())
+		l.mu.Lock()
+		full := l.open >= l.max || l.byAddr[src] >= l.perAddr
+		if !full {
+			l.open++
+			l.byAddr[src]++
+		}
+		l.mu.Unlock()
+		if full {
 			l.refused.Add(1)
 			c.Close()
 			continue
 		}
-		return &limitConn{Conn: c, l: l}, nil
+		lc := &limitConn{Conn: c, l: l, src: src}
+		// The timer's function must not read the field it is being assigned to.
+		lc.unauthenticated = time.AfterFunc(l.authTimeout, func() { lc.end() })
+		return lc, nil
 	}
 }
 
 type limitConn struct {
 	net.Conn
-	l    *limitListener
-	once sync.Once
+	l               *limitListener
+	src             netip.Addr
+	unauthenticated *time.Timer // closes the connection unless a request is authenticated first
+	once            sync.Once
 }
 
+// authenticated says a request on the connection named a principal.
+func (c *limitConn) authenticated() { c.unauthenticated.Stop() }
+
 func (c *limitConn) Close() error {
-	c.once.Do(func() { c.l.open.Add(-1) })
+	c.unauthenticated.Stop()
+	return c.end()
+}
+
+// end closes the connection and gives its place back, once.
+func (c *limitConn) end() error {
+	c.once.Do(func() {
+		c.l.mu.Lock()
+		c.l.open--
+		if c.l.byAddr[c.src]--; c.l.byAddr[c.src] == 0 {
+			delete(c.l.byAddr, c.src)
+		}
+		c.l.mu.Unlock()
+	})
 	return c.Conn.Close()
 }
 

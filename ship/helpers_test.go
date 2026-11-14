@@ -3,9 +3,8 @@ package ship
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
+	"crypto/tls"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,22 +18,39 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
 	"github.com/netstar-labs/quill-relay/envelope"
-	"github.com/netstar-labs/quill-relay/internal/testhook"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 	"github.com/netstar-labs/quill-relay/server"
 )
 
 const testTopic = "events"
 
-// TestMain makes this package's clients trust the certificate every
-// net/http/httptest TLS server presents. Verification stays on.
+// testRelay is the key of every test server in this package that stands in
+// for a relay, and testKeys is where the tests' key files are. A helper
+// process is told both by its parent.
+var (
+	testRelay *keystest.Relay
+	testKeys  string
+)
+
 func TestMain(m *testing.M) {
-	ts := httptest.NewUnstartedServer(nil)
-	ts.StartTLS()
-	testhook.RootCAs = x509.NewCertPool()
-	testhook.RootCAs.AddCert(ts.Certificate())
-	ts.Close()
-	os.Exit(m.Run())
+	if os.Getenv("SHIP_HELPER_DIR") != "" {
+		os.Exit(m.Run()) // a helper process: it uses the key file its parent made
+	}
+	var err error
+	if testKeys, err = os.MkdirTemp("", "relay-ship-test"); err != nil {
+		panic(err)
+	}
+	testRelay = keystest.NewRelay(testKeys)
+	code := m.Run()
+	os.RemoveAll(testKeys)
+	os.Exit(code)
+}
+
+// identity makes a key file for a client of the test relay at endpoint.
+func identity(endpoint string) string {
+	path, _ := testRelay.Client(testKeys, endpoint)
+	return path
 }
 
 // The test authenticators live in test files only (decision 18).
@@ -96,6 +112,7 @@ func startRelay(t testing.TB) *relay {
 		h.ServeHTTP(w, req)
 	}))
 	r.ts.EnableHTTP2 = true
+	r.ts.TLS = testRelay.TLS()
 	r.ts.StartTLS()
 	t.Cleanup(func() { r.ts.Close(); r.srv.Close() })
 	return r
@@ -103,7 +120,7 @@ func startRelay(t testing.TB) *relay {
 
 func dial(t testing.TB, endpoint string) *client.Client {
 	t.Helper()
-	c, err := client.Dial(client.Options{Endpoint: endpoint, RequestTimeout: 5 * time.Second})
+	c, err := client.Dial(client.Options{Identity: identity(endpoint), RequestTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,15 +253,15 @@ func clip(s []uint64) []uint64 { return s[:min(len(s), 30)] }
 // relayStream asks the relay, as the edge's principal, for one stream.
 func relayStream(t testing.TB, r *relay, id envelope.StreamID) (wire.StreamInfo, bool) {
 	t.Helper()
-	resp, err := r.ts.Client().Get(fmt.Sprintf("%s/v1/topics/%s/streams?id=%x", r.ts.URL, testTopic, id[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	out, err := wire.DecodeControl[wire.StreamsResponse](body)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("streams: %d %s", resp.StatusCode, body)
+	// Straight to the handler: the route's whole answer, which the client
+	// library shows only in part.
+	req := httptest.NewRequest("GET", fmt.Sprintf("/v1/topics/%s/streams?id=%x", testTopic, id[:]), nil)
+	req.TLS = &tls.ConnectionState{Version: tls.VersionTLS13}
+	rec := httptest.NewRecorder()
+	r.srv.Handler().ServeHTTP(rec, req)
+	out, err := wire.DecodeControl[wire.StreamsResponse](rec.Body.Bytes())
+	if err != nil || rec.Code != 200 {
+		t.Fatalf("streams: %d %s", rec.Code, rec.Body)
 	}
 	if len(out.Streams) == 0 {
 		return wire.StreamInfo{}, false

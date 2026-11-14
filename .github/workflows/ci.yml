@@ -61,7 +61,7 @@ jobs:
       - name: one dependency, quill
         run: test "$(go list -m all | sed 1d | cut -d' ' -f1)" = github.com/netstar-labs/quill
       - name: no unmarked TLS exception
-        run: "! grep -rn --include='*.go' InsecureSkipVerify . | grep -v 'tls-exception: #[0-9][0-9]*'"
+        run: "! grep -rnE --include='*.go' 'InsecureSkipVerify[[:space:]]*(:|=[^=])' . | grep -v 'tls-exception: #[0-9][0-9]*'"
       # Reachable vulnerabilities fail the job. The Go patch level comes from go.mod's
       # toolchain line; raise it when this reports a fix.
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

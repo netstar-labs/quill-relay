@@ -500,8 +500,8 @@ func TestARemoteProtectedConsumerHoldsRetention(t *testing.T) {
 // T18 (G8): a commit the relay acknowledged survives the relay's SIGKILL.
 func TestARemoteCommitSurvivesARelayKill(t *testing.T) {
 	root, addr := t.TempDir(), freeAddr(t)
-	_, clientTLS := testTLS()
-	c, err := Dial(Options{Endpoint: "https://" + addr, tlsConfig: clientTLS, FlushInterval: time.Millisecond, backoff: time.Millisecond, backoffTo: 20 * time.Millisecond})
+	keyed := newKeyedRelay(t, root, addr)
+	c, err := Dial(Options{Identity: keyed.client(), FlushInterval: time.Millisecond, backoff: time.Millisecond, backoffTo: 20 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestARemoteCommitSurvivesARelayKill(t *testing.T) {
 	}
 	offset := uint64(1)
 	for round := range 5 {
-		cmd, ready := relayProcess(t, root, addr)
+		cmd, ready := relayProcess(t, keyed)
 		select {
 		case <-ready:
 		case <-time.After(20 * time.Second):

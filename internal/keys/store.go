@@ -1,0 +1,416 @@
+package keys
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/codec"
+)
+
+// StateDir is the directory under a relay's root that holds the relay's own
+// files, the bindings among them. No topic can have this name.
+const StateDir = ".relay"
+
+// The bounds of a Store.
+const (
+	// MaxEntries bounds the bindings and unredeemed tokens together. A token
+	// is refused at issue when the file is full, so that a token that exists
+	// can always be redeemed.
+	MaxEntries = 4096
+	// MaxKeysPerPrincipal bounds what one principal can add by rotating its
+	// own key: a rotation is refused while the principal has this many keys,
+	// the retired ones that have not yet expired included.
+	MaxKeysPerPrincipal = 8
+	// DefaultGrace is how long a key stays valid after a rotation retired it.
+	DefaultGrace = 24 * time.Hour
+)
+
+var (
+	// ErrRefused is the one answer to every token that cannot be redeemed: a
+	// secret that was never issued, one that expired, one already spent, and
+	// a key that is already bound. It says nothing about which.
+	ErrRefused = errors.New("enrolment refused")
+	// ErrFull reports a bindings file, or a principal, with no room.
+	ErrFull = errors.New("no room for another key or token")
+	// ErrUnavailable reports that the bindings could not be read, so nothing
+	// can be said about any key.
+	ErrUnavailable = errors.New("the key bindings cannot be read")
+)
+
+// Binding says that a key is a principal.
+type Binding struct {
+	Key       ID     `json:"key"`
+	Principal string `json:"principal"`
+	At        int64  `json:"at"`                // when it was bound, Unix seconds
+	By        string `json:"by"`                // who issued the token, or bound it by hand
+	Expires   int64  `json:"expires,omitempty"` // Unix seconds; 0 for never. Set when a rotation retires the key
+	// RotatedFrom is the key whose holder rotated to this one. Revoking that
+	// key revokes this one too: what a key's holder made of it goes with it.
+	RotatedFrom *ID `json:"rotated_from,omitempty"`
+}
+
+// Pending is a token that was issued and not yet redeemed.
+type Pending struct {
+	Hash      string `json:"hash"` // Secret.Hash
+	Principal string `json:"principal"`
+	At        int64  `json:"at"`
+	By        string `json:"by"`
+	Expires   int64  `json:"expires"`
+	Retires   *ID    `json:"retires,omitempty"` // a rotation: the key that redeeming this token retires
+}
+
+// stored is the bindings file (docs/protocol.md, "Bindings file").
+type stored struct {
+	Version  int       `json:"version"`
+	Bindings []Binding `json:"bindings"`
+	Tokens   []Pending `json:"tokens"`
+}
+
+// snapshot is one loaded bindings file.
+type snapshot struct {
+	file  *os.File    // kept open, so that no later file can be mistaken for this one; nil if there is none
+	info  os.FileInfo // of file
+	byKey map[ID]Binding
+	data  stored
+	err   error // why the file could not be used
+}
+
+// Store is the relay's key bindings and unredeemed tokens, in one file that
+// the relay and the operator's command both change (decision 27). Every change
+// is made under a file lock and replaces the file whole, so a redemption burns
+// its token and binds its key in one step. A reader sees a change as soon as
+// the file is replaced: revocation needs no reload and no restart.
+type Store struct {
+	path  string
+	grace time.Duration
+	now   func() time.Time
+
+	mu   sync.Mutex // one change or reload at a time in this process
+	snap atomic.Pointer[snapshot]
+}
+
+// OpenStore opens the bindings under dir, the relay's state directory, which
+// it creates if missing. grace is how long a rotated key stays valid
+// (DefaultGrace if zero), and now is the clock (time.Now if nil).
+func OpenStore(dir string, grace time.Duration, now func() time.Time) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := ownedBy(dir, os.Geteuid()); err != nil {
+		return nil, err
+	}
+	if grace == 0 {
+		grace = DefaultGrace
+	}
+	if now == nil {
+		now = time.Now
+	}
+	s := &Store{path: filepath.Join(dir, "bindings"), grace: grace, now: now}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sn := s.load(); sn.err != nil {
+		return nil, sn.err
+	}
+	return s, nil
+}
+
+// ownedBy refuses a state directory that belongs to another user. Every change
+// replaces the bindings file with one its writer owns, readable by its owner
+// only: written by root for a relay that runs as someone else, it would be a
+// file the relay cannot read, and the relay would turn every client away.
+func ownedBy(dir string, uid int) error {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != uid {
+		return fmt.Errorf("%s belongs to user %d: run this as that user, the one the relay runs as", dir, st.Uid)
+	}
+	return nil
+}
+
+// Close releases the file the Store holds open.
+func (s *Store) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sn := s.snap.Load(); sn.file != nil {
+		sn.file.Close()
+	}
+}
+
+// load reads the file and makes it the current snapshot. The caller holds mu.
+func (s *Store) load() *snapshot {
+	sn := &snapshot{byKey: map[ID]Binding{}, data: stored{Version: FileVersion}}
+	sn.err = sn.read(s.path)
+	if old := s.snap.Swap(sn); old != nil && old.file != nil {
+		old.file.Close()
+	}
+	return sn
+}
+
+func (sn *snapshot) read(path string) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // nothing bound yet
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	sn.file = f
+	if sn.info, err = f.Stat(); err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err == nil && len(b) > maxFile {
+		err = errors.New("too large")
+	}
+	if err == nil {
+		err = decodeStrict(b, &sn.data)
+	}
+	if err == nil {
+		err = sn.data.check()
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrUnavailable, path, err)
+	}
+	for _, b := range sn.data.Bindings {
+		sn.byKey[b.Key] = b
+	}
+	return nil
+}
+
+// check refuses a file this version did not write.
+func (d *stored) check() error {
+	if d.Version != FileVersion {
+		return fmt.Errorf("version %d, want %d", d.Version, FileVersion)
+	}
+	seen := map[ID]bool{}
+	for _, b := range d.Bindings {
+		if !codec.ValidName(b.Principal) || seen[b.Key] {
+			return fmt.Errorf("binding of %s to %q: a bad name, or a key bound twice", b.Key, b.Principal)
+		}
+		seen[b.Key] = true
+	}
+	for _, t := range d.Tokens {
+		if !codec.ValidName(t.Principal) || len(t.Hash) != 64 {
+			return fmt.Errorf("a token for %q is malformed", t.Principal)
+		}
+	}
+	return nil
+}
+
+// current returns the snapshot of the file as it is now on disk.
+func (s *Store) current() *snapshot {
+	// The file is looked at first and the snapshot taken second, so that the
+	// snapshot is never older than the file that was seen.
+	fi, err := os.Stat(s.path)
+	sn := s.snap.Load()
+	switch {
+	case err == nil && sn.info != nil && os.SameFile(sn.info, fi) && fi.Size() == sn.info.Size() && fi.ModTime().Equal(sn.info.ModTime()):
+		// The snapshot keeps its file open, so the same file is that file, and
+		// nobody has written into it in place since it was read.
+		return sn
+	case errors.Is(err, os.ErrNotExist) && sn.info == nil && sn.err == nil:
+		return sn
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.load()
+}
+
+// Lookup returns the principal a key is bound to, if it is bound and has not
+// expired. An error means the bindings could not be read (ErrUnavailable).
+func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
+	sn := s.current()
+	if sn.err != nil {
+		return "", false, sn.err
+	}
+	b, ok := sn.byKey[key]
+	if !ok || expired(b.Expires, s.now()) {
+		return "", false, nil
+	}
+	return b.Principal, true, nil
+}
+
+func expired(at int64, now time.Time) bool { return at != 0 && now.Unix() >= at }
+
+// List returns the bindings and the unredeemed tokens.
+func (s *Store) List() ([]Binding, []Pending, error) {
+	sn := s.current()
+	return slices.Clone(sn.data.Bindings), slices.Clone(sn.data.Tokens), sn.err
+}
+
+// change applies fn to the file's contents under the file lock and writes the
+// result. If fn fails, nothing is written.
+func (s *Store) change(fn func(d *stored, now time.Time) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := os.OpenFile(s.path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() // which releases the lock
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	sn := s.load() // what is on disk now, whoever wrote it
+	if sn.err != nil {
+		return sn.err
+	}
+	// Copies, and never nil: an empty list is written as [], not null.
+	d := stored{Version: FileVersion, Bindings: append([]Binding{}, sn.data.Bindings...), Tokens: append([]Pending{}, sn.data.Tokens...)}
+	now := s.now()
+	// What has expired goes first, so that it neither matches nor takes room.
+	d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return expired(b.Expires, now) })
+	d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return expired(t.Expires, now) })
+	if err := fn(&d, now); err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(&d, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFile(s.path, append(out, '\n')); err != nil {
+		return err
+	}
+	return s.load().err
+}
+
+// Issue adds a token for principal that expires after ttl and returns its
+// secret, which is stored nowhere. by names who issued it. If retires is not
+// nil the token is a rotation: redeeming it retires that key, and it replaces
+// any rotation token the principal already has.
+func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Secret, error) {
+	if !codec.ValidName(principal) {
+		return Secret{}, fmt.Errorf("principal %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", principal)
+	}
+	if ttl < time.Second {
+		return Secret{}, errors.New("a token must last at least a second")
+	}
+	secret, err := NewSecret()
+	if err != nil {
+		return Secret{}, err
+	}
+	err = s.change(func(d *stored, now time.Time) error {
+		if retires != nil {
+			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Retires != nil && t.Principal == principal })
+			held := 0
+			for _, b := range d.Bindings {
+				if b.Principal == principal {
+					held++
+				}
+			}
+			if held >= MaxKeysPerPrincipal {
+				return fmt.Errorf("%w: %s has %d keys", ErrFull, principal, held)
+			}
+		}
+		if len(d.Bindings)+len(d.Tokens) >= MaxEntries {
+			return ErrFull
+		}
+		d.Tokens = append(d.Tokens, Pending{
+			Hash: secret.Hash(), Principal: principal, At: now.Unix(), By: by,
+			Expires: now.Add(ttl).Unix(), Retires: retires,
+		})
+		return nil
+	})
+	return secret, err
+}
+
+// Redeem spends the token with that secret and binds key to the token's
+// principal. key is the key the caller proved it holds; nothing a caller says
+// can name another. Every failure that depends on the token or the key is
+// ErrRefused, and writes nothing.
+func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
+	var bound Binding
+	hash := []byte(secret.Hash())
+	err := s.change(func(d *stored, now time.Time) error {
+		at := -1
+		for i, t := range d.Tokens { // every token is compared: no early exit
+			if subtle.ConstantTimeCompare([]byte(t.Hash), hash) == 1 {
+				at = i
+			}
+		}
+		if at < 0 || slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == key }) {
+			return ErrRefused
+		}
+		t := d.Tokens[at]
+		d.Tokens = slices.Delete(d.Tokens, at, at+1)
+		if t.Retires != nil {
+			for i := range d.Bindings {
+				b := &d.Bindings[i]
+				if end := now.Add(s.grace).Unix(); b.Key == *t.Retires && (b.Expires == 0 || b.Expires > end) {
+					b.Expires = end
+				}
+			}
+		}
+		bound = Binding{Key: key, Principal: t.Principal, At: now.Unix(), By: t.By, RotatedFrom: t.Retires}
+		d.Bindings = append(d.Bindings, bound)
+		return nil
+	})
+	return bound, err
+}
+
+// Bind binds a key to a principal with no token: the manual way, for an
+// operator who was handed the public key.
+func (s *Store) Bind(key ID, principal, by string) error {
+	if !codec.ValidName(principal) {
+		return fmt.Errorf("principal %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", principal)
+	}
+	return s.change(func(d *stored, now time.Time) error {
+		for _, b := range d.Bindings {
+			if b.Key == key {
+				return fmt.Errorf("the key is already bound, to %s", b.Principal)
+			}
+		}
+		if len(d.Bindings)+len(d.Tokens) >= MaxEntries {
+			return ErrFull
+		}
+		d.Bindings = append(d.Bindings, Binding{Key: key, Principal: principal, At: now.Unix(), By: by})
+		return nil
+	})
+}
+
+// Revoke removes what who names. A principal goes with every key and every
+// unredeemed token it has. A key, given as its 64 hex digits, goes with all
+// that came of it: the rotation it asked for, the key it was rotated to, and
+// so on down, whether or not the named key itself is still bound. Revoking a
+// stolen key therefore also revokes the key a thief rotated it to. It returns
+// how many keys and tokens it removed.
+func (s *Store) Revoke(who string) (removed int, err error) {
+	key, keyErr := ParseID(who)
+	if keyErr != nil && !codec.ValidName(who) {
+		return 0, fmt.Errorf("%q is neither a key nor a principal", who)
+	}
+	err = s.change(func(d *stored, _ time.Time) error {
+		before := len(d.Bindings) + len(d.Tokens)
+		if keyErr == nil {
+			gone := map[ID]bool{key: true}
+			for grew := true; grew; { // each pass follows the rotations one step further
+				grew = false
+				for _, b := range d.Bindings {
+					if b.RotatedFrom != nil && gone[*b.RotatedFrom] && !gone[b.Key] {
+						gone[b.Key], grew = true, true
+					}
+				}
+			}
+			d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return gone[b.Key] })
+			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Retires != nil && gone[*t.Retires] })
+		} else {
+			d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Principal == who })
+			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Principal == who })
+		}
+		removed = before - len(d.Bindings) - len(d.Tokens)
+		return nil
+	})
+	return removed, err
+}

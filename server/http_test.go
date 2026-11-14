@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -440,7 +441,8 @@ func serve(t testing.TB, s *Server) (addr string, client *tls.Config) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.Serve(ln, srvTLS) }()
+	s.cfg.tls = srvTLS
+	go func() { done <- s.Serve(ln) }()
 	t.Cleanup(func() {
 		s.Close()
 		if err := <-done; err != nil {
@@ -501,8 +503,9 @@ func TestTheServerHasNoPlaintextPath(t *testing.T) {
 	if head := s.Stat().Topics[testTopic].Log.Head; head != 1 {
 		t.Fatalf("%d records stored, want the 1 sent over TLS", head)
 	}
-	if err := s.Serve(nil, nil); err == nil {
-		t.Fatal("Serve without a TLS configuration did not fail")
+	s.cfg.tls = nil
+	if err := s.Serve(nil); !errors.Is(err, ErrConfig) {
+		t.Fatalf("Serve without a TLS configuration = %v", err)
 	}
 }
 

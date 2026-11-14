@@ -4,12 +4,15 @@
 // clients under an exclusive lease. Handler returns the HTTP API for embedding.
 //
 // Identity and access come through two seams, an Authenticator and an Authorizer.
-// New refuses a nil value for either, and the package exports no implementation
-// that trusts a header, an address or nothing at all.
+// The ones this package ships are Keys, which knows each client by the key its
+// TLS handshake proved, and Rules, the operator's access file. New refuses a nil
+// value for either seam and any Authenticator but Keys, and the package exports
+// nothing that trusts a header, an address or nothing at all.
 package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,10 +22,12 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/internal/codec"
+	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -36,7 +41,7 @@ const (
 
 // stateDir is the directory under Root that holds the relay's own files. No
 // topic can have this name: a name has no dot.
-const stateDir = ".relay"
+const stateDir = keys.StateDir
 
 // Topic declares one topic: a quill log the relay writes.
 type Topic struct {
@@ -69,7 +74,9 @@ type Config struct {
 	// being checkpointed while it changes (10 s).
 	CheckpointInterval time.Duration
 	// Authenticator names the principal of each request and Authorizer says
-	// what it may do. New refuses a nil value for either.
+	// what it may do. New refuses a nil value for either, and an Authenticator
+	// that is not this module's own: a *Keys. The Authorizer this module
+	// ships is a *Rules.
 	Authenticator Authenticator
 	Authorizer    Authorizer
 	// Limits bounds what clients can make the relay hold.
@@ -77,10 +84,15 @@ type Config struct {
 	// Logger receives the relay's own records. Nil discards them.
 	Logger *slog.Logger
 
+	tls   *tls.Config                          // tests: what Serve listens with when the Authenticator is a fake
 	open  func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
 	now   func() time.Time                     // the clock; time.Now if nil
 	drain time.Duration                        // how long Close waits for requests in flight; 30 s if zero
 }
+
+// underTest reports whether this is a test binary: testing.Testing, behind a
+// variable so that the test of the rule it guards can turn it off.
+var underTest = testing.Testing
 
 // ErrConfig reports a Config that cannot be used.
 var ErrConfig = errors.New("relay: invalid config")
@@ -101,6 +113,7 @@ var (
 // Server is a relay.
 type Server struct {
 	cfg    Config
+	auth   *Keys // the Authenticator, if it is this module's own; nil under a test's fake
 	log    *slog.Logger
 	topics map[string]*topic
 
@@ -109,6 +122,7 @@ type Server struct {
 	bg     sync.WaitGroup // the checkpointer and any reopen in progress
 
 	slots        slots           // requests being served
+	enrols       attempts        // calls of /v1/enrol this minute
 	waiting      slots           // reads waiting for records
 	ctxQuit      context.Context // cancelled when Close begins: waiting reads answer at once
 	quitNow      context.CancelFunc
@@ -119,6 +133,7 @@ type Server struct {
 	closed   bool
 	inflight sync.WaitGroup
 	servers  []*http.Server
+	listens  []*limitListener
 	refusals map[string]uint64 // by code
 }
 
@@ -131,6 +146,14 @@ func (c *Config) withDefaults() error {
 	}
 	if c.Authenticator == nil || c.Authorizer == nil {
 		return bad("an Authenticator and an Authorizer are required")
+	}
+	// Nothing that runs for real takes identity from anything but a key the
+	// peer proved (decision 18). A test may supply a fake; a built program
+	// cannot, whatever it passes.
+	if k, ok := c.Authenticator.(*Keys); !ok && !underTest() {
+		return bad("the Authenticator must be a *Keys")
+	} else if ok && filepath.Clean(k.cfg.Root) != filepath.Clean(c.Root) {
+		return bad("the Keys were opened on the root %q, not %q", k.cfg.Root, c.Root)
 	}
 	if err := c.Limits.withDefaults(); err != nil {
 		return err
@@ -190,6 +213,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}, refusals: map[string]uint64{}}
+	s.auth, _ = cfg.Authenticator.(*Keys)
 	s.ctxQuit, s.quitNow = context.WithCancel(context.Background())
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	for _, tc := range cfg.Topics {
@@ -310,7 +334,8 @@ type ResetStat struct {
 type Stat struct {
 	Topics       map[string]TopicStat
 	Refusals     map[string]uint64 // requests refused, by error code, since New
-	ConnsRefused uint64            // connections closed on arrival because Limits.Conns were open
+	Conns        int               // connections open now
+	ConnsRefused uint64            // connections closed on arrival because Limits.Conns were open, or Limits.ConnsPerAddress from their address
 }
 
 // Stat returns the state of every topic.
@@ -318,7 +343,13 @@ func (s *Server) Stat() Stat {
 	st := Stat{Topics: map[string]TopicStat{}, ConnsRefused: s.connsRefused.Load()}
 	s.mu.Lock()
 	st.Refusals = maps.Clone(s.refusals)
+	listens := s.listens
 	s.mu.Unlock()
+	for _, l := range listens {
+		l.mu.Lock()
+		st.Conns += l.open
+		l.mu.Unlock()
+	}
 	for name, t := range s.topics {
 		st.Topics[name] = t.stat()
 	}

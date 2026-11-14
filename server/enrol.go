@@ -1,0 +1,140 @@
+package server
+
+import (
+	"crypto/tls"
+	"errors"
+	"net/http"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/internal/wire"
+)
+
+// wellFormed reports whether a request arrived over TLS 1.3 from a peer that
+// proved it holds a usable key.
+func wellFormed(r *http.Request) bool {
+	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
+		return false
+	}
+	_, err := keys.State(r.TLS)
+	return err == nil
+}
+
+// source is the address a bound is counted against: an IPv4 address, or the
+// /64 of an IPv6 address, which is what one host is usually given. An address
+// that cannot be read is the zero Addr, so all such share one count.
+func source(remote string) netip.Addr {
+	ap, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return netip.Addr{}
+	}
+	addr := ap.Addr().Unmap()
+	if addr.Is6() {
+		p, _ := addr.Prefix(64)
+		return p.Addr()
+	}
+	return addr
+}
+
+// attempts bounds the calls of /v1/enrol per minute: from one source address
+// and in all. The minute is a fixed window.
+type attempts struct {
+	mu     sync.Mutex
+	minute int64
+	total  int
+	byAddr map[netip.Addr]int // never more entries than the bound on total
+}
+
+// take counts one attempt, or returns the refusal of the bound that is full:
+// 429 for the address's own, 503 for the relay's.
+func (a *attempts) take(addr netip.Addr, now time.Time, perAddr, total int) *refusal {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if minute := now.Unix() / 60; minute != a.minute || a.byAddr == nil {
+		a.minute, a.total, a.byAddr = minute, 0, map[netip.Addr]int{}
+	}
+	var ref *refusal
+	switch {
+	case a.byAddr[addr] >= perAddr:
+		ref = refuse(http.StatusTooManyRequests, wire.CodeRateLimited, "more than %d enrolment attempts a minute from this address", perAddr)
+	case a.total >= total:
+		ref = refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is at its limit of %d enrolment attempts a minute", total)
+	default:
+		a.byAddr[addr]++
+		a.total++
+		return nil
+	}
+	ref.retry = int(60 - now.Unix()%60)
+	return ref
+}
+
+// handleEnrol redeems a one-time token: it binds the key the caller's
+// handshake proved to the token's principal (decision 27). The caller has no
+// principal yet. Every token that cannot be redeemed gets the same answer,
+// whether it never existed, has expired or was spent, so the route tells
+// nobody which tokens or principals exist.
+func (s *Server) handleEnrol(c *call) error {
+	lim := &s.cfg.Limits
+	addr := source(c.r.RemoteAddr)
+	if ref := s.enrols.take(addr, s.cfg.now(), lim.EnrolAttemptsPerAddress, lim.EnrolAttempts); ref != nil {
+		return ref
+	}
+	key, err := keys.State(c.r.TLS)
+	if err != nil {
+		return refuse(http.StatusUnauthorized, wire.CodeUnauthenticated, "no accepted credential")
+	}
+	refused := refuse(http.StatusForbidden, wire.CodeEnrolRefused, "enrolment refused")
+	req, err := control[wire.EnrolRequest](c)
+	if err != nil {
+		return err
+	}
+	secret, err := keys.ParseSecret(req.Secret)
+	if err != nil {
+		return refused
+	}
+	bound, err := s.auth.store.Redeem(key, secret)
+	switch {
+	case errors.Is(err, keys.ErrRefused):
+		// The log may say more than the answer does.
+		refused.cause = errors.New("key " + key.String() + " from " + addr.String())
+		return refused
+	case err != nil:
+		return errors.Join(errStorage, err)
+	}
+	s.log.Info("key enrolled", "principal", bound.Principal, "key", key.String(), "issued_by", bound.By, "addr", c.r.RemoteAddr)
+	return c.json(wire.EnrolResponse{Principal: bound.Principal})
+}
+
+// handleRotate starts a key rotation for the caller: it answers with a secret
+// that, redeemed at /v1/enrol over a connection made with a new key, binds
+// that key to the caller's principal and retires the key this request was
+// made with after the grace period. The new key is proved in that second
+// handshake; this request names no key at all.
+func (s *Server) handleRotate(c *call) error {
+	if s.auth == nil {
+		return refuse(http.StatusNotFound, wire.CodeUnknownRoute, "no such route")
+	}
+	old, err := keys.State(c.r.TLS)
+	if err != nil {
+		return refuse(http.StatusUnauthorized, wire.CodeUnauthenticated, "no accepted credential")
+	}
+	secret, err := s.auth.store.Issue(c.principal, "rotation of "+old.String(), rotateTTL, &old)
+	switch {
+	case errors.Is(err, keys.ErrFull):
+		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "%v", err)
+	case err != nil:
+		return errors.Join(errStorage, err)
+	}
+	s.log.Info("key rotation started", "principal", c.principal, "key", old.String())
+	grace := s.auth.cfg.Grace
+	if grace == 0 {
+		grace = DefaultGrace
+	}
+	return c.json(wire.RotateResponse{
+		Secret:       secret.String(),
+		Expires:      s.cfg.now().Add(rotateTTL).Unix(),
+		GraceSeconds: int64(grace / time.Second),
+	})
+}

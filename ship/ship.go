@@ -134,7 +134,12 @@ func Open(cfg Config) (*Shipper, error) {
 		return nil, err
 	}
 	s := &Shipper{cfg: cfg, log: cfg.Logger, reader: reader}
-	if n, err := hex.Decode(s.stat.StreamID[:], []byte(reader.ID())); err != nil || n != len(s.stat.StreamID) {
+	// The length first: hex.Decode panics on a source longer than its room.
+	err = hex.ErrLength
+	if len(reader.ID()) == hex.EncodedLen(len(s.stat.StreamID)) {
+		_, err = hex.Decode(s.stat.StreamID[:], []byte(reader.ID()))
+	}
+	if err != nil {
 		reader.Close()
 		return nil, fmt.Errorf("ship: log id %q is not 32 hex digits", reader.ID())
 	}

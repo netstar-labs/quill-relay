@@ -369,7 +369,7 @@ func TestShipHelper(t *testing.T) {
 	}
 	until, _ := strconv.ParseUint(os.Getenv("SHIP_HELPER_UNTIL"), 10, 64)
 	die, _ := strconv.Atoi(os.Getenv("SHIP_HELPER_DIE"))
-	c, err := client.Dial(client.Options{Endpoint: os.Getenv("SHIP_HELPER_RELAY")})
+	c, err := client.Dial(client.Options{Identity: os.Getenv("SHIP_HELPER_IDENTITY")})
 	if err != nil {
 		fatal("Dial", err)
 	}
@@ -402,7 +402,7 @@ func TestShipHelper(t *testing.T) {
 func helper(t *testing.T, dir, relay string, until uint64, die int, killAfter time.Duration) (line string, killed bool) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestShipHelper$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "SHIP_HELPER_DIR="+dir, "SHIP_HELPER_RELAY="+relay,
+	cmd.Env = append(os.Environ(), "SHIP_HELPER_DIR="+dir, "SHIP_HELPER_IDENTITY="+identity(relay),
 		"SHIP_HELPER_UNTIL="+strconv.FormatUint(until, 10), "SHIP_HELPER_DIE="+strconv.Itoa(die))
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -507,6 +507,7 @@ func TestARewindSeenInAnAckStopsTheShipperBeforeItCommits(t *testing.T) {
 		ack, _ := wire.AppendAck(nil, &wire.Ack{Duplicates: uint64(req.Count), HWM: 10_000})
 		w.Write(ack)
 	}))
+	ts.TLS = testRelay.TLS()
 	ts.StartTLS()
 	defer ts.Close()
 	dir := edgeDir(t)
