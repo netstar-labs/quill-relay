@@ -427,6 +427,47 @@ func (l *lockedOut) String() string {
 	return l.b.String()
 }
 
+// A consumer left ahead of its log, as a restore of the topic leaves it, can
+// still be set back with commit: the command takes it with Rewind.
+func TestCommitSetsBackAConsumerAheadOfItsLog(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"],"consume":{"events":["c"]}}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	with := func(verb string, rest ...string) []string {
+		return append([]string{verb, "-identity", identity, "-topic", "events"}, rest...)
+	}
+	ok(t, "one\ntwo\nthree\n", with("append")...)
+	if got := ok(t, "", with("commit", "-consumer", "c", "-next", "2")...); got != "c: offset 2, was 1" {
+		t.Fatalf("commit said %q", got)
+	}
+	// The consumer's file now says 900; the log's head is 3.
+	file := filepath.Join(root, "events", "consumers", "c")
+	stored, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ahead := bytes.Replace(stored, []byte(" 2 "), []byte(" 900 "), 1)
+	if bytes.Equal(ahead, stored) {
+		t.Fatalf("the consumer file has no offset 2 to change: %q", stored)
+	}
+	if err := os.WriteFile(file, ahead, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ok(t, "", with("consumers")...); !strings.HasPrefix(got, "c offset 900 ") {
+		t.Fatalf("consumers, with the consumer ahead: %q", got)
+	}
+	if got := ok(t, "", with("commit", "-consumer", "c", "-next", "3")...); got != "c: offset 3, was 900" {
+		t.Fatalf("the commit that sets it back said %q", got)
+	}
+	if got := ok(t, "", with("consumers")...); got != "c offset 3 lag 1" {
+		t.Fatalf("consumers afterwards: %q", got)
+	}
+}
+
 func TestTheDataVerbsRefuseWrongArguments(t *testing.T) {
 	relay := keystest.NewRelay(t.TempDir())
 	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
