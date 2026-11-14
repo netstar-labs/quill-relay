@@ -181,6 +181,8 @@ func TestATopicRemovedWhileItsLogReopensStaysClosed(t *testing.T) {
 	}
 	close(gate) // the reopen goes on, and must give its log up
 	dir := filepath.Join(cfg.Root, testTopic)
+	// Only once the reopen has its log is there anything for it to give up.
+	waitFor(t, "the reopen to open the log", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.done == 3 })
 	waitFor(t, "the reopened log to be closed again", func() bool {
 		l, err := quill.Open(quill.Config{Dir: dir, Retention: -1})
 		if err != nil {
