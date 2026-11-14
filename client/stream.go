@@ -71,14 +71,7 @@ func (c *Client) Stream(topic string, id envelope.StreamID) *Stream {
 func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) (Ack, error) {
 	var total Ack
 	for attempt := 0; len(recs) > 0; {
-		n, size := 0, 0
-		for n < len(recs) && (s.limit == 0 || n < s.limit) {
-			size += len(recs[n].Payload) + recordOverhead
-			if n > 0 && size > s.c.opt.MaxBatchBytes {
-				break
-			}
-			n++
-		}
+		n := batchLen(len(recs), s.limit, s.c.opt.MaxBatchBytes, func(i int) int { return len(recs[i].Payload) })
 		body := wire.AppendRequestHeader(nil, s.id, first, n)
 		for _, r := range recs[:n] {
 			body = wire.AppendRequestRecord(body, r.SourceAt, r.Payload)

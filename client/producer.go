@@ -20,6 +20,22 @@ import (
 // recordOverhead is what a buffered record counts beside its payload.
 const recordOverhead = 16
 
+// batchLen is how many of count buffered records go into one request: at most
+// limit when limit is not zero, and as many as fit maxBytes counting
+// recordOverhead beside each payload, but always at least one. payload gives
+// the size of record i.
+func batchLen(count, limit, maxBytes int, payload func(i int) int) int {
+	n, size := 0, 0
+	for n < count && (limit == 0 || n < limit) {
+		size += payload(n) + recordOverhead
+		if n > 0 && size > maxBytes {
+			break
+		}
+		n++
+	}
+	return n
+}
+
 type record struct {
 	at      int64
 	payload []byte
@@ -310,14 +326,7 @@ func backoff(base, limit time.Duration, attempt int) time.Duration {
 func (p *Producer) send() (wait time.Duration, err error) {
 	p.mu.Lock()
 	first := p.acked + 1
-	n, size := 0, 0
-	for n < len(p.recs) && (p.limit == 0 || n < p.limit) {
-		size += len(p.recs[n].payload) + recordOverhead
-		if n > 0 && size > p.c.opt.MaxBatchBytes {
-			break
-		}
-		n++
-	}
+	n := batchLen(len(p.recs), p.limit, p.c.opt.MaxBatchBytes, func(i int) int { return len(p.recs[i].payload) })
 	body := wire.AppendRequestHeader(nil, p.id, first, n)
 	for _, r := range p.recs[:n] {
 		body = wire.AppendRequestRecord(body, r.at, r.payload)

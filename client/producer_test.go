@@ -124,6 +124,33 @@ func TestBatchesAreBoundedByMaxBatchBytes(t *testing.T) {
 	}
 }
 
+// batchLen cuts at the record count limit and at the byte bound, never below one record.
+func TestBatchLen(t *testing.T) {
+	const maxBytes = 1000
+	half := maxBytes/2 - recordOverhead
+	for _, tc := range []struct {
+		name  string
+		sizes []int
+		limit int
+		want  int
+	}{
+		{"none", nil, 0, 0},
+		{"all fit", []int{100, 100, 100}, 0, 3},
+		{"exactly the bound", []int{half, half}, 0, 2},
+		{"one byte over the bound", []int{half, half + 1}, 0, 1},
+		{"cut by bytes", []int{284, 284, 284, 284}, 0, 3},
+		{"cut by limit", []int{1, 1, 1, 1, 1}, 2, 2},
+		{"limit above count", []int{1, 1}, 5, 2},
+		{"a single record over the bound goes alone", []int{5000, 1, 1}, 0, 1},
+		{"limit of one", []int{1, 1}, 1, 1},
+	} {
+		got := batchLen(len(tc.sizes), tc.limit, maxBytes, func(i int) int { return tc.sizes[i] })
+		if got != tc.want {
+			t.Errorf("%s: batchLen = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 // T13 (G10): a 4xx other than 413 and 429 is permanent. The request is sent
 // once; the producer stops; Sync, Append and Close all report the refusal.
 func TestA4xxIsPermanent(t *testing.T) {
