@@ -322,7 +322,11 @@ func (s *Shipper) Reset(ctx context.Context, reason string) (to, was uint64, err
 	} else if !errors.Is(err, ErrRewound) {
 		return 0, 0, err
 	}
-	to = s.consumer.Offset() - 1
+	// Offset is the next sequence to ship; a hand-built consumer file can hold 0,
+	// where the offset minus one would wrap. Nothing was shipped: the mark goes to 0.
+	if off := s.consumer.Offset(); off > 0 {
+		to = off - 1
+	}
 	if was, err = s.stream.Reset(ctx, to, reason); err != nil {
 		return 0, 0, err
 	}

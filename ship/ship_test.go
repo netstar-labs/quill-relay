@@ -354,6 +354,70 @@ func TestRewind(t *testing.T) {
 	}
 }
 
+// A consumer file at offset 0 is valid to quill but is never written by it: only a
+// hand edit makes one. Reset must not compute the offset minus one from it, which
+// wraps to the largest uint64, a sequence the relay refuses as malformed.
+func TestResetOfAConsumerAtOffsetZero(t *testing.T) {
+	r := startRelay(t)
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 30)
+	run := start(t, r, dir, nil)
+	shippedTo(t, run, 30)
+	id := run.s.Stat().StreamID
+	run.end()
+	edge.Close()
+	backup := filepath.Join(t.TempDir(), "backup")
+	if err := os.CopyFS(backup, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	edge = openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 70)
+	run = start(t, r, dir, nil)
+	shippedTo(t, run, 100)
+	run.end()
+	edge.Close()
+	// Restored to 30 and grown to 50: below the relay's mark of 100.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(dir, os.DirFS(backup)); err != nil {
+		t.Fatal(err)
+	}
+	edge = openEdge(t, dir, quill.Config{})
+	write(t, edge, "c", 20)
+	edge.Close()
+
+	// The consumer file, as an operator might leave it: this log's ID, offset 0, protected.
+	path := filepath.Join(dir, "consumers", DefaultConsumer)
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(old))
+	if len(fields) != 3 {
+		t.Fatalf("consumer file %q", old)
+	}
+	if err := os.WriteFile(path, fmt.Appendf(nil, "%s 0 %s\n", fields[0], fields[2]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(Config{Dir: dir, Client: dial(t, r.ts.URL), Topic: testTopic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if off := s.consumer.Offset(); off != 0 {
+		t.Fatalf("the consumer is at %d, want the hand-built 0", off)
+	}
+	to, was, err := s.Reset(context.Background(), "offset zero")
+	if err != nil || to != 0 || was != 100 {
+		t.Fatalf("Reset = %d, %d, %v, want 0, 100, nil: nothing was shipped, so the mark goes to 0", to, was, err)
+	}
+	if info, _ := relayStream(t, r, id); info.HWM != 0 || info.Resets != 1 {
+		t.Fatalf("the relay's stream after the reset: %+v", info)
+	}
+}
+
 // TestShipHelper is a shipper process for the kill tests. It ships until its
 // offset passes SHIP_HELPER_UNTIL and prints its counters. With SHIP_HELPER_DIE
 // it kills itself, with SIGKILL, after that many acks and before the commit
