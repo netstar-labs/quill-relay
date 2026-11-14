@@ -313,8 +313,10 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	return errors.Join(errs...)
 }
 
-// Check reports whether New would accept cfg, apart from its Authenticator and
-// Authorizer, without opening anything.
+// Check reports whether New would accept cfg under the relay's own rules, apart
+// from its Authenticator and Authorizer, without opening anything. It does not
+// run quill's validation of each topic's log configuration, which happens when
+// New opens the log.
 func Check(cfg Config) error {
 	return cfg.validate(false)
 }

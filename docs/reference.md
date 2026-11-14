@@ -284,8 +284,9 @@ refuses a log that was not.
 quill-relayd -config FILE [-check]
 ```
 
-`-check` reads the configuration, the key files and the access file, says what is wrong, and exits; it opens
-no log.
+`-check` reads the configuration, the key files and the access file, applies the relay's own rules, says what is
+wrong, and exits; it opens no log, so quill's per-log limits, such as the ceiling on `max_payload_bytes`, are
+checked when each log opens at start.
 
 | Signal | Effect |
 |---|---|
@@ -312,7 +313,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `topics.NAME.max_bytes` | integer | A cap on the topic's bytes (off). It deletes the oldest segments whatever any consumer has read. |
 | `topics.NAME.max_records` | integer | Keep roughly the newest N records (off). It overrides consumer protection too. |
 | `topics.NAME.min_free_bytes` | integer | A floor on the filesystem's free space (off). Below it the oldest segments are deleted, protected or not. |
-| `topics.NAME.max_payload_bytes` | integer | The largest record, envelope included (64 MiB). |
+| `topics.NAME.max_payload_bytes` | integer | The largest record, envelope included (64 MiB minus 32 bytes, 67108832, which is also the ceiling). |
 | `topics.NAME.max_batch_bytes` | integer | The largest batch stored in one write (16 MiB). |
 | `topics.NAME.protected_consumers` | list of names | Consumers created protected when the relay starts: retention by age waits for them. |
 | `topics.NAME.consumer_ttl` | duration | A protected consumer this far behind stops protecting (off). |

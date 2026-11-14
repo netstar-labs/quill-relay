@@ -68,6 +68,9 @@ an edge log, and `envelope` to decode records read straight from a topic's log o
    quill-relayd -config /etc/quill-relay/relay.json
    ```
 
+   `-check` opens no log, so a limit that only quill checks, such as a `max_payload_bytes` above the
+   ceiling, is refused when the relay starts.
+
 The relay writes its log to standard error. `SIGTERM` stops it cleanly: requests in flight finish, each
 topic's checkpoint is written and the logs are closed.
 

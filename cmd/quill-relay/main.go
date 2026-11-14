@@ -643,8 +643,9 @@ refuses a log that was not.
 quill-relayd -config FILE [-check]
 `+"```"+`
 
-`+"`-check`"+` reads the configuration, the key files and the access file, says what is wrong, and exits; it opens
-no log.
+`+"`-check`"+` reads the configuration, the key files and the access file, applies the relay's own rules, says what is
+wrong, and exits; it opens no log, so quill's per-log limits, such as the ceiling on `+"`max_payload_bytes`"+`, are
+checked when each log opens at start.
 
 | Signal | Effect |
 |---|---|

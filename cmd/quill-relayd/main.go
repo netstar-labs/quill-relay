@@ -4,8 +4,9 @@
 //
 // It serves the topics its configuration file declares, over TLS 1.3, to
 // clients whose keys are bound to principals (docs/userguide.md). -check
-// reads the configuration, the key files and the access file, says what is
-// wrong with them, and exits.
+// reads the configuration, the key files and the access file, applies the
+// relay's own rules, says what is wrong, and exits. It opens no log, so
+// quill's per-log limits are checked when each log opens at start.
 //
 // Signals:
 //

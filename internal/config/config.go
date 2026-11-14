@@ -55,7 +55,7 @@ type Topic struct {
 	MaxBytes           int64    `json:"max_bytes" doc:"A cap on the topic's bytes (off). It deletes the oldest segments whatever any consumer has read."`
 	MaxRecords         int64    `json:"max_records" doc:"Keep roughly the newest N records (off). It overrides consumer protection too."`
 	MinFreeBytes       int64    `json:"min_free_bytes" doc:"A floor on the filesystem's free space (off). Below it the oldest segments are deleted, protected or not."`
-	MaxPayloadBytes    int      `json:"max_payload_bytes" doc:"The largest record, envelope included (64 MiB)."`
+	MaxPayloadBytes    int      `json:"max_payload_bytes" doc:"The largest record, envelope included (64 MiB minus 32 bytes, 67108832, which is also the ceiling)."`
 	MaxBatchBytes      int      `json:"max_batch_bytes" doc:"The largest batch stored in one write (16 MiB)."`
 	ProtectedConsumers []string `json:"protected_consumers" doc:"Consumers created protected when the relay starts: retention by age waits for them."`
 	ConsumerTTL        Duration `json:"consumer_ttl" doc:"A protected consumer this far behind stops protecting (off)."`
