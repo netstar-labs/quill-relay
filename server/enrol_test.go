@@ -406,6 +406,52 @@ func TestAClientRotatesItsKey(t *testing.T) {
 	}
 }
 
+// G9: a principal cannot make the relay write its bindings without bound by
+// rotating: every rotation is a synchronous write that lookups wait behind.
+// The count is per principal, in a fixed minute.
+func TestTheRotationRateLimit(t *testing.T) {
+	k := startKeyed(t, `{"edge-07":`+everything+`,"edge-08":`+everything+`}`, roomy)
+	path, _ := k.client("edge-07")
+	other, _ := k.client("edge-08")
+	c, o := k.http(certOf(t, path), false), k.http(certOf(t, other), false)
+	rotate := func(c *http.Client) (int, http.Header, []byte) { return k.call(c, "POST", "/v1/keys/rotate", nil) }
+
+	// A client that rotates a few times a minute is not in the way.
+	granted := 0
+	var status int
+	var header http.Header
+	var answer []byte
+	for granted < 100 {
+		status, header, answer = rotate(c)
+		if status != 200 {
+			break
+		}
+		granted++
+	}
+	if granted < 3 || granted >= 100 {
+		t.Fatalf("%d rotations were granted in a minute, then %d %s", granted, status, answer)
+	}
+	// The clock stands 20 seconds into its minute.
+	if e, _ := wire.DecodeError(answer); status != 429 || e.Code != wire.CodeRateLimited || header.Get("Retry-After") != "40" {
+		t.Fatalf("over the limit: %d %s, Retry-After %q", status, answer, header.Get("Retry-After"))
+	}
+	if log := k.log.String(); strings.Count(log, "key rotation started") != granted {
+		t.Fatalf("%d rotations were granted, and the log says:\n%s", granted, log)
+	}
+	// Another principal's count is its own.
+	if status, _, answer := rotate(o); status != 200 {
+		t.Fatalf("another principal's rotation: %d %s", status, answer)
+	}
+	k.clock.Advance(39)
+	if status, _, _ := rotate(c); status != 429 {
+		t.Fatalf("a second before the minute ends: %d", status)
+	}
+	k.clock.Advance(1)
+	if status, _, answer := rotate(c); status != 200 {
+		t.Fatalf("in the next minute: %d %s", status, answer)
+	}
+}
+
 // T26: the enrolment route's rate limit, per source address and in all. A
 // good token is refused like a bad one while the limit is reached, and is not
 // spent by it.

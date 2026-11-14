@@ -75,6 +75,35 @@ func (a *attempts) take(addr netip.Addr, now time.Time, perAddr, total int) *ref
 	return ref
 }
 
+// rotationsPerMinute is how many rotations one principal may start in a
+// minute. Each is a synchronous write of the bindings that every lookup waits
+// behind, so it is bounded as enrolment is.
+const rotationsPerMinute = 6
+
+// rotations bounds the calls of /v1/keys/rotate per principal per minute. The
+// minute is a fixed window.
+type rotations struct {
+	mu          sync.Mutex
+	minute      int64
+	byPrincipal map[string]int // only principals that were authenticated, and only this minute's
+}
+
+// take counts one rotation of principal, or returns the 429 that refuses it.
+func (r *rotations) take(principal string, now time.Time) *refusal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if minute := now.Unix() / 60; minute != r.minute || r.byPrincipal == nil {
+		r.minute, r.byPrincipal = minute, map[string]int{}
+	}
+	if r.byPrincipal[principal] >= rotationsPerMinute {
+		ref := refuse(http.StatusTooManyRequests, wire.CodeRateLimited, "more than %d key rotations a minute", rotationsPerMinute)
+		ref.retry = int(60 - now.Unix()%60)
+		return ref
+	}
+	r.byPrincipal[principal]++
+	return nil
+}
+
 // handleEnrol redeems a one-time token: it binds the key the caller's
 // handshake proved to the token's principal (decision 27). The caller has no
 // principal yet. Every token that cannot be redeemed gets the same answer,
@@ -124,6 +153,9 @@ func (s *Server) handleRotate(c *call) error {
 	old, err := keys.State(c.r.TLS)
 	if err != nil {
 		return refuse(http.StatusUnauthorized, wire.CodeUnauthenticated, "no accepted credential")
+	}
+	if ref := s.rotates.take(c.principal, s.cfg.now()); ref != nil {
+		return ref
 	}
 	secret, err := s.auth.store.Issue(c.principal, "rotation of "+old.String(), rotateTTL, &old)
 	switch {

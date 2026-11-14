@@ -129,6 +129,7 @@ type Server struct {
 
 	slots        slots           // requests being served
 	enrols       attempts        // calls of /v1/enrol this minute
+	rotates      rotations       // calls of /v1/keys/rotate this minute
 	waiting      slots           // reads waiting for records
 	ctxQuit      context.Context // cancelled when Close begins: waiting reads answer at once
 	quitNow      context.CancelFunc
