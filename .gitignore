@@ -34,3 +34,6 @@ build/host
 *.prof
 coverage.out
 /build/quill-relay.version
+
+# The program TestABuiltProgramCannotUseAFakeAuthenticator writes, builds and removes.
+cmd/quill-relayd/zz-fake-auth-*/

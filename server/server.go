@@ -309,6 +309,21 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	return errors.Join(errs...)
 }
 
+// Check reports whether New would accept cfg, apart from its Authenticator and
+// Authorizer, without opening anything.
+func Check(cfg Config) error {
+	if cfg.Root == "" {
+		return fmt.Errorf("%w: Root is required", ErrConfig)
+	}
+	if err := cfg.Limits.withDefaults(); err != nil {
+		return err
+	}
+	if cfg.StreamsPerPrincipal < 0 || cfg.StreamIdle < 0 || cfg.StreamTTL < 0 || cfg.CheckpointInterval < 0 {
+		return fmt.Errorf("%w: a count or duration is negative", ErrConfig)
+	}
+	return validTopics(cfg.Topics)
+}
+
 // New opens every declared topic's quill log, which makes this process the
 // log's one writer, and rebuilds each topic's stream table from its checkpoint
 // and its log. It fails if any topic cannot be opened or rebuilt, leaving none open.

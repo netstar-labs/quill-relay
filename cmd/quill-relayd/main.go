@@ -1,0 +1,199 @@
+// Command quill-relayd is the relay daemon.
+//
+//	quill-relayd -config FILE [-check]
+//
+// It serves the topics its configuration file declares, over TLS 1.3, to
+// clients whose keys are bound to principals (docs/userguide.md). -check
+// reads the configuration, the key files and the access file, says what is
+// wrong with them, and exits.
+//
+// Signals:
+//
+//	SIGHUP   read the configuration, the access file and the key files again:
+//	         topics are added and removed, limits, access rules and the
+//	         relay's keys change, with no restart
+//	SIGUSR1  log the relay's state: topics, connections, refusals
+//	SIGTERM, SIGINT   stop: finish the requests in flight, write the
+//	         checkpoints, close the logs
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/netstar-labs/quill-relay/internal/config"
+	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/server"
+)
+
+// version is stamped by the build script.
+var version = "dev"
+
+// The exit statuses.
+const (
+	exitOK    = 0
+	exitError = 1
+	exitUsage = 2
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGHUP, syscall.SIGUSR1)
+	os.Exit(run(ctx, os.Args[1:], os.Stderr, signals, nil))
+}
+
+// run is the daemon. It serves until ctx ends. serving, if not nil, is told
+// the address once the relay is listening.
+func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os.Signal, serving func(addr string)) int {
+	fs := flag.NewFlagSet("quill-relayd", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	path := fs.String("config", "", "the configuration file")
+	check := fs.Bool("check", false, "check the configuration and exit")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || *path == "" {
+		fmt.Fprintln(stderr, "usage: quill-relayd -config FILE [-check]")
+		return exitUsage
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		fmt.Fprintf(stderr, "quill-relayd: %v\n", err)
+		return exitError
+	}
+	level := new(slog.LevelVar)
+	setLevel := func(c *config.File) { l, _ := c.Level(); level.Set(l) }
+	setLevel(cfg)
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	fail := func(what string, err error) int {
+		logger.Error(what, "err", err)
+		return exitError
+	}
+	logCtx, stopLog := context.WithCancel(context.Background())
+	defer stopLog()
+	quillLogger := config.Async(logCtx, logger, 1024)
+
+	if *check {
+		// Nothing is opened or made: a running relay holds the logs and the bindings.
+		pin, err := checkFiles(cfg, logger, quillLogger)
+		if err != nil {
+			return fail("the configuration", err)
+		}
+		fmt.Fprintf(stderr, "quill-relayd: %s is usable; the relay's key is %s\n", *path, pin)
+		return exitOK
+	}
+	auth, err := server.OpenKeys(cfg.Keys())
+	if err != nil {
+		return fail("the relay's keys", err)
+	}
+	defer auth.Close()
+	rules, err := server.LoadRules(cfg.Access)
+	if err != nil {
+		return fail("the access file", err)
+	}
+	sc := cfg.Server(logger, quillLogger)
+	sc.Authenticator, sc.Authorizer = auth, rules
+	s, err := server.New(sc)
+	if err != nil {
+		return fail("starting", err)
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		s.Close()
+		return fail("listening", err)
+	}
+	logger.Info("serving", "version", version, "addr", ln.Addr().String(), "root", cfg.Root, "topics", len(cfg.Topics), "key", auth.Pin())
+	served := make(chan error, 1)
+	go func() { served <- s.Serve(ln) }()
+	if serving != nil {
+		serving(ln.Addr().String())
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Info("stopping: finishing the requests in flight")
+			if err := s.Close(); err != nil {
+				return fail("closing", err)
+			}
+			if err := <-served; err != nil {
+				return fail("serving", err)
+			}
+			logger.Info("stopped")
+			return exitOK
+		case err := <-served:
+			s.Close()
+			return fail("serving", errors.Join(err, errors.New("the listener ended")))
+		case sig := <-signals:
+			if sig == syscall.SIGUSR1 {
+				logState(logger, s)
+				continue
+			}
+			reload(logger, *path, cfg, s, auth, rules, quillLogger, setLevel)
+		}
+	}
+}
+
+// checkFiles reads everything the daemon would read at start, and returns
+// the relay's key.
+func checkFiles(cfg *config.File, logger, quillLogger *slog.Logger) (keys.ID, error) {
+	key, err := keys.Load(cfg.Key)
+	if err != nil {
+		return keys.ID{}, err
+	}
+	if cfg.NextKey != "" {
+		if _, err := keys.Load(cfg.NextKey); err != nil {
+			return keys.ID{}, err
+		}
+	}
+	if _, err := server.LoadRules(cfg.Access); err != nil {
+		return keys.ID{}, err
+	}
+	return keys.IDOf(key.Key), server.Check(cfg.Server(logger, quillLogger))
+}
+
+// reload reads the configuration again and applies what can change without a
+// restart. Each part stands alone: one that cannot be applied is logged and
+// leaves that part as it was.
+func reload(logger *slog.Logger, path string, was *config.File, s *server.Server, keys *server.Keys, rules *server.Rules, quillLogger *slog.Logger, setLevel func(*config.File)) {
+	cfg, err := config.Load(path)
+	if err != nil {
+		logger.Error("reload: the configuration cannot be used; nothing changed", "err", err)
+		return
+	}
+	for _, fixed := range []struct{ name, was, now string }{
+		{"listen", was.Listen, cfg.Listen}, {"root", was.Root, cfg.Root}, {"access", was.Access, cfg.Access},
+	} {
+		if fixed.was != fixed.now {
+			logger.Warn("reload: this setting changes only at a restart", "setting", fixed.name, "in_force", fixed.was, "in_file", fixed.now)
+		}
+	}
+	setLevel(cfg)
+	failed := false
+	step := func(what string, err error) {
+		if err != nil {
+			failed = true
+			logger.Error("reload: "+what+" not changed", "err", err)
+		}
+	}
+	step("the access rules were", rules.Reload())
+	step("the relay's keys were", keys.Rekey(cfg.Key, cfg.NextKey))
+	step("the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
+	logger.Info("reloaded", "complete", !failed, "topics", len(cfg.Topics), "key", keys.Pin())
+}
+
+// logState writes the relay's state to its log.
+func logState(logger *slog.Logger, s *server.Server) {
+	st := s.Stat()
+	logger.Info("state", "connections", st.Conns, "connections_refused", st.ConnsRefused, "refusals", fmt.Sprint(st.Refusals))
+	for name, t := range st.Topics {
+		logger.Info("state", "topic", name, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes,
+			"streams", t.Streams, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets))
+	}
+}

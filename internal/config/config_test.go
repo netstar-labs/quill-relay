@@ -1,0 +1,221 @@
+package config
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const full = `{
+  "listen": "0.0.0.0:7443",
+  "root": "/var/lib/quill-relay",
+  "key": "/etc/quill-relay/relay.key",
+  "next_key": "/etc/quill-relay/next.key",
+  "access": "/etc/quill-relay/access.json",
+  "topics": {
+    "events": {
+      "retention": "168h", "segment_bytes": 1048576, "segment_max_age": "1h", "max_bytes": 1073741824,
+      "max_records": 1000000, "min_free_bytes": 536870912, "max_payload_bytes": 65536, "max_batch_bytes": 2097152,
+      "protected_consumers": ["billing"], "consumer_ttl": "72h"
+    },
+    "audit": {"retention": "-1s"}
+  },
+  "limits": {
+    "body_bytes": 1, "records": 2, "concurrent": 3, "per_principal": 4, "conns": 5, "conns_per_address": 6,
+    "auth_timeout": "7s", "enrol_attempts": 8, "enrol_attempts_per_address": 9, "read_records": 10, "read_bytes": 11,
+    "wait": "12s", "waiting": 13, "waiting_per_principal": 14, "lease": "15s", "leases_per_principal": 16,
+    "header_timeout": "17s", "read_timeout": "18s", "write_timeout": "19s", "idle_timeout": "20s"
+  },
+  "streams_per_principal": 21, "stream_idle": "22m", "stream_ttl": "23h", "checkpoint_interval": "24s",
+  "key_grace": "25h", "log_level": "warn"
+}`
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "relay.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// nonZero fails if any field of v, a struct, is its zero value, except those named.
+func nonZero(t *testing.T, what string, v any, except ...string) {
+	t.Helper()
+	rv := reflect.ValueOf(v)
+	for i := range rv.NumField() {
+		name := rv.Type().Field(i).Name
+		if rv.Type().Field(i).IsExported() && rv.Field(i).IsZero() && !strings.Contains(" "+strings.Join(except, " ")+" ", " "+name+" ") {
+			t.Errorf("%s.%s was not set from the file", what, name)
+		}
+	}
+}
+
+// Every field of the file reaches the server's configuration: a field added
+// to one and forgotten in the other fails here.
+func TestEveryFieldOfTheFileIsUsed(t *testing.T) {
+	f, err := Load(write(t, full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonZero(t, "File", *f)
+	nonZero(t, "File.Limits", f.Limits)
+	nonZero(t, "File.Topics[events]", f.Topics["events"])
+	logger := slog.New(slog.DiscardHandler)
+	sc := f.Server(logger, logger)
+	nonZero(t, "server.Config", sc, "Authenticator", "Authorizer")
+	nonZero(t, "server.Limits", sc.Limits)
+	nonZero(t, "server.KeysConfig", f.Keys())
+	if sc.Limits.BodyBytes != 1 || sc.Limits.IdleTimeout != 20*time.Second || sc.Limits.Lease != 15*time.Second || sc.StreamTTL != 23*time.Hour || f.Keys().Grace != 25*time.Hour {
+		t.Errorf("values moved between fields: %+v", sc.Limits)
+	}
+	if len(sc.Topics) != 2 {
+		t.Fatalf("%d topics", len(sc.Topics))
+	}
+	for _, topic := range sc.Topics {
+		switch topic.Name {
+		case "events":
+			// What the relay sets or forbids itself, and what a relay has no use for, stays zero.
+			nonZero(t, "quill.Config", topic.Log, "Dir", "PruneInterval", "FlushBytes", "FlushInterval", "SyncAppends", "MaxBufferBytes", "MaxReadBytes", "Perm", "NoMaintenance")
+			if topic.Log.Retention != 168*time.Hour || topic.Log.MaxRecords != 1000000 || topic.Log.ProtectedConsumers[0] != "billing" {
+				t.Errorf("the topic's log: %+v", topic.Log)
+			}
+		case "audit":
+			if topic.Log.Retention >= 0 {
+				t.Errorf("a negative retention became %v", topic.Log.Retention)
+			}
+		}
+	}
+	if l, _ := f.Level(); l != slog.LevelWarn {
+		t.Errorf("level %v", l)
+	}
+}
+
+// The reference lists every field, each with its documentation.
+func TestEveryFieldIsDocumented(t *testing.T) {
+	fields := Fields()
+	seen := map[string]bool{}
+	for _, f := range fields {
+		if f.Doc == "" || f.Type == "" || strings.HasSuffix(f.Name, ".") || f.Name == "" || seen[f.Name] {
+			t.Errorf("field %+v", f)
+		}
+		seen[f.Name] = true
+	}
+	want := reflect.TypeFor[File]().NumField() + reflect.TypeFor[Limits]().NumField() + reflect.TypeFor[Topic]().NumField()
+	if len(fields) != want {
+		t.Errorf("%d fields listed, %d declared", len(fields), want)
+	}
+	for _, name := range []string{"listen", "limits.wait", "topics.NAME.retention", "key_grace"} {
+		if !seen[name] {
+			t.Errorf("%s is not listed", name)
+		}
+	}
+	// Every name in the reference is one the decoder takes: the example above uses them all.
+	for _, f := range fields {
+		last := f.Name[strings.LastIndex(f.Name, ".")+1:]
+		if !strings.Contains(full, `"`+last+`"`) {
+			t.Errorf("the test's full example lacks %s", f.Name)
+		}
+	}
+}
+
+func TestTheFileIsStrict(t *testing.T) {
+	minimal := `{"listen":":7443","root":"/r","key":"/k","access":"/a"}`
+	if f, err := Load(write(t, minimal)); err != nil || f.Listen != ":7443" {
+		t.Fatalf("a minimal file: %v", err)
+	}
+	for name, content := range map[string]string{
+		"not JSON":             `listen`,
+		"an unknown field":     `{"listen":":7443","root":"/r","key":"/k","access":"/a","tls":false}`,
+		"a field twice":        `{"listen":":7443","root":"/r","key":"/k","access":"/a","root":"/other"}`,
+		"a topic twice":        `{"listen":":7443","root":"/r","key":"/k","access":"/a","topics":{"a":{},"a":{"retention":"1h"}}}`,
+		"an unknown limit":     `{"listen":":7443","root":"/r","key":"/k","access":"/a","limits":{"connections":5}}`,
+		"an upper-case name":   `{"Listen":":7443","root":"/r","key":"/k","access":"/a"}`,
+		"a duration as number": `{"listen":":7443","root":"/r","key":"/k","access":"/a","stream_ttl":3600}`,
+		"a bad duration":       `{"listen":":7443","root":"/r","key":"/k","access":"/a","stream_ttl":"a week"}`,
+		"a bad level":          `{"listen":":7443","root":"/r","key":"/k","access":"/a","log_level":"loud"}`,
+		"no listen":            `{"root":"/r","key":"/k","access":"/a"}`,
+		"no root":              `{"listen":":7443","key":"/k","access":"/a"}`,
+		"no key":               `{"listen":":7443","root":"/r","access":"/a"}`,
+		"no access":            `{"listen":":7443","root":"/r","key":"/k"}`,
+		"bytes after":          minimal + ` {}`,
+	} {
+		if _, err := Load(write(t, content)); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "none.json")); !errors.Is(err, ErrConfig) || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+	for level, want := range map[string]slog.Level{"": slog.LevelInfo, "info": slog.LevelInfo, "debug": slog.LevelDebug, "error": slog.LevelError} {
+		if got, err := (&File{LogLevel: level}).Level(); err != nil || got != want {
+			t.Errorf("level %q: %v, %v", level, got, err)
+		}
+	}
+}
+
+// stuck is a log sink that blocks until it is released, as a full pipe does.
+type stuck struct {
+	mu      sync.Mutex
+	release chan struct{}
+	out     bytes.Buffer
+}
+
+func (s *stuck) Write(p []byte) (int, error) {
+	<-s.release
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.out.Write(p)
+}
+
+func (s *stuck) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.out.String()
+}
+
+// quill calls its logger with the log's lock held. The logger the daemon
+// gives it never blocks: with its output stuck, a caller still returns, and
+// what could not be kept is counted and said once the output flows again.
+func TestTheLoggerGivenToQuillNeverBlocks(t *testing.T) {
+	sink := &stuck{release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := Async(ctx, slog.New(slog.NewTextHandler(sink, nil)), 4).With("topic", "events")
+	done := make(chan struct{})
+	go func() {
+		for i := range 100 {
+			logger.WithGroup("g").Info("record", "n", i)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("logging blocked on a stuck output")
+	}
+	close(sink.release)
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(sink.String(), "log records dropped") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the dropped records were not reported:\n%s", sink.String())
+		}
+		logger.Info("after") // a record that gets through says what did not
+		time.Sleep(time.Millisecond)
+	}
+	out := sink.String()
+	if !strings.Contains(out, "topic=events") || !strings.Contains(out, "g.n=0") || strings.Count(out, "msg=record") >= 100 {
+		t.Fatalf("the records that were written:\n%s", out)
+	}
+	if logger.Enabled(ctx, slog.LevelDebug) {
+		t.Error("the level of the logger behind it is not kept")
+	}
+}

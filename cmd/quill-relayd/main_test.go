@@ -1,0 +1,287 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
+)
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// site is a relay's files: its key, its access file, its configuration.
+type site struct {
+	t                         *testing.T
+	dir, root, config, access string
+	relay                     *keystest.Relay
+}
+
+func newSite(t *testing.T) *site {
+	s := &site{t: t, dir: t.TempDir()}
+	s.root, s.config, s.access = filepath.Join(s.dir, "root"), filepath.Join(s.dir, "relay.json"), filepath.Join(s.dir, "access.json")
+	s.relay = keystest.NewRelay(s.dir)
+	keystest.WriteAccess(s.access, `{"edge":{"append":["events"],"read":["events"]}}`)
+	s.write(`"topics":{"events":{"retention":"-1s"}}`)
+	return s
+}
+
+// write writes the configuration: the fixed part and rest.
+func (s *site) write(rest string) {
+	s.t.Helper()
+	content := fmt.Sprintf(`{"listen":"127.0.0.1:0","root":%q,"key":%q,"access":%q,%s}`, s.root, s.relay.KeyFile, s.access, rest)
+	if err := os.WriteFile(s.config, []byte(content), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// daemon is a running quill-relayd.
+type daemon struct {
+	t       *testing.T
+	addr    string
+	log     *lockedBuffer
+	signals chan os.Signal
+	stop    context.CancelFunc
+	exit    chan int
+}
+
+func (s *site) start() *daemon {
+	s.t.Helper()
+	d := &daemon{t: s.t, log: &lockedBuffer{}, signals: make(chan os.Signal, 4), exit: make(chan int, 1)}
+	var ctx context.Context
+	ctx, d.stop = context.WithCancel(context.Background())
+	addr := make(chan string, 1)
+	go func() {
+		d.exit <- run(ctx, []string{"-config", s.config}, d.log, d.signals, func(a string) { addr <- a })
+	}()
+	select {
+	case d.addr = <-addr:
+	case code := <-d.exit:
+		s.t.Fatalf("the daemon exited %d:\n%s", code, d.log.String())
+	}
+	s.t.Cleanup(func() { d.stop() })
+	return d
+}
+
+func (d *daemon) wait(what string) {
+	d.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(d.log.String(), what); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			d.t.Fatalf("the daemon never logged %q:\n%s", what, d.log.String())
+		}
+	}
+}
+
+func (d *daemon) end() int {
+	d.stop()
+	return <-d.exit
+}
+
+func (s *site) client(d *daemon, principal string) (*client.Client, string) {
+	s.t.Helper()
+	path, id := s.relay.Client(s.dir, "https://"+d.addr)
+	keystest.Bind(s.root, id, principal)
+	c, err := client.Dial(client.Options{Identity: path, RequestTimeout: 5 * time.Second})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { c.Close() })
+	return c, path
+}
+
+func appendTo(c *client.Client, topic string, first uint64, n int) (client.Ack, error) {
+	recs := make([]client.StreamRecord, n)
+	for i := range recs {
+		recs[i].Payload = fmt.Appendf(nil, "record %d", first+uint64(i))
+	}
+	return c.Stream(topic, [16]byte{1}).Append(context.Background(), first, recs)
+}
+
+// The daemon's life: it serves, reloads on SIGHUP what can change without a
+// restart, says its state on SIGUSR1, and stops cleanly; started again, it
+// has what it had.
+func TestTheDaemonServesReloadsAndStops(t *testing.T) {
+	s := newSite(t)
+	d := s.start()
+	d.wait("serving")
+	if log := d.log.String(); !strings.Contains(log, "key="+s.relay.Pin.String()) || !strings.Contains(log, "topics=1") {
+		t.Fatalf("the start line:\n%s", log)
+	}
+	c, identity := s.client(d, "edge")
+	if _, err := appendTo(c, "events", 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	d.signals <- syscall.SIGUSR1
+	d.wait("topic=events head=3")
+	d.wait("connections=1")
+
+	// SIGHUP: a topic, the access rules, the relay's next key and the log level.
+	if _, err := appendTo(c, "audit", 1, 1); err == nil {
+		t.Fatal("a topic that is not declared took a record")
+	}
+	next := keystest.NewRelay(t.TempDir())
+	keystest.WriteAccess(s.access, `{"edge":{"append":["events","audit"],"read":["events"]}}`)
+	s.write(fmt.Sprintf(`"topics":{"events":{"retention":"-1s"},"audit":{}},"next_key":%q,"log_level":"debug","limits":{"read_records":2}`, next.KeyFile))
+	d.signals <- syscall.SIGHUP
+	d.wait("reloaded complete=true topics=2")
+	if _, err := appendTo(c, "audit", 1, 1); err != nil {
+		t.Fatalf("the added topic: %v", err)
+	}
+	if recs, err := c.Reader("events").Read(1, 100); err != nil || len(recs) != 2 {
+		t.Fatalf("a read under the new limit: %d records, %v", len(recs), err)
+	}
+	if f, _ := keys.Load(identity); len(f.Pins) != 2 || f.Pins[1] != next.Pin {
+		t.Fatalf("the client's pins after the next key was announced: %v", f.Pins)
+	}
+
+	// A configuration that cannot be used changes nothing, and the relay goes on.
+	good, _ := os.ReadFile(s.config)
+	os.WriteFile(s.config, []byte(`{"listen":`), 0o600)
+	d.signals <- syscall.SIGHUP
+	d.wait("nothing changed")
+	// One part that cannot be applied leaves that part alone and applies the rest.
+	keystest.WriteAccess(s.access, `{"edge":{"append":["events"],"read":["events"]},"edge":{}}`)
+	os.WriteFile(s.config, []byte(fmt.Sprintf(`{"listen":"127.0.0.1:0","root":"/elsewhere","key":%q,"access":%q,"topics":{"events":{"retention":"-1s"}}}`, s.relay.KeyFile, s.access)), 0o600)
+	d.signals <- syscall.SIGHUP
+	d.wait("reloaded complete=false topics=1")
+	d.wait("the access rules were not changed")
+	d.wait("setting=root")
+	if _, err := appendTo(c, "events", 4, 1); err != nil {
+		t.Fatalf("after reloads that failed: %v", err)
+	}
+	if _, err := appendTo(c, "audit", 2, 1); err == nil {
+		t.Fatal("the topic that was removed took a record")
+	}
+	os.WriteFile(s.config, good, 0o600)
+
+	if code := d.end(); code != exitOK || !strings.Contains(d.log.String(), "stopped") {
+		t.Fatalf("stopping: exit %d\n%s", code, d.log.String())
+	}
+	// Started again: the records are there and a retry is still a duplicate.
+	keystest.WriteAccess(s.access, `{"edge":{"append":["events","audit"],"read":["events"]}}`)
+	d = s.start()
+	c, _ = s.client(d, "edge")
+	if ack, err := appendTo(c, "events", 1, 5); err != nil || ack.Duplicates != 4 || ack.Accepted != 1 {
+		t.Fatalf("a retry after the restart: %+v, %v", ack, err)
+	}
+	if ack, err := appendTo(c, "audit", 1, 1); err != nil || ack.Duplicates != 1 {
+		t.Fatalf("the topic that was removed and declared again: %+v, %v", ack, err)
+	}
+	if code := d.end(); code != exitOK {
+		t.Fatalf("stopping again: exit %d", code)
+	}
+}
+
+func TestUsageCheckAndStartupErrors(t *testing.T) {
+	s := newSite(t)
+	run := func(args ...string) (int, string) {
+		var out bytes.Buffer
+		return run(context.Background(), args, &out, nil, nil), out.String()
+	}
+	for name, args := range map[string][]string{"no flags": nil, "a stray word": {"-config", s.config, "now"}, "an unknown flag": {"-conf", s.config}} {
+		if code, out := run(args...); code != exitUsage || !strings.Contains(out, "usage:") {
+			t.Errorf("%s: exit %d, %s", name, code, out)
+		}
+	}
+	if code, out := run("-config", s.config, "-check"); code != exitOK || !strings.Contains(out, "is usable") || !strings.Contains(out, s.relay.Pin.String()) {
+		t.Errorf("-check of a good configuration: exit %d, %s", code, out)
+	}
+	if _, err := os.Stat(s.root); err == nil {
+		t.Error("-check made the root")
+	}
+	bad := func(name, says string, edit func()) {
+		t.Helper()
+		edit()
+		for _, args := range [][]string{{"-config", s.config, "-check"}, {"-config", s.config}} {
+			if code, out := run(args...); code != exitError || !strings.Contains(out, says) {
+				t.Errorf("%s %v: exit %d, %s; want %q", name, args[1:], code, out, says)
+			}
+		}
+		keystest.WriteAccess(s.access, `{}`)
+		s.write(`"topics":{"events":{}}`)
+	}
+	bad("an unknown field", "unknown", func() { s.write(`"topic":{}`) })
+	bad("a bad topic name", "topic name", func() { s.write(`"topics":{"Events":{}}`) })
+	bad("a negative limit", "negative", func() { s.write(`"limits":{"conns":-1}`) })
+	bad("a bad access file", "access file", func() { os.WriteFile(s.access, []byte("{"), 0o600) })
+	bad("a missing key", "no such file", func() { s.write(`"next_key":"/nonexistent/next.key"`) })
+	// A port that is taken.
+	d := s.start()
+	os.WriteFile(s.config, []byte(fmt.Sprintf(`{"listen":%q,"root":%q,"key":%q,"access":%q}`, d.addr, filepath.Join(s.dir, "root2"), s.relay.KeyFile, s.access)), 0o600)
+	if code, out := run("-config", s.config); code != exitError || !strings.Contains(out, "listening") {
+		t.Errorf("a port that is taken: exit %d, %s", code, out)
+	}
+}
+
+// Decision 18, on a built program: server.New refuses an authenticator that
+// is not Keys when the program is not a test. The program is written here,
+// built with the go command and run; it exists nowhere else.
+func TestABuiltProgramCannotUseAFakeAuthenticator(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	dir, err := os.MkdirTemp(".", "zz-fake-auth-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	program := `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+
+	"github.com/netstar-labs/quill-relay/server"
+)
+
+type anyone struct{}
+
+func (anyone) Authenticate(*http.Request) (string, error) { return "anyone", nil }
+func (anyone) Authorize(server.Access) bool               { return true }
+
+func main() {
+	s, err := server.New(server.Config{Root: os.Args[1], Authenticator: anyone{}, Authorizer: anyone{}})
+	if err != nil {
+		fmt.Println("refused:", err)
+		return
+	}
+	s.Close()
+	fmt.Println("started")
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(program), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "run", "./"+dir, t.TempDir())
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "refused:") || !strings.Contains(string(out), "*Keys") {
+		t.Fatalf("a built program with a fake authenticator: %v\n%s", err, out)
+	}
+}

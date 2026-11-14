@@ -164,7 +164,7 @@ type faults struct {
 	mu    sync.Mutex
 	next  fault
 	opens int
-	done  int // opens that have returned
+	done  int           // opens that have returned
 	gate  chan struct{} // if set, every open after the first waits for it
 }
 
