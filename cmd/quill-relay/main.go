@@ -1,38 +1,15 @@
-// Command quill-relay is the operator's and the client's tool for a relay's
-// keys.
-//
-// On any host:
-//
-//	quill-relay keygen -out FILE [-relay https://HOST:PORT -pin KEY]
-//
-// On a client:
-//
-//	quill-relay enrol  -out FILE TOKEN
-//	quill-relay rotate -identity FILE
-//
-// On the relay's host, as the user the relay runs as:
-//
-//	quill-relay enrol issue  -root DIR -key FILE -addr HOST:PORT -principal NAME [-ttl 1h] [-by WHO]
-//	quill-relay enrol bind   -root DIR -principal NAME [-by WHO] KEY
-//	quill-relay enrol revoke -root DIR PRINCIPAL|KEY
-//	quill-relay enrol list   -root DIR
-//
-// A client is enrolled with a one-time token: "enrol issue" prints one, and
-// "enrol TOKEN" on the client makes the client's key and has the relay bind it
-// to the token's principal. The token names the relay's key, so the client
-// knows the relay from its first connection. TOKEN may be "-", to read it
-// from standard input.
-//
-// The other way is by hand: "keygen" on the client, with the relay's address
-// and key, prints the new key's public half, and "enrol bind" on the relay
-// binds it. keygen without -relay makes the relay's own key.
-//
-// A key is named by its public half, 64 hex digits.
+// Command quill-relay is the client's and the operator's tool for a relay:
+// it appends to and reads topics, looks at streams and consumers, and makes,
+// enrols, rotates and revokes keys. Run it with no arguments for its verbs;
+// docs/reference.md is generated from the same table.
 package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,13 +17,21 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
+	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/config"
 	"github.com/netstar-labs/quill-relay/internal/keys"
 )
+
+// version is stamped by the build script.
+var version = "dev"
 
 // The exit statuses.
 const (
@@ -55,14 +40,93 @@ const (
 	exitUsage = 2
 )
 
-const usage = `usage:
-  quill-relay keygen -out FILE [-relay https://HOST:PORT -pin KEY]
-  quill-relay enrol  -out FILE TOKEN
-  quill-relay rotate -identity FILE
-  quill-relay enrol issue  -root DIR -key FILE -addr HOST:PORT -principal NAME [-ttl 1h] [-by WHO]
-  quill-relay enrol bind   -root DIR -principal NAME [-by WHO] KEY
-  quill-relay enrol revoke -root DIR PRINCIPAL|KEY
-  quill-relay enrol list   -root DIR`
+// verb is one command. The table drives the usage text, docs/reference.md
+// and the tests.
+type verb struct {
+	name    string // "enrol issue"
+	args    string // what follows the flags
+	where   string // who runs it
+	summary string
+	run     func(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader, stdout io.Writer) error
+}
+
+// Where a verb is run.
+const (
+	onClient = "a client"
+	onRelay  = "the relay's host, as the relay's user"
+	anywhere = "any host"
+)
+
+func verbs() []verb {
+	return []verb{
+		{"topics", "", onClient, "List the topics this key may append to or read.", topics},
+		{"append", "[FILE]", onClient, "Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable.", appendLines},
+		{"read", "", onClient, "Print records from a central sequence. A range the relay no longer has is an error that names it.", read},
+		{"tail", "", onClient, "Print records as they arrive, until interrupted. With -consumer, read as that consumer and commit each record once it is printed.", tail},
+		{"stat", "", onClient, "Print a topic's head, first retained sequence, size and holes.", stat},
+		{"streams", "", onClient, "List this key's own streams in a topic: their marks, gaps and resets.", streams},
+		{"consumers", "", onClient, "List a topic's consumers that this key may use.", consumers},
+		{"commit", "", onClient, "Set a consumer's offset: to a sequence, or to the first record at or after a time.", commit},
+		{"reset", "", onClient, "Lower the mark of one of this key's own streams. For an edge log, use 'quill-ship reset', which checks that the log was rewound.", reset},
+		{"enrol", "TOKEN", onClient, "Make a key, write its key file, and have the relay bind it to the token's principal. TOKEN may be -, to read it from standard input.", enrol},
+		{"rotate", "", onClient, "Replace the key in a key file with a new one. The old key works for the relay's grace period.", rotate},
+		{"keygen", "", anywhere, "Make a key file and print the key's public half. With -relay and -pin it is a client's, to be bound by hand; without, it is a relay's.", keygen},
+		{"enrol issue", "", onRelay, "Print a one-time enrolment token for a principal.", issue},
+		{"enrol bind", "KEY", onRelay, "Bind a key to a principal by hand.", bind},
+		{"enrol revoke", "PRINCIPAL|KEY", onRelay, "Remove a principal's keys and tokens, or one key and every key it was rotated to. The relay refuses them from its next request.", revoke},
+		{"enrol list", "", onRelay, "List the keys that are bound and the tokens not yet redeemed.", list},
+		{"version", "", anywhere, "Print the version.", func(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+			if err := parse(fs, args, 0); err != nil {
+				return err
+			}
+			fmt.Fprintln(stdout, version)
+			return nil
+		}},
+		{"reference", "", "", "", reference}, // hidden: prints docs/reference.md
+	}
+}
+
+// flagsOf runs a verb far enough to learn its flags: with -h, which every
+// verb refuses after it has declared them.
+func flagsOf(v verb) *flag.FlagSet {
+	fs := flag.NewFlagSet(v.name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	v.run(context.Background(), fs, []string{"-h"}, strings.NewReader(""), io.Discard)
+	return fs
+}
+
+// synopsis is a verb's usage line.
+func synopsis(v verb) string {
+	line := "quill-relay " + v.name
+	// What is required first, then what is not; each in the order of the flags' names.
+	for _, required := range []bool{true, false} {
+		flagsOf(v).VisitAll(func(f *flag.Flag) {
+			name, _ := flag.UnquoteUsage(f)
+			switch {
+			case strings.HasPrefix(f.Usage, "required: ") != required:
+			case required:
+				line += " -" + f.Name + " " + strings.ToUpper(name)
+			case name == "":
+				line += " [-" + f.Name + "]"
+			default:
+				line += " [-" + f.Name + " " + strings.ToUpper(name) + "]"
+			}
+		})
+	}
+	if v.args != "" {
+		line += " " + v.args
+	}
+	return line
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintln(w, "usage:")
+	for _, v := range verbs() {
+		if v.where != "" {
+			fmt.Fprintln(w, "  "+synopsis(v))
+		}
+	}
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -74,42 +138,40 @@ func main() {
 var errUsage = errors.New("usage")
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	verb, rest := "", args
+	name, rest := "", args
 	if len(rest) > 0 {
-		verb, rest = rest[0], rest[1:]
+		name, rest = rest[0], rest[1:]
 	}
-	if verb == "enrol" && len(rest) > 0 {
+	if name == "enrol" && len(rest) > 0 {
 		switch rest[0] {
 		case "issue", "bind", "revoke", "list":
-			verb, rest = "enrol "+rest[0], rest[1:]
+			name, rest = "enrol "+rest[0], rest[1:]
 		}
 	}
-	verbs := map[string]func(context.Context, *flag.FlagSet, []string, io.Reader, io.Writer) error{
-		"keygen":       keygen,
-		"enrol":        enrol,
-		"rotate":       rotate,
-		"enrol issue":  issue,
-		"enrol bind":   bind,
-		"enrol revoke": revoke,
-		"enrol list":   list,
+	for _, v := range verbs() {
+		if v.name != name {
+			continue
+		}
+		fs := flag.NewFlagSet("quill-relay "+name, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		out := bufio.NewWriter(stdout)
+		err := v.run(ctx, fs, rest, stdin, out)
+		if ferr := out.Flush(); err == nil {
+			err = ferr
+		}
+		switch {
+		case err == nil:
+			return exitOK
+		case errors.Is(err, errUsage), errors.Is(err, flag.ErrHelp):
+			fmt.Fprintln(stderr, "usage: "+synopsis(v))
+			return exitUsage
+		default:
+			fmt.Fprintf(stderr, "quill-relay %s: %v\n", name, err)
+			return exitError
+		}
 	}
-	do := verbs[verb]
-	if do == nil {
-		fmt.Fprintln(stderr, usage)
-		return exitUsage
-	}
-	fs := flag.NewFlagSet("quill-relay "+verb, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	switch err := do(ctx, fs, rest, stdin, stdout); {
-	case err == nil:
-		return exitOK
-	case errors.Is(err, errUsage), errors.Is(err, flag.ErrHelp):
-		fmt.Fprintln(stderr, usage)
-		return exitUsage
-	default:
-		fmt.Fprintf(stderr, "quill-relay %s: %v\n", verb, err)
-		return exitError
-	}
+	usage(stderr)
+	return exitUsage
 }
 
 // parse reads a verb's flags and requires exactly positional arguments after them.
@@ -120,10 +182,494 @@ func parse(fs *flag.FlagSet, args []string, positional int) error {
 	return nil
 }
 
+// dialer declares the flags every verb that talks to a relay has, and
+// returns the function that dials once they are parsed.
+func dialer(fs *flag.FlagSet) func() (*client.Client, error) {
+	identity := fs.String("identity", "", "required: the `file` with this client's key, written by enrol or keygen")
+	relay := fs.String("relay", "", "the relay's `url`, https://host:port, if it is not the one in the key file")
+	return func() (*client.Client, error) {
+		if *identity == "" {
+			return nil, errUsage
+		}
+		return client.Dial(client.Options{Identity: *identity, Endpoint: *relay})
+	}
+}
+
+// topicFlag declares -topic.
+func topicFlag(fs *flag.FlagSet) *string {
+	return fs.String("topic", "", "required: the `topic`")
+}
+
+func topics(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial := dialer(fs)
+	if err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	names, err := c.Topics()
+	for _, name := range names {
+		fmt.Fprintln(stdout, name)
+	}
+	return err
+}
+
+func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	if err := fs.Parse(args); err != nil || fs.NArg() > 1 || *topic == "" {
+		return errUsage
+	}
+	in := stdin
+	if fs.NArg() == 1 && fs.Arg(0) != "-" {
+		f, err := os.Open(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	p := c.Topic(*topic)
+	var last uint64
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	for sc.Scan() {
+		// A full buffer is the relay not keeping up: wait for it, and try the line again.
+		for {
+			seq, err := p.Append(sc.Bytes())
+			if err == nil {
+				last = seq
+				break
+			}
+			if !errors.Is(err, client.ErrBackpressure) {
+				return err
+			}
+			if err := p.Sync(ctx, last); err != nil {
+				return err
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	if last == 0 {
+		return nil
+	}
+	if err := p.Sync(ctx, last); err != nil {
+		return fmt.Errorf("the relay has not acknowledged every record; they may or may not be stored: %w", err)
+	}
+	fmt.Fprintf(stdout, "%d records appended on stream %x\n", last, p.StreamID())
+	return nil
+}
+
+// printer writes records, as text or as one JSON object per line.
+type printer struct {
+	w    io.Writer
+	json bool
+	buf  []byte
+}
+
+// print writes one record. The JSON form has quill's fields in quill's
+// order, seq, at, time, len, then the relay's, then exactly one of payload
+// and payload_b64; it is ASCII, so nothing in a payload reaches a terminal
+// as a control character.
+func (p *printer) print(r client.Record) error {
+	text := utf8.Valid(r.Payload)
+	b := p.buf[:0]
+	if p.json {
+		b = strconv.AppendUint(append(b, `{"seq":`...), r.Seq, 10)
+		b = strconv.AppendInt(append(b, `,"at":`...), r.At, 10)
+		b = append(b, `,"time":"`...)
+		b = time.Unix(r.At, 0).UTC().AppendFormat(b, time.RFC3339)
+		b = strconv.AppendInt(append(b, `","len":`...), int64(len(r.Payload)), 10)
+		b = append(append(append(b, `,"principal":"`...), r.Principal...), `","stream":"`...)
+		b = hex.AppendEncode(b, r.StreamID[:])
+		b = strconv.AppendUint(append(b, `","stream_seq":`...), r.StreamSeq, 10)
+		b = strconv.AppendInt(append(b, `,"source_at":`...), r.SourceAt, 10)
+		if text {
+			b = appendJSONString(append(b, `,"payload":`...), r.Payload)
+		} else {
+			b = append(b, `,"payload_b64":"`...)
+			b = base64.StdEncoding.AppendEncode(b, r.Payload)
+			b = append(b, '"')
+		}
+		b = append(b, "}\n"...)
+	} else {
+		b = strconv.AppendUint(b, r.Seq, 10)
+		b = append(b, '\t')
+		b = time.Unix(r.At, 0).UTC().AppendFormat(b, time.RFC3339)
+		b = append(append(append(b, '\t'), r.Principal...), '\t')
+		b = hex.AppendEncode(b, r.StreamID[:4])
+		b = strconv.AppendUint(append(b, ':'), r.StreamSeq, 10)
+		b = append(b, '\t')
+		if text {
+			b = strconv.AppendQuote(b, string(r.Payload))
+		} else {
+			b = base64.StdEncoding.AppendEncode(append(b, "b64:"...), r.Payload)
+		}
+		b = append(b, '\n')
+	}
+	p.buf = b
+	_, err := p.w.Write(b)
+	return err
+}
+
+// appendJSONString appends s as a JSON string of ASCII characters only:
+// everything else, and every control character, is a \u escape.
+func appendJSONString(b, s []byte) []byte {
+	b = append(b, '"')
+	for _, r := range string(s) {
+		switch {
+		case r == '"' || r == '\\':
+			b = append(b, '\\', byte(r))
+		case r >= 0x20 && r < 0x7f:
+			b = append(b, byte(r))
+		case r > 0xffff:
+			r -= 0x10000
+			b = fmt.Appendf(b, `\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+		default:
+			b = fmt.Appendf(b, `\u%04x`, r)
+		}
+	}
+	return append(b, '"')
+}
+
+func read(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	from := fs.Uint64("from", 1, "the first central `sequence` to print")
+	limit := fs.Int("limit", 0, "stop after this `number` of records (all there are)")
+	asJSON := fs.Bool("json", false, "one JSON object per line")
+	if err := parse(fs, args, 0); err != nil || *topic == "" || *limit < 0 {
+		return errUsage
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	p, n := &printer{w: stdout, json: *asJSON}, 0
+	for rec, err := range c.Reader(*topic).Records(ctx, *from) {
+		if err != nil {
+			return err
+		}
+		if err := p.print(rec); err != nil {
+			return err
+		}
+		if n++; n == *limit {
+			break
+		}
+	}
+	return nil
+}
+
+func tail(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	from := fs.Uint64("from", 0, "the first central `sequence` to print (the next one to arrive)")
+	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed")
+	asJSON := fs.Bool("json", false, "one JSON object per line")
+	if err := parse(fs, args, 0); err != nil || *topic == "" || (*consumer != "" && *from != 0) {
+		return errUsage
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	rd := c.Reader(*topic)
+	p := &printer{w: stdout, json: *asJSON}
+	flush := func() error {
+		if f, ok := stdout.(*bufio.Writer); ok {
+			return f.Flush()
+		}
+		return nil
+	}
+	show := func(rec client.Record, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := p.print(rec); err != nil {
+			return err
+		}
+		return flush()
+	}
+	if *consumer != "" {
+		cons, err := rd.Consumer(*consumer, quill.ConsumerOptions{})
+		if err != nil {
+			return err
+		}
+		defer cons.Close()
+		for rec, err := range cons.Follow(ctx) {
+			if err := show(rec, err); err != nil {
+				return ended(ctx, err)
+			}
+			if err := cons.Commit(rec.Seq + 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if *from == 0 {
+		head, err := rd.Head()
+		if err != nil {
+			return err
+		}
+		*from = head + 1
+	}
+	for rec, err := range rd.Follow(ctx, *from) {
+		if err := show(rec, err); err != nil {
+			return ended(ctx, err)
+		}
+	}
+	return nil
+}
+
+// ended turns the error of an interrupted follow into success.
+func ended(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func stat(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	if err := parse(fs, args, 0); err != nil || *topic == "" {
+		return errUsage
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	st, err := c.Reader(*topic).Stat()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "head %d\nfirst %d\nrecords %d\nbytes %d\nsegments %d\n", st.Head, st.First, st.Records, st.Bytes, st.Segments)
+	for _, h := range st.Holes {
+		fmt.Fprintf(stdout, "hole %d to %d\n", h.From, h.To)
+	}
+	if st.DedupIncomplete {
+		fmt.Fprintln(stdout, "dedup incomplete: the relay rebuilt its stream table across a gap; a retry of records older than the gap may be stored twice")
+	}
+	return nil
+}
+
+func streams(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	if err := parse(fs, args, 0); err != nil || *topic == "" {
+		return errUsage
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	list, err := c.Streams(*topic)
+	if err != nil {
+		return err
+	}
+	for _, s := range list {
+		line := fmt.Sprintf("%x mark %d at %d seen %s gaps %d resets %d", s.ID, s.HWM, s.LastCentral, s.LastSeen.UTC().Format(time.RFC3339), s.GapsTotal, s.Resets)
+		for _, g := range s.Gaps {
+			line += fmt.Sprintf(" gap %d-%d", g.From, g.To)
+		}
+		fmt.Fprintln(stdout, line)
+	}
+	return nil
+}
+
+func consumers(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	if err := parse(fs, args, 0); err != nil || *topic == "" {
+		return errUsage
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	list, err := c.Reader(*topic).Consumers()
+	if err != nil {
+		return err
+	}
+	for _, ci := range list {
+		line := fmt.Sprintf("%s offset %d lag %d", ci.Name, ci.Offset, ci.Lag)
+		for _, mark := range []struct {
+			on   bool
+			text string
+		}{{ci.Protected, " protected"}, {ci.Leased, " leased"}, {ci.Damaged, " DAMAGED"}} {
+			if mark.on {
+				line += mark.text
+			}
+		}
+		fmt.Fprintln(stdout, line)
+	}
+	return nil
+}
+
+func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	consumer := fs.String("consumer", "", "required: the consumer's `name`")
+	next := fs.Uint64("next", 0, "the `sequence` the consumer reads next")
+	at := fs.String("time", "", "or: the first record at or after this `time`, as 2006-01-02T15:04:05Z")
+	if err := parse(fs, args, 0); err != nil || *topic == "" || *consumer == "" || (*next == 0) == (*at == "") {
+		return errUsage
+	}
+	var when time.Time
+	if *at != "" {
+		var err error
+		if when, err = time.Parse(time.RFC3339, *at); err != nil {
+			return fmt.Errorf("-time: %w", err)
+		}
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	// Rewind: a consumer left ahead of the log by a restore can be taken, to be set back.
+	cons, err := c.Reader(*topic).Consumer(*consumer, quill.ConsumerOptions{Rewind: true})
+	if err != nil {
+		return err
+	}
+	defer cons.Close()
+	was := cons.Offset()
+	if *at != "" {
+		err = cons.SeekToTime(when)
+	} else {
+		err = cons.Commit(*next)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s: offset %d, was %d\n", *consumer, cons.Offset(), was)
+	return nil
+}
+
+func reset(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
+	dial, topic := dialer(fs), topicFlag(fs)
+	stream := fs.String("stream", "", "required: the stream's `id`, 32 hex digits")
+	to := fs.Int64("to", -1, "required: the stream's new mark, a `sequence` below the present one")
+	reason := fs.String("reason", "", "required: why, as `text`; it is logged on the relay")
+	if err := parse(fs, args, 0); err != nil || *topic == "" || *reason == "" || *to < 0 || len(*stream) != hex.EncodedLen(len(envelope.StreamID{})) {
+		return errUsage
+	}
+	var id envelope.StreamID
+	if _, err := hex.Decode(id[:], []byte(*stream)); err != nil {
+		return errUsage
+	}
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	was, err := c.Stream(*topic, id).Reset(ctx, uint64(*to), *reason)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "stream %x: mark %d, was %d\n", id, *to, was)
+	return nil
+}
+
+// reference prints docs/reference.md.
+func reference(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, w io.Writer) error {
+	if err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	fmt.Fprint(w, `# quill-relay — command reference
+
+*Generated by `+"`go run ./cmd/quill-relay reference > docs/reference.md`"+`; a test fails when it is stale. The
+[user guide](userguide.md) says when to use what.*
+
+Three commands: `+"`quill-relayd`"+`, the relay; `+"`quill-ship`"+`, which delivers an edge quill log to a relay; and
+`+"`quill-relay`"+`, the tool for clients and operators. Each exits 0 on success, 1 on failure and 2 when its
+arguments are wrong; `+"`quill-ship run`"+` exits 3 for an edge log that was restored to an older state.
+
+## quill-relay
+
+`)
+	for _, where := range []string{onClient, anywhere, onRelay} {
+		fmt.Fprintf(w, "### On %s\n\n", where)
+		for _, v := range verbs() {
+			if v.where != where {
+				continue
+			}
+			fmt.Fprintf(w, "#### `%s`\n\n%s\n\n```\n%s\n```\n\n", v.name, v.summary, synopsis(v))
+			rows := ""
+			flagsOf(v).VisitAll(func(f *flag.Flag) {
+				_, text := flag.UnquoteUsage(f)
+				rows += fmt.Sprintf("| `-%s` | %s |\n", f.Name, strings.TrimPrefix(text, "required: "))
+			})
+			if rows != "" {
+				fmt.Fprintf(w, "| Flag | Meaning |\n|---|---|\n%s\n", rows)
+			}
+		}
+	}
+	fmt.Fprint(w, `A record is printed as its central sequence, the time the relay stored it, its principal, the first eight
+digits of its stream ID with its stream sequence, and its payload, quoted; a payload that is not UTF-8 is
+`+"`b64:`"+` and base64. With `+"`-json`"+` it is one object per line, in ASCII, with the fields `+"`seq`, `at`, `time`, `len`,\n`principal`, `stream`, `stream_seq`, `source_at`"+` and exactly one of `+"`payload` and `payload_b64`"+`.
+
+## quill-ship
+
+`+"```"+`
+quill-ship run   -dir DIR -identity FILE -topic TOPIC [-relay URL] [-consumer NAME] [-batch-bytes N]
+quill-ship reset -dir DIR -identity FILE -topic TOPIC [-relay URL] [-consumer NAME] -reason TEXT
+`+"```"+`
+
+| Flag | Meaning |
+|---|---|
+| `+"`-dir`"+` | The edge log's directory |
+| `+"`-identity`"+` | This host's key file, written by `+"`quill-relay enrol`"+` |
+| `+"`-topic`"+` | The relay topic to deliver to |
+| `+"`-relay`"+` | The relay's address, if it is not the one in the key file |
+| `+"`-consumer`"+` | The shipper's consumer name in the edge log (`+"`relay`"+`) |
+| `+"`-batch-bytes`"+` | The size after which one batch stops (1 MiB) |
+| `+"`-reason`"+` | `+"`reset`"+`: why the stream is reset; it is logged on the relay |
+
+`+"`run`"+` ships until it is interrupted. `+"`reset`"+` is for one case, an edge log restored to an older state, and
+refuses a log that was not.
+
+## quill-relayd
+
+`+"```"+`
+quill-relayd -config FILE [-check]
+`+"```"+`
+
+`+"`-check`"+` reads the configuration, the key files and the access file, says what is wrong, and exits; it opens
+no log.
+
+| Signal | Effect |
+|---|---|
+| `+"`SIGHUP`"+` | Read the configuration, the access file and the key files again. Topics are added and removed; limits, access rules and the relay's keys change. A part that cannot be applied is logged and left as it was |
+| `+"`SIGUSR1`"+` | Log the relay's state: connections, refusals, and each topic's head, streams and reopens |
+| `+"`SIGTERM`, `SIGINT`"+` | Stop: finish the requests in flight, write the checkpoints, close the logs |
+
+### The configuration file
+
+JSON, decoded strictly: an unknown field, a name given twice and anything after the object are errors. A
+duration is written as `+"`\"30s\"`, `\"24h\"`"+`. A field left out, or zero, takes the default in brackets.
+
+| Field | Type | Meaning |
+|---|---|---|
+`)
+	for _, f := range config.Fields() {
+		fmt.Fprintf(w, "| `%s` | %s | %s |\n", f.Name, f.Type, f.Doc)
+	}
+	return nil
+}
+
 func keygen(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
-	out := fs.String("out", "", "the key file to make")
-	relay := fs.String("relay", "", "a client's key: the relay's address, https://host:port")
-	pin := fs.String("pin", "", "a client's key: the relay's key")
+	out := fs.String("out", "", "required: the key `file` to make")
+	relay := fs.String("relay", "", "a client's key: the relay's `url`, https://host:port")
+	pin := fs.String("pin", "", "a client's key: the relay's `key`")
 	if err := parse(fs, args, 0); err != nil || *out == "" || (*relay == "") != (*pin == "") {
 		return errUsage
 	}
@@ -147,7 +693,7 @@ func keygen(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 }
 
 func enrol(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader, stdout io.Writer) error {
-	out := fs.String("out", "", "the key file to make")
+	out := fs.String("out", "", "required: the key `file` to make")
 	if err := parse(fs, args, 1); err != nil || *out == "" {
 		return errUsage
 	}
@@ -171,7 +717,7 @@ func enrol(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader
 }
 
 func rotate(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
-	identity := fs.String("identity", "", "the client's key file")
+	identity := fs.String("identity", "", "required: the client's key `file`")
 	if err := parse(fs, args, 0); err != nil || *identity == "" {
 		return errUsage
 	}
@@ -207,12 +753,12 @@ func whoami() string {
 }
 
 func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
-	root := fs.String("root", "", "the relay's root directory")
-	key := fs.String("key", "", "the relay's key file")
-	addr := fs.String("addr", "", "the address clients reach the relay at, host:port")
-	principal := fs.String("principal", "", "who the token's redeemer becomes")
-	ttl := fs.Duration("ttl", time.Hour, "how long the token can be redeemed")
-	by := fs.String("by", whoami(), "who is issuing it, for the record")
+	root := fs.String("root", "", "required: the relay's root `dir`ectory")
+	key := fs.String("key", "", "required: the relay's key `file`")
+	addr := fs.String("addr", "", "required: where clients reach the relay, `host:port`")
+	principal := fs.String("principal", "", "required: the `name` the token's redeemer becomes")
+	ttl := fs.Duration("ttl", time.Hour, "how long the token can be redeemed, as a `duration`")
+	by := fs.String("by", "", "`who` is issuing it, for the record (the user running the command)")
 	if err := parse(fs, args, 0); err != nil || *key == "" || *addr == "" || *principal == "" {
 		return errUsage
 	}
@@ -228,7 +774,7 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 		return err
 	}
 	defer store.Close()
-	secret, err := store.Issue(*principal, *by, *ttl, nil)
+	secret, err := store.Issue(*principal, cmp.Or(*by, whoami()), *ttl, nil)
 	if err != nil {
 		return err
 	}
@@ -237,9 +783,9 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 }
 
 func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
-	root := fs.String("root", "", "the relay's root directory")
-	principal := fs.String("principal", "", "who the key becomes")
-	by := fs.String("by", whoami(), "who is binding it, for the record")
+	root := fs.String("root", "", "required: the relay's root `dir`ectory")
+	principal := fs.String("principal", "", "required: the `name` the key becomes")
+	by := fs.String("by", "", "`who` is binding it, for the record (the user running the command)")
 	if err := parse(fs, args, 1); err != nil || *principal == "" {
 		return errUsage
 	}
@@ -252,7 +798,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 		return err
 	}
 	defer store.Close()
-	if err := store.Bind(id, *principal, *by); err != nil {
+	if err := store.Bind(id, *principal, cmp.Or(*by, whoami())); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "%s is now %s\n", id, *principal)
@@ -260,7 +806,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 }
 
 func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
-	root := fs.String("root", "", "the relay's root directory")
+	root := fs.String("root", "", "required: the relay's root `dir`ectory")
 	if err := parse(fs, args, 1); err != nil {
 		return errUsage
 	}
@@ -282,7 +828,7 @@ func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 }
 
 func list(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout io.Writer) error {
-	root := fs.String("root", "", "the relay's root directory")
+	root := fs.String("root", "", "required: the relay's root `dir`ectory")
 	if err := parse(fs, args, 0); err != nil {
 		return errUsage
 	}

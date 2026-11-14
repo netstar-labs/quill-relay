@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
@@ -65,7 +69,7 @@ func serveRelay(t *testing.T, root, keyFile, rules string) (addr string) {
 }
 
 // topics dials with a key file and asks the relay what the key may use.
-func topics(t *testing.T, identity string) ([]string, error) {
+func topicsOf(t *testing.T, identity string) ([]string, error) {
 	t.Helper()
 	c, err := client.Dial(client.Options{Identity: identity})
 	if err != nil {
@@ -103,7 +107,7 @@ func TestTheLifeOfAKey(t *testing.T) {
 	token = ok(t, "", "enrol", "issue", "-root", root, "-key", relayKey, "-addr", addr, "-principal", "edge-07", "-ttl", "5m")
 	second := filepath.Join(dir, "second.key")
 	ok(t, token+"\n", "enrol", "-out", second, "-")
-	if got, err := topics(t, edge); err != nil || len(got) != 1 {
+	if got, err := topicsOf(t, edge); err != nil || len(got) != 1 {
 		t.Fatalf("the enrolled key: %v, %v", got, err)
 	}
 	// A spent token is refused, and leaves no key file.
@@ -118,13 +122,13 @@ func TestTheLifeOfAKey(t *testing.T) {
 	// By hand: the client makes its key knowing the relay's, the operator binds it.
 	manual := filepath.Join(dir, "manual.key")
 	public := ok(t, "", "keygen", "-out", manual, "-relay", "https://"+addr, "-pin", pin)
-	if _, err := topics(t, manual); err == nil {
+	if _, err := topicsOf(t, manual); err == nil {
 		t.Fatal("a key nobody bound was accepted")
 	}
 	if out := ok(t, "", "enrol", "bind", "-root", root, "-principal", "edge-08", public); !strings.Contains(out, "is now edge-08") {
 		t.Fatalf("bind said %q", out)
 	}
-	if got, err := topics(t, manual); err != nil || len(got) != 1 {
+	if got, err := topicsOf(t, manual); err != nil || len(got) != 1 {
 		t.Fatalf("the key bound by hand: %v, %v", got, err)
 	}
 
@@ -149,7 +153,7 @@ func TestTheLifeOfAKey(t *testing.T) {
 	if rotated.Key.Equal(edgeFile.Key) {
 		t.Fatal("rotate left the key as it was")
 	}
-	if _, err := topics(t, edge); err != nil {
+	if _, err := topicsOf(t, edge); err != nil {
 		t.Fatalf("the rotated key: %v", err)
 	}
 	if listing := ok(t, "", "enrol", "list", "-root", root); !strings.Contains(listing, "retired, expires") {
@@ -160,12 +164,12 @@ func TestTheLifeOfAKey(t *testing.T) {
 	if out := ok(t, "", "enrol", "revoke", "-root", root, public); !strings.Contains(out, "revoked 1 ") {
 		t.Fatalf("revoke said %q", out)
 	}
-	if _, err := topics(t, manual); err == nil {
+	if _, err := topicsOf(t, manual); err == nil {
 		t.Fatal("a revoked key was accepted")
 	}
 	ok(t, "", "enrol", "revoke", "-root", root, "edge-07")
 	for _, identity := range []string{edge, second} {
-		if _, err := topics(t, identity); err == nil {
+		if _, err := topicsOf(t, identity); err == nil {
 			t.Fatalf("%s: a key of a revoked principal was accepted", identity)
 		}
 	}
@@ -233,5 +237,249 @@ func TestUsageAndErrors(t *testing.T) {
 	}
 	if whoami() == "" {
 		t.Error("whoami is empty")
+	}
+}
+
+// The data verbs, against a relay: append, read, tail, stat, streams,
+// consumers, commit and reset.
+func TestAppendingAndReadingThroughTheCommand(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"],"consume":{"events":["tail-*"]},"reset":["events"]}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	with := func(verb string, rest ...string) []string {
+		return append([]string{verb, "-identity", identity, "-topic", "events"}, rest...)
+	}
+	if got := ok(t, "", "topics", "-identity", identity); got != "events" {
+		t.Fatalf("topics: %q", got)
+	}
+	// Three lines from standard input, one of them not text; two more from a file.
+	out := ok(t, "first\nsecond \"quoted\" \x1b[31m\n\xff\xfe\n", with("append")...)
+	if !strings.HasPrefix(out, "3 records appended on stream ") {
+		t.Fatalf("append said %q", out)
+	}
+	stream := strings.TrimPrefix(out, "3 records appended on stream ")
+	file := filepath.Join(dir, "lines.txt")
+	os.WriteFile(file, []byte("fourth\nfifth, with é and 🙂\n"), 0o600)
+	ok(t, "", with("append", file)...)
+	if got := ok(t, "", with("append")...); got != "" {
+		t.Fatalf("append of nothing said %q", got)
+	}
+
+	// Text: sequence, time, principal, stream and stream sequence, payload. Nothing
+	// in a payload reaches the terminal raw.
+	lines := strings.Split(ok(t, "", with("read")...), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("read printed %d lines: %q", len(lines), lines)
+	}
+	fields := strings.Split(lines[1], "\t")
+	if len(fields) != 5 || fields[0] != "2" || fields[2] != "edge" || fields[3] != stream[:8]+":2" || fields[4] != `"second \"quoted\" \x1b[31m"` {
+		t.Fatalf("the second record: %q", fields)
+	}
+	if _, err := time.Parse(time.RFC3339, fields[1]); err != nil {
+		t.Fatalf("its time: %v", err)
+	}
+	if !strings.HasSuffix(lines[2], "\tb64://4=") {
+		t.Fatalf("the record that is not text: %q", lines[2])
+	}
+	// JSON: one object per line, ASCII only, quill's fields first.
+	for i, line := range strings.Split(ok(t, "", with("read", "-json", "-from", "2", "-limit", "4")...), "\n") {
+		var rec struct {
+			Seq, StreamSeq uint64 `json:"-"`
+			Raw            map[string]any
+		}
+		if err := json.Unmarshal([]byte(line), &rec.Raw); err != nil {
+			t.Fatalf("line %d is not JSON: %v: %s", i, err, line)
+		}
+		for _, c := range []byte(line) {
+			if c < 0x20 || c > 0x7e {
+				t.Fatalf("line %d has the byte %#x: %q", i, c, line)
+			}
+		}
+		// The first run of append is one stream, the second another, numbered from 1 again.
+		wantStreamSeq := []float64{2, 3, 1, 2}[i]
+		if !strings.HasPrefix(line, fmt.Sprintf(`{"seq":%d,"at":`, i+2)) || rec.Raw["principal"] != "edge" ||
+			(rec.Raw["stream"] == stream) != (i < 2) || rec.Raw["stream_seq"] != wantStreamSeq {
+			t.Fatalf("line %d: %s", i, line)
+		}
+		want := []any{`second "quoted" ` + "\x1b[31m", nil, "fourth", "fifth, with é and 🙂"}[i]
+		if rec.Raw["payload"] != want || (want == nil) != (rec.Raw["payload_b64"] == "//4=") || rec.Raw["len"] == nil {
+			t.Fatalf("line %d: payload %q, base64 %v", i, rec.Raw["payload"], rec.Raw["payload_b64"])
+		}
+	}
+	// stat and streams.
+	if got := ok(t, "", with("stat")...); !strings.HasPrefix(got, "head 5\nfirst 1\nrecords 5\n") {
+		t.Fatalf("stat: %q", got)
+	}
+	if got := ok(t, "", with("streams")...); strings.Count(got, "\n") != 1 || !strings.Contains(got, stream+" mark 3 at 3") || !strings.Contains(got, " mark 2 at 5") {
+		t.Fatalf("streams: %q", got)
+	}
+
+	// tail as a consumer: from its offset, committing what it prints, until interrupted.
+	tail := func(args ...string) (peek, stop func() string) {
+		var buf lockedOut
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan int, 1)
+		go func() { done <- run(ctx, args, strings.NewReader(""), &buf, &buf) }()
+		return buf.String, func() string {
+			cancel()
+			if code := <-done; code != exitOK {
+				t.Errorf("tail exited %d: %s", code, buf.String())
+			}
+			return buf.String()
+		}
+	}
+	until := func(what string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	_, stop := tail(with("tail", "-consumer", "tail-1")...)
+	until("the consumer to read what is there", func() bool {
+		return strings.Contains(ok(t, "", with("consumers")...), "tail-1 offset 6 lag 0 leased")
+	})
+	ok(t, "sixth\n", with("append")...)
+	until("the consumer to read the new record", func() bool {
+		return strings.Contains(ok(t, "", with("consumers")...), "tail-1 offset 7")
+	})
+	if got := stop(); strings.Count(got, "\n") != 6 || !strings.Contains(got, `"sixth"`) {
+		t.Fatalf("tail as a consumer printed:\n%s", got)
+	}
+	// tail from a sequence, with no consumer: it prints as records arrive and commits nothing.
+	peek, stop := tail(with("tail", "-json", "-from", "7")...)
+	ok(t, "seventh\n", with("append")...)
+	until("the tail to print the new record", func() bool { return strings.Contains(peek(), `"payload":"seventh"`) })
+	if got := stop(); strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, `{"seq":7,`) {
+		t.Fatalf("tail printed:\n%s", got)
+	}
+	// With neither, it starts after the head: nothing that is already there.
+	peek, stop = tail(with("tail")...)
+	time.Sleep(100 * time.Millisecond)
+	if got := stop(); got != "" {
+		t.Fatalf("a tail from the head printed what was there:\n%s", got)
+	}
+
+	// commit: to a sequence, and to a time.
+	if got := ok(t, "", with("commit", "-consumer", "tail-1", "-next", "3")...); got != "tail-1: offset 3, was 7" {
+		t.Fatalf("commit said %q", got)
+	}
+	if got := ok(t, "", with("commit", "-consumer", "tail-1", "-time", "2000-01-01T00:00:00Z")...); got != "tail-1: offset 1, was 3" {
+		t.Fatalf("commit to a time said %q", got)
+	}
+	if got := ok(t, "", with("consumers")...); got != "tail-1 offset 1 lag 7" {
+		t.Fatalf("consumers: %q", got)
+	}
+	// reset: the stream's mark comes down, and the next append on it is new.
+	if got := ok(t, "", with("reset", "-stream", stream, "-to", "1", "-reason", "test")...); got != "stream "+stream+": mark 1, was 3" {
+		t.Fatalf("reset said %q", got)
+	}
+	// What the relay refuses is an error, with the relay's reason.
+	for name, c := range map[string]struct {
+		args []string
+		says string
+	}{
+		"a consumer it may not take":  {with("commit", "-consumer", "other", "-next", "1"), "403 forbidden"},
+		"a reset that lowers nothing": {with("reset", "-stream", stream, "-to", "5", "-reason", "x"), "409 not_rewound"},
+		"a topic that is not there":   {[]string{"stat", "-identity", identity, "-topic", "nosuch"}, "403 forbidden"},
+		"a read from beyond the head": {with("read", "-from", "999"), ""},
+	} {
+		exit, _, stderr := cmd(t, "", c.args...)
+		if c.says == "" {
+			if exit != exitOK {
+				t.Errorf("%s: exit %d, %s", name, exit, stderr)
+			}
+		} else if exit != exitError || !strings.Contains(stderr, c.says) {
+			t.Errorf("%s: exit %d, %s", name, exit, stderr)
+		}
+	}
+	if got := ok(t, "", "version"); got != "dev" {
+		t.Errorf("version: %q", got)
+	}
+}
+
+// lockedOut is an output a test reads while a command writes it.
+type lockedOut struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedOut) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedOut) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestTheDataVerbsRefuseWrongArguments(t *testing.T) {
+	relay := keystest.NewRelay(t.TempDir())
+	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
+	for name, args := range map[string][]string{
+		"topics with no key":          {"topics"},
+		"append with no topic":        {"append", "-identity", identity},
+		"append with two files":       {"append", "-identity", identity, "-topic", "t", "a", "b"},
+		"read with no key":            {"read", "-topic", "t"},
+		"read with a negative limit":  {"read", "-identity", identity, "-topic", "t", "-limit", "-1"},
+		"tail from and as a consumer": {"tail", "-identity", identity, "-topic", "t", "-consumer", "c", "-from", "5"},
+		"stat with a stray word":      {"stat", "-identity", identity, "-topic", "t", "now"},
+		"streams with no topic":       {"streams", "-identity", identity},
+		"consumers with no topic":     {"consumers", "-identity", identity},
+		"commit with no target":       {"commit", "-identity", identity, "-topic", "t", "-consumer", "c"},
+		"commit with two targets":     {"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-next", "1", "-time", "2026-01-01T00:00:00Z"},
+		"commit with no consumer":     {"commit", "-identity", identity, "-topic", "t", "-next", "1"},
+		"reset with no reason":        {"reset", "-identity", identity, "-topic", "t", "-stream", strings.Repeat("ab", 16), "-to", "1"},
+		"reset with a short stream":   {"reset", "-identity", identity, "-topic", "t", "-stream", "abcd", "-to", "1", "-reason", "x"},
+		"reset with a long stream":    {"reset", "-identity", identity, "-topic", "t", "-stream", strings.Repeat("ab", 40), "-to", "1", "-reason", "x"},
+		"reset with a bad stream":     {"reset", "-identity", identity, "-topic", "t", "-stream", strings.Repeat("zz", 16), "-to", "1", "-reason", "x"},
+		"reset with no mark":          {"reset", "-identity", identity, "-topic", "t", "-stream", strings.Repeat("ab", 16), "-reason", "x"},
+		"version with a word":         {"version", "now"},
+	} {
+		if exit, _, stderr := cmd(t, "", args...); exit != exitUsage || !strings.HasPrefix(stderr, "usage: quill-relay "+args[0]) {
+			t.Errorf("%s: exit %d, %s", name, exit, stderr)
+		}
+	}
+	for name, c := range map[string]struct {
+		args []string
+		says string
+	}{
+		"a bad time":         {[]string{"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-time", "yesterday"}, "-time"},
+		"a missing file":     {[]string{"append", "-identity", identity, "-topic", "t", "/nonexistent/lines"}, "no such file"},
+		"a missing key file": {[]string{"topics", "-identity", "/nonexistent/key"}, "no such file"},
+		"no relay to reach":  {[]string{"topics", "-identity", identity}, "connect"},
+	} {
+		if exit, _, stderr := cmd(t, "", c.args...); exit != exitError || !strings.Contains(stderr, c.says) {
+			t.Errorf("%s: exit %d, %s", name, exit, stderr)
+		}
+	}
+}
+
+// docs/reference.md is what the command prints: the usage, the flags and the
+// daemon's configuration fields all come from the declarations the programs use.
+func TestTheReferenceIsCurrent(t *testing.T) {
+	got := ok(t, "", "reference")
+	want, err := os.ReadFile("../../docs/reference.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(want)) != got {
+		t.Fatal("docs/reference.md is stale: run `go run ./cmd/quill-relay reference > docs/reference.md`")
+	}
+	for _, v := range verbs() {
+		if v.where != "" && (v.summary == "" || !strings.Contains(got, "#### `"+v.name+"`")) {
+			t.Errorf("%s is not in the reference", v.name)
+		}
+	}
+	if strings.Contains(got, "reference`") && strings.Contains(got, "#### `reference`") {
+		t.Error("the hidden verb is in the reference")
 	}
 }
