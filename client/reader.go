@@ -134,9 +134,15 @@ func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *
 		case errors.As(err, &gap) || permanent(err) || errors.Is(err, envelope.ErrVersion) || errors.Is(err, envelope.ErrInvalid):
 			return nil, err
 		}
+		var wait time.Duration
+		var se *StatusError
+		if errors.As(err, &se) {
+			wait = se.RetryAfter
+		}
 		attempt++
+		wait = max(wait, backoff(r.c.opt.backoff, r.c.opt.backoffTo, attempt))
 		select {
-		case <-time.After(backoff(r.c.opt.backoff, r.c.opt.backoffTo, attempt)):
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

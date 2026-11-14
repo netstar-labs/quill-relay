@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -599,5 +600,36 @@ func TestReadDoesNotAllocateFromTheFrameCount(t *testing.T) {
 	// made, is n*88 bytes, about 15 times the body.
 	if got := after.TotalAlloc - before.TotalAlloc; got > 8*bodySize {
 		t.Fatalf("one Read of a %d MiB body with %d frames allocated %d MiB", bodySize>>20, n, got>>20)
+	}
+}
+
+// A 503 that carries Retry-After holds a long poll back for that long, as it
+// does a producer and a stream (protocol.md: a client honours it on every 503).
+func TestReadWaitHonoursRetryAfter(t *testing.T) {
+	var mu sync.Mutex
+	var at []time.Time
+	c := dial(t, serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		at = append(at, time.Now())
+		n := len(at)
+		mu.Unlock()
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound) // permanent: ends the loop
+	})), nil)
+	var se *StatusError
+	if _, err := c.Reader(testTopic).ReadWait(context.Background(), 1, 1); !errors.As(err, &se) || se.Status != http.StatusNotFound {
+		t.Fatalf("ReadWait = %v, want the 404", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(at) != 2 {
+		t.Fatalf("the relay saw %d reads, want 2", len(at))
+	}
+	if gap := at[1].Sub(at[0]); gap < 900*time.Millisecond || gap > 3*time.Second {
+		t.Errorf("re-polled after %v, want about the 1s that Retry-After asked", gap)
 	}
 }
