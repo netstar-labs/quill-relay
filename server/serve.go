@@ -152,47 +152,12 @@ func fileLimit() int {
 	return int(lim.Cur)
 }
 
-// budget lets one line through per key per minute, and counts the rest, so a
-// client cannot fill the relay's log (review.md, "Refusals leave a trace").
-type budget struct {
-	mu   sync.Mutex
-	last map[string]*budgetEntry
-}
-
-type budgetEntry struct {
-	at   time.Time
-	held uint64
-}
-
-// budgetKeys bounds the budget's own memory. Keys are (principal, kind), and
-// principals are enrolled, so reaching it means something is wrong: the table
-// is dropped and starts again.
-const budgetKeys = 4096
-
-// allow reports whether a line for key may be written at now, and how many
-// were held back since the last one.
-func (b *budget) allow(key string, now time.Time) (ok bool, held uint64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e := b.last[key]
-	if e == nil {
-		if len(b.last) >= budgetKeys || b.last == nil {
-			b.last = map[string]*budgetEntry{}
-		}
-		b.last[key] = &budgetEntry{at: now}
-		return true, 0
-	}
-	if now.Sub(e.at) < time.Minute {
-		e.held++
-		return false, 0
-	}
-	held, e.at, e.held = e.held, now, 0
-	return true, held
-}
-
-// notice logs one warning about principal under the budget.
+// notice logs one warning about principal under the budget: one line per
+// (principal, kind) per minute, so a client cannot fill the relay's log
+// (review.md, "Refusals leave a trace"). Principals are enrolled, so the
+// budget's key bound is not reached in normal running.
 func (s *Server) notice(principal, kind, msg string, args ...any) {
-	if ok, held := s.budget.allow(principal+"\x00"+kind, s.cfg.now()); ok {
+	if ok, held := s.budget.Allow(principal+"\x00"+kind, s.cfg.now()); ok {
 		s.log.Warn(msg, append([]any{"principal", principal, "kind", kind, "held_back", held}, args...)...)
 	}
 }

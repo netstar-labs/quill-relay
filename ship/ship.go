@@ -17,6 +17,7 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/logbudget"
 )
 
 // Config configures a Shipper.
@@ -98,10 +99,9 @@ type Shipper struct {
 	consumer *quill.Consumer
 	stream   *client.Stream
 
-	mu     sync.Mutex
-	stat   Stat
-	warned time.Time // when a retry was last logged
-	held   uint64    // retries not logged since
+	mu   sync.Mutex
+	stat Stat
+	warn logbudget.Budget // a retry is logged once a minute
 }
 
 // Open opens the edge log and takes the shipper's consumer in it, creating it
@@ -157,15 +157,11 @@ func Open(cfg Config) (*Shipper, error) {
 func (s *Shipper) retrying(err error, wait time.Duration) {
 	s.mu.Lock()
 	s.stat.Retries++
-	now := s.cfg.now()
-	if now.Sub(s.warned) < time.Minute {
-		s.held++
-		s.mu.Unlock()
+	s.mu.Unlock()
+	ok, held := s.warn.Allow("", s.cfg.now())
+	if !ok {
 		return
 	}
-	held := s.held
-	s.warned, s.held = now, 0
-	s.mu.Unlock()
 	s.log.Warn("the relay did not take the records; retrying", "err", err, "retry_in", wait, "held_back", held)
 }
 

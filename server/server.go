@@ -31,6 +31,7 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/internal/logbudget"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -129,7 +130,7 @@ type Server struct {
 	waiting      slots           // reads waiting for records
 	ctxQuit      context.Context // cancelled when Close begins: waiting reads answer at once
 	quitNow      context.CancelFunc
-	budget       budget
+	budget       logbudget.Budget
 	connsRefused atomic.Uint64
 
 	lim    atomic.Pointer[Limits]

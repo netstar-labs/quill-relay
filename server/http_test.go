@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
@@ -392,14 +391,6 @@ func TestRefusalsAreLoggedUnderABudget(t *testing.T) {
 	}
 	if s.Stat().Refusals[wire.CodeMalformed] != 8 {
 		t.Fatalf("refusals counted: %v", s.Stat().Refusals)
-	}
-	// The budget's own table is bounded.
-	var b budget
-	for i := range 3 * budgetKeys {
-		b.allow(fmt.Sprint(i), clock.Now())
-	}
-	if len(b.last) > budgetKeys {
-		t.Fatalf("the budget holds %d keys", len(b.last))
 	}
 }
 
