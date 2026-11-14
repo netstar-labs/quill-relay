@@ -55,7 +55,8 @@ were replaced in phase 7 with quill-relay's own measurements, or removed (decisi
   collector skips them as duplicates, and the loss is reported only as a warning (verified; mitigated, not
   fixed). In quill-relay **the stream ID is the edge log's ID**: a wiped edge is a new log, hence a new stream,
   and nothing is skipped. A copy restored from backup keeps its ID. The shipper detects it from the stream's
-  high-water mark, which is then above the edge head, and stops until an explicit, logged reset (decision 9).
+  high-water mark, which is then above the edge head, or from a checksum of the record at the mark when the
+  head has passed it (decision 58), and stops until an explicit, logged reset (decision 9).
 - **First contact can blackhole a stream.** A first record with a huge sequence sets the watermark there
   (reported; open). In quill-relay a bad high-water mark only affects one stream, and the sender can always
   start a new stream, so no stream can be locked out (inferred; decision 8).
