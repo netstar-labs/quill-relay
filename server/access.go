@@ -1,9 +1,7 @@
 package server
 
 import (
-	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -14,9 +12,6 @@ import (
 
 // accessVersion is the version of the access file.
 const accessVersion = 1
-
-// maxAccessFile bounds what is read of an access file.
-const maxAccessFile = 4 << 20
 
 // accessFile is the operator's file of access rules (docs/protocol.md,
 // "Access file"). A principal that is not in it may do nothing, and one that
@@ -65,14 +60,14 @@ func (r *Rules) Reload() error {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
 		return bad("it must be a regular file that only its owner can write (chmod go-w)")
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxAccessFile+1))
-	if err != nil || len(b) > maxAccessFile {
-		return bad("it cannot be read, or is over %d bytes", maxAccessFile)
+	b, err := codec.ReadLimited(f, codec.MaxFile)
+	if err != nil {
+		return bad("it cannot be read, or is over %d bytes", codec.MaxFile)
 	}
 	var file accessFile
 	// Strict: an unknown field or a name given twice is an error, never a
 	// silent choice between two sets of rules.
-	if err := jsonv2.Unmarshal(b, &file, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := codec.DecodeStrict(b, &file); err != nil {
 		return bad("%v", err)
 	}
 	if file.Version != accessVersion {

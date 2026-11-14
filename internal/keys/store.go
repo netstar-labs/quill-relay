@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -171,12 +170,9 @@ func (sn *snapshot) read(path string) error {
 	if sn.info, err = f.Stat(); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-	if err == nil && len(b) > maxFile {
-		err = errors.New("too large")
-	}
+	b, err := codec.ReadLimited(f, codec.MaxFile)
 	if err == nil {
-		err = decodeStrict(b, &sn.data)
+		err = codec.DecodeStrict(b, &sn.data)
 	}
 	if err == nil {
 		err = sn.data.check()

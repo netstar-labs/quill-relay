@@ -3,10 +3,11 @@ package wire
 import (
 	"encoding/binary"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"hash/crc32"
 	"strconv"
+
+	"github.com/netstar-labs/quill-relay/internal/codec"
 )
 
 // The JSON bodies of the routes that carry no records (docs/protocol.md,
@@ -198,7 +199,7 @@ func DecodeControl[T any](b []byte) (T, error) {
 	var v T
 	// The strict decoder: an unknown field, a name given twice, a name in
 	// another case and anything after the object are all refused.
-	if err := jsonv2.Unmarshal(b, &v, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := codec.DecodeStrict(b, &v); err != nil {
 		return v, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
 	return v, nil

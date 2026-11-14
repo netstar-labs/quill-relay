@@ -5,7 +5,6 @@ package config
 
 import (
 	"context"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/server"
 )
 
@@ -97,7 +97,7 @@ func Load(path string) (*File, error) {
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	var f File
-	if err := jsonv2.Unmarshal(b, &f, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := codec.DecodeStrict(b, &f); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrConfig, path, err)
 	}
 	for _, need := range []struct{ name, value string }{{"listen", f.Listen}, {"root", f.Root}, {"key", f.Key}, {"access", f.Access}} {

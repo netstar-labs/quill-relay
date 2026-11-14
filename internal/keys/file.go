@@ -7,10 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -19,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/netstar-labs/quill-relay/internal/atomicfile"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 )
 
 // FileVersion is the version of the key file and of the bindings file.
@@ -48,17 +47,6 @@ type fileJSON struct {
 	Pins    []ID   `json:"pins,omitempty"`
 }
 
-// decodeStrict reads one JSON value into v. It refuses an unknown field, a
-// name that appears twice in one object, and anything after the value: these
-// files decide who is trusted, and encoding/json would take the last of two
-// values for one name without a word.
-func decodeStrict(b []byte, v any) error {
-	return jsonv2.Unmarshal(b, v, jsonv2.RejectUnknownMembers(true))
-}
-
-// maxFile bounds what is read of a key file or a bindings file.
-const maxFile = 4 << 20
-
 // readOwned reads a file that only its owner may read or write.
 func readOwned(path string) ([]byte, error) {
 	f, err := os.Open(path)
@@ -73,9 +61,9 @@ func readOwned(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("%s has mode %v: it must be a regular file that only its owner can read (chmod 600)", path, fi.Mode())
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-	if err == nil && len(b) > maxFile {
-		err = fmt.Errorf("%s is larger than %d bytes", path, maxFile)
+	b, err := codec.ReadLimited(f, codec.MaxFile)
+	if errors.Is(err, codec.ErrTooLarge) {
+		err = fmt.Errorf("%s is larger than %d bytes", path, codec.MaxFile)
 	}
 	return b, err
 }
@@ -87,7 +75,7 @@ func Load(path string) (File, error) {
 		return File{}, fmt.Errorf("key file: %w", err)
 	}
 	var j fileJSON
-	if err := decodeStrict(b, &j); err != nil {
+	if err := codec.DecodeStrict(b, &j); err != nil {
 		return File{}, fmt.Errorf("key file %s: %w", path, err)
 	}
 	seed, err := hex.DecodeString(j.Key)

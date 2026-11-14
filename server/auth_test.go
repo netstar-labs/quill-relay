@@ -531,6 +531,33 @@ func TestRulesAnswerEachQuestion(t *testing.T) {
 // An access file that cannot be used is refused whole, and on a reload the
 // rules in force stay as they were: a typing mistake neither opens the relay
 // nor closes it.
+// The cap on an access file is 4 MiB: one byte more is refused for its size,
+// and the rules in force stay as they were.
+func TestAnAccessFileOverFourMiBIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.json")
+	keystest.WriteAccess(path, `{"edge":{"append":["events"]}}`)
+	rules, err := LoadRules(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const limit = 4 << 20
+	for _, size := range []int{limit, limit + 1} {
+		if err := os.WriteFile(path, bytes.Repeat([]byte(" "), size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := rules.Reload()
+		if !errors.Is(err, ErrConfig) {
+			t.Fatalf("an access file of %d bytes: Reload = %v", size, err)
+		}
+		if got := strings.Contains(err.Error(), "it cannot be read, or is over 4194304 bytes"); got != (size > limit) {
+			t.Errorf("an access file of %d bytes: %v", size, err)
+		}
+		if !rules.Authorize(Access{Principal: "edge", Topic: "events", Op: OpAppend}) {
+			t.Fatalf("an access file of %d bytes changed the rules in force", size)
+		}
+	}
+}
+
 func TestAnAccessFileIsStrict(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "access.json")

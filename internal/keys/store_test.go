@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -544,4 +545,30 @@ func TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne(t *testing.T) {
 	// Removed altogether, nobody is bound.
 	os.Remove(path)
 	wantBound(t, s, k, "")
+}
+
+// The cap on the bindings file is 4 MiB: it is refused for its size, as a file
+// that cannot be used, and never taken for an empty one.
+func TestABindingsFileOverFourMiBIsUnavailable(t *testing.T) {
+	c := newClock()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bindings")
+	s := openStore(t, dir, c)
+	_, k := newKey(t)
+	const limit = 4 << 20
+	for _, tc := range []struct {
+		size     int
+		tooLarge bool
+	}{{limit, false}, {limit + 1, true}} {
+		if err := atomicfile.WriteFile(path, bytes.Repeat([]byte(" "), tc.size), ""); err != nil {
+			t.Fatal(err)
+		}
+		_, ok, err := s.Lookup(k)
+		if ok || !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("a bindings file of %d bytes: Lookup = %v, %v", tc.size, ok, err)
+		}
+		if got := strings.HasSuffix(err.Error(), ": too large"); got != tc.tooLarge {
+			t.Errorf("a bindings file of %d bytes: error %q", tc.size, err)
+		}
+	}
 }

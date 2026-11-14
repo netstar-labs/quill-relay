@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -274,6 +275,26 @@ func TestAKeyFileIsNeverMadeByAccident(t *testing.T) {
 		os.WriteFile(path, []byte(content), 0o600)
 		if _, err := Load(path); err == nil {
 			t.Errorf("%s: loaded", name)
+		}
+	}
+}
+
+// The cap on a key file is 4 MiB: a file of exactly that size is read (and then
+// refused as no key file), one byte more is refused for its size.
+func TestAKeyFileIsReadUpToFourMiBAndNoFurther(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client.key")
+	const limit = 4 << 20
+	for _, size := range []int{limit, limit + 1} {
+		if err := os.WriteFile(path, bytes.Repeat([]byte(" "), size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		tooLarge := err != nil && strings.Contains(err.Error(), "is larger than 4194304 bytes")
+		if tooLarge != (size > limit) {
+			t.Errorf("a key file of %d bytes: Load = %v", size, err)
+		}
+		if err == nil {
+			t.Errorf("a key file of %d blank bytes loaded", size)
 		}
 	}
 }
