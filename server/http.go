@@ -3,7 +3,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -356,7 +355,7 @@ func clean(p string) bool {
 type principalKey struct{}
 
 func (s *Server) authenticate(r *http.Request) (string, error) {
-	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
+	if !tls13(r) {
 		return "", errors.New("the request did not arrive over TLS 1.3")
 	}
 	principal, err := s.cfg.Authenticator.Authenticate(r)

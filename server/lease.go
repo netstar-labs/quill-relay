@@ -197,9 +197,7 @@ func (s *Server) handleLease(c *call) error {
 	}
 	if l := t.leases[name]; l != nil {
 		if now.Before(l.expires) {
-			held := refuse(http.StatusConflict, wire.CodeLeaseHeld, "the consumer is leased")
-			held.body.Expires = l.expires.Unix() + 1 // whole seconds, never early
-			return held
+			return leaseHeld(l)
 		}
 		t.endLocked(name, l) // its time has come and the timer has not run yet
 	}
@@ -277,6 +275,13 @@ func (s *Server) handleCommit(c *call) error {
 	return c.json(wire.OffsetResponse{Offset: l.consumer.Offset(), Lag: lag})
 }
 
+// leaseHeld is the refusal for a consumer whose lease l is still running.
+func leaseHeld(l *lease) *refusal {
+	held := refuse(http.StatusConflict, wire.CodeLeaseHeld, "the consumer is leased")
+	held.body.Expires = l.expires.Unix() + 1 // whole seconds, never early
+	return held
+}
+
 // handleRegister serves POST …/consumers/{name}: create the consumer if it is
 // not there, protected if asked, without taking its lease.
 func (s *Server) handleRegister(c *call) error {
@@ -334,9 +339,7 @@ func (s *Server) unleased(c *call, body bool, do func(t *topic, log topicLog, na
 	t.lmu.Lock()
 	defer t.lmu.Unlock()
 	if l := t.leases[name]; l != nil && s.cfg.now().Before(l.expires) {
-		held := refuse(http.StatusConflict, wire.CodeLeaseHeld, "the consumer is leased")
-		held.body.Expires = l.expires.Unix() + 1
-		return held
+		return leaseHeld(l)
 	}
 	return do(t, log, name, req.Protect)
 }

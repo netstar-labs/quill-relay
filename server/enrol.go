@@ -12,10 +12,15 @@ import (
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
+// tls13 reports whether the request arrived over TLS 1.3 (decision 46).
+func tls13(r *http.Request) bool {
+	return r.TLS != nil && r.TLS.Version >= tls.VersionTLS13
+}
+
 // wellFormed reports whether a request arrived over TLS 1.3 from a peer that
 // proved it holds a usable key.
 func wellFormed(r *http.Request) bool {
-	if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 {
+	if !tls13(r) {
 		return false
 	}
 	_, err := keys.State(r.TLS)
