@@ -536,7 +536,11 @@ proved:
 4. **429, then 503 `busy`**: the two concurrency limits. They are taken before the body is read, so a client
    that sends its body slowly holds one of its own slots while it does.
 5. **403.** Authorisation is asked before the topic is looked up: a principal that may not use a topic gets 403
-   whether or not the topic exists.
+   whether or not the topic exists. On the consumer routes the consumer name is checked first (400, `malformed`),
+   so a bad name gets 400 before 403. On taking a lease and on registering a consumer, the body (413, then 400) and
+   the `protect` value (400) are checked first too, because the Authorizer is asked whether the request changes
+   protection and the answer is in the body: a principal that may not use the topic gets 413 or 400 there, not 403,
+   for a body that is too large or not well formed. Commit and delete check the name and nothing else before 403.
 6. **404 `unknown_topic`.**
 7. **413, 400**: the body's size, then its content.
 8. **413, 503, 500** from storing it.

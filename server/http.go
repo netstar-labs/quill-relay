@@ -337,9 +337,9 @@ func (c *call) release() {
 	}
 }
 
-// allow asks the Authorizer, and is the first thing every handler does: before
-// the topic is looked up, so that a principal that may not use a topic cannot
-// learn whether it exists.
+// allow asks the Authorizer, before the topic is looked up, so that a principal that may not use
+// a topic cannot learn whether it exists. A handler checks only what the question needs first: the
+// consumer name, and for lease and register the body, since Access.Protect comes from it.
 func (c *call) allow(op Operation, consumer string, protect bool) error {
 	if !c.s.cfg.Authorizer.Authorize(Access{Principal: c.principal, Topic: c.topic, Op: op, Consumer: consumer, Protect: protect}) {
 		return refuse(http.StatusForbidden, wire.CodeForbidden, "not allowed")
