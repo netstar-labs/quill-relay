@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 	"github.com/netstar-labs/quill-relay/internal/streams"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
@@ -121,29 +121,5 @@ func writeCheckpoint(path string, ck *wire.Checkpoint) error {
 	}
 	// One goroutine writes a topic's checkpoint, so one temporary name is enough,
 	// and a crash leaves at most that one file behind.
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return atomicfile.WriteFile(path, b, path+".tmp")
 }

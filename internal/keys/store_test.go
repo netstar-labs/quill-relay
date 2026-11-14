@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 )
 
 // clock is a clock a test moves.
@@ -518,7 +520,7 @@ func TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne(t *testing.T) {
 		"truncated":         string(good[:len(good)/2]),
 	} {
 		// Replaced as a writer would: a new file, renamed over the old.
-		if err := writeFile(path, []byte(content)); err != nil {
+		if err := atomicfile.WriteFile(path, []byte(content), ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok, err := s.Lookup(k); ok || !errors.Is(err, ErrUnavailable) {
@@ -535,7 +537,7 @@ func TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne(t *testing.T) {
 		}
 	}
 	// Put right, it is used again with no reopening.
-	if err := writeFile(path, good); err != nil {
+	if err := atomicfile.WriteFile(path, good, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantBound(t, s, k, "edge-07")

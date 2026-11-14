@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 )
 
 // FileVersion is the version of the key file and of the bindings file.
@@ -129,7 +131,7 @@ func Create(path, relay string, pins []ID) (File, error) {
 		err = cerr
 	}
 	if err == nil {
-		err = syncDir(filepath.Dir(path))
+		err = atomicfile.SyncDir(filepath.Dir(path))
 	}
 	if err != nil {
 		os.Remove(path)
@@ -163,41 +165,7 @@ func Update(path string, fn func(f *File) (changed bool, err error)) error {
 	if len(f.Pins) > MaxPins {
 		return fmt.Errorf("key file %s: %d pins, at most %d", path, len(f.Pins), MaxPins)
 	}
-	return writeFile(path, f.encode())
-}
-
-// writeFile replaces the file at path with data, readable by its owner only:
-// a temporary file beside it, synced, renamed over it, and the directory
-// synced.
-func writeFile(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*") // mode 0600
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return syncDir(filepath.Dir(path))
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return atomicfile.WriteFile(path, f.encode(), "")
 }
 
 // Token is an enrolment token (decision 27): where the relay is, the relay's

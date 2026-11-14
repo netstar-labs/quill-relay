@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 	"github.com/netstar-labs/quill-relay/internal/codec"
 )
 
@@ -298,7 +299,7 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(s.path, append(out, '\n')); err != nil {
+	if err := atomicfile.WriteFile(s.path, append(out, '\n'), ""); err != nil {
 		return err
 	}
 	return s.load().err
