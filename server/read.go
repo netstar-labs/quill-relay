@@ -157,7 +157,7 @@ func (s *Server) handleStat(c *call) error {
 	}
 	out := wire.StatResponse{
 		Head: st.Head, First: st.First, Records: st.Records, Bytes: st.Bytes, Segments: st.Segments,
-		DedupIncomplete: t.stat().DedupIncomplete,
+		DedupIncomplete: t.dedupIncomplete(),
 	}
 	for _, h := range st.Holes {
 		out.Holes = append(out.Holes, wire.Gap{From: h.From, To: h.To})

@@ -338,13 +338,29 @@ func (t *topic) close() error {
 	return nil
 }
 
+// dedupIncomplete reports whether the dedup table lost streams recently enough that a
+// replay inside StreamTTL may duplicate. It takes t.mu and never the log's lock.
+func (t *topic) dedupIncomplete() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.dedupIncompleteLocked()
+}
+
+// dedupIncompleteLocked is dedupIncomplete for a caller holding t.mu.
+func (t *topic) dedupIncompleteLocked() bool {
+	if t.table == nil {
+		return false
+	}
+	at := t.table.IncompleteAt
+	return at != 0 && t.s.cfg.now().Unix()-at < int64(t.s.cfg.StreamTTL/time.Second)
+}
+
 func (t *topic) stat() TopicStat {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := TopicStat{Reopening: t.log == nil, Reopens: t.reopens}
+	st.DedupIncomplete = t.dedupIncompleteLocked()
 	if t.table != nil {
-		at := t.table.IncompleteAt
-		st.DedupIncomplete = at != 0 && t.s.cfg.now().Unix()-at < int64(t.s.cfg.StreamTTL/time.Second)
 		st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
 		st.Resets = slices.Clone(t.resets)
 	}
