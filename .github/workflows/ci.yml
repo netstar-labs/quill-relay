@@ -32,8 +32,12 @@ jobs:
         run: go build ./...
       - name: cross-vet the other supported platform
         run: GOOS=${{ matrix.os == 'ubuntu-latest' && 'darwin' || 'linux' }} go vet ./...
+      # The live tier (./live) is in this: it is compiled and vetted, and its tests skip,
+      # because they need containers (docs/audits/live-integration.md).
       - name: test (race)
         run: go test -race -count=1 ./...
+      - name: the release build script works on this tree
+        run: build/quill-relay --dev
 
   fuzz:
     runs-on: ubuntu-latest

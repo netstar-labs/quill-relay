@@ -1,0 +1,921 @@
+// Package live is the container topology tier (T25): one relay and several
+// edge hosts as real machines, with real kills, a partition and a flood. It
+// is not part of the ordinary suite: every test skips unless
+// QUILL_RELAY_LIVE_NODES says how many edges to run. It needs Apple's
+// container CLI with its service started, and the alpine:3.20 image.
+//
+//	container system start
+//	QUILL_RELAY_LIVE_NODES=3 GOWORK=off go test -count=1 -timeout 30m -v ./live/
+//
+// The rules it follows (docs/design/build-prompt.md, "Live topology tier"):
+// processes are restarted, never containers, because a restarted container
+// gets a new address; a fault is held open by a flag file and asserted to be
+// in effect before anything is said about recovery; durability is asserted,
+// not acknowledgement; and every container is removed at the end, on failure
+// and on interrupt too.
+package live
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
+)
+
+const (
+	nodesEnv = "QUILL_RELAY_LIVE_NODES"
+	image    = "alpine:3.20"
+	prefix   = "qrlive-" // every container this tier makes
+	port     = "7443"
+	topic    = "events"
+)
+
+// supervise runs one program again whenever it ends, unless a flag file says
+// to hold it down. A test kills the program; the container, and its address,
+// stay.
+const supervise = `#!/bin/sh
+name=$1; shift
+while :; do
+	if [ -e /qr/data/hold-$name ]; then sleep 0.1; continue; fi
+	"$@" >>/qr/data/$name.log 2>&1
+	echo "$name $?" >>/qr/data/exits
+	sleep 0.2
+done
+`
+
+type harness struct {
+	t        *testing.T
+	run      string
+	dir      string // on this host: bin/, relay/, edge-N/
+	relay    string // the relay's container
+	addr     string // the relay's address, ip:port
+	edges    []*edge
+	observer *client.Client // a client on this host that may read everything
+	obsKey   string
+
+	mu     sync.Mutex
+	cursor uint64                                // central records read so far
+	seen   map[envelope.StreamID][]client.Record // by stream, in central order
+}
+
+type edge struct {
+	name      string // the principal, and the host name in payloads
+	container string
+	ip        string
+	dir       string // this host's path of the container's /qr/data
+	id        envelope.StreamID
+	rewound   bool // its stream was reset: it may hold a record twice, by design
+}
+
+// ctr runs the container CLI.
+func ctr(args ...string) (string, error) {
+	out, err := exec.Command("container", args...).CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("container %s: %w: %s", strings.Join(args, " "), err, out)
+	}
+	return string(out), nil
+}
+
+func (h *harness) must(out string, err error) string {
+	h.t.Helper()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return out
+}
+
+// sh runs a shell command inside a container.
+func sh(container, command string) (string, error) {
+	return ctr("exec", container, "sh", "-c", command)
+}
+
+// removeAll removes every container whose name begins with want.
+func removeAll(want string) {
+	out, err := ctr("ls", "-a")
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && strings.HasPrefix(fields[0], want) {
+			ctr("rm", "-f", fields[0])
+		}
+	}
+}
+
+func (h *harness) waitFor(what string, limit time.Duration, cond func() bool) {
+	h.t.Helper()
+	for deadline := time.Now().Add(limit); !cond(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timed out after %v waiting for %s", limit, what)
+		}
+	}
+}
+
+// hold and release set and clear the flag that keeps a program down.
+func (h *harness) hold(dir, program string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "hold-"+program), nil, 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) release(dir, program string) {
+	h.t.Helper()
+	if err := os.Remove(filepath.Join(dir, "hold-"+program)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// kill sends SIGKILL to a program in a container. It is not an error if the
+// program is not running at that moment.
+func kill(container, process string) { sh(container, "pkill -KILL -x "+process) }
+
+func running(container, process string) bool {
+	_, err := sh(container, "pgrep -x "+process)
+	return err == nil
+}
+
+func pid(container, process string) string {
+	out, _ := sh(container, "pgrep -x "+process)
+	return strings.TrimSpace(out)
+}
+
+// down holds a program down, kills it, and returns once it is seen to be gone.
+func (h *harness) down(container, dir, program, process string) {
+	h.t.Helper()
+	h.hold(dir, program)
+	kill(container, process)
+	h.waitFor(process+" to be gone from "+container, 20*time.Second, func() bool { return !running(container, process) })
+}
+
+func address(t *testing.T, container string) string {
+	t.Helper()
+	out, err := ctr("inspect", container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info []struct {
+		Status struct {
+			Networks []struct {
+				IPv4Address string `json:"ipv4Address"`
+			} `json:"networks"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &info); err != nil || len(info) != 1 || len(info[0].Status.Networks) == 0 {
+		t.Fatalf("container inspect %s: %v: %s", container, err, out)
+	}
+	ip, _, _ := strings.Cut(info[0].Status.Networks[0].IPv4Address, "/")
+	return ip
+}
+
+// bringUp builds the binaries, starts the relay and n edges, and enrols every
+// client with a one-time token issued on the relay's host and redeemed on the
+// client's: the "token enrolment across hosts" scenario is how the topology
+// comes to exist at all.
+func bringUp(t *testing.T, n int) *harness {
+	var id [4]byte
+	rand.Read(id[:])
+	h := &harness{t: t, run: hex.EncodeToString(id[:]), seen: map[envelope.StreamID][]client.Record{}}
+	if out, err := ctr("system", "status"); err != nil || !strings.Contains(out, "running") {
+		t.Fatalf("the container service is not running: run `container system start` first\n%s", out)
+	}
+	// A container left by an earlier run is removed, never used.
+	removeAll(prefix)
+	// The run's files are in this package's directory, under .run/, which git
+	// ignores; a bind mount is what makes them a container's /qr.
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.dir = filepath.Join(here, ".run", h.run)
+	if err := os.MkdirAll(filepath.Join(h.dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := prefix + h.run + "-"
+	cleanup := func() {
+		if h.observer != nil {
+			h.observer.Close()
+		}
+		removeAll(mine)
+		if !t.Failed() {
+			os.RemoveAll(h.dir)
+		} else {
+			t.Logf("the run's files are kept in %s", h.dir)
+		}
+	}
+	t.Cleanup(cleanup)
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt)
+	go func() {
+		<-interrupted
+		removeAll(mine)
+		os.Exit(1)
+	}()
+
+	// Nothing is built inside a container: the binaries are cross-compiled here.
+	for _, pkg := range []string{"./cmd/quill-relayd", "./cmd/quill-ship", "./cmd/quill-relay", "./live/edgewriter"} {
+		build := exec.Command("go", "build", "-o", filepath.Join(h.dir, "bin")+"/", pkg)
+		build.Dir = ".."
+		build.Env = append(os.Environ(), "GOWORK=off", "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("building %s: %v\n%s", pkg, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, "bin", "supervise"), []byte(supervise), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := func(name, data, command string, extra ...string) string {
+		container := mine + name
+		args := append([]string{"run", "-d", "--name", container, "-m", "256m"}, extra...)
+		args = append(args, "-v", filepath.Join(h.dir, "bin")+":/qr/bin", "-v", data+":/qr/data", image, "sh", "-c", command)
+		h.must(ctr(args...))
+		return container
+	}
+
+	// The relay.
+	relayDir := filepath.Join(h.dir, "relay")
+	os.MkdirAll(relayDir, 0o755)
+	relayKey := keystest.NewRelay(relayDir)
+	principals := `"observer":{"read":["*"],"consume":{"*":["*"]}}`
+	for i := range n {
+		principals += fmt.Sprintf(`,"edge-%d":{"append":["%s"],"reset":["%s"]}`, i, topic, topic)
+	}
+	keystest.WriteAccess(filepath.Join(relayDir, "access.json"), "{"+principals+"}")
+	h.writeRelayConfig(`"key":"/qr/data/relay.key"`)
+	h.relay = start("relay", relayDir, "sh /qr/bin/supervise relayd /qr/bin/quill-relayd -config /qr/data/relay.json", "--cap-add", "CAP_NET_ADMIN")
+	h.addr = net.JoinHostPort(address(t, h.relay), port)
+	h.waitFor("the relay to listen", 60*time.Second, func() bool {
+		c, err := net.DialTimeout("tcp", h.addr, time.Second)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	})
+	issue := func(principal string) string {
+		out := h.must(sh(h.relay, fmt.Sprintf("/qr/bin/quill-relay enrol issue -root /qr/data/root -key /qr/data/relay.key -addr %s -principal %s -by live", h.addr, principal)))
+		return strings.TrimSpace(out)
+	}
+
+	// The observer, on this host: enrolled over the network like any client.
+	h.obsKey = filepath.Join(h.dir, "observer.key")
+	if who, err := client.Enrol(context.Background(), issue("observer"), h.obsKey); err != nil || who != "observer" {
+		t.Fatalf("enrolling the observer: %q, %v", who, err)
+	}
+	if f, err := keys.Load(h.obsKey); err != nil || len(f.Pins) != 1 || f.Pins[0] != relayKey.Pin {
+		t.Fatalf("the observer's key file does not pin the relay's key: %v", err)
+	}
+	h.observer = h.dialObserver()
+
+	// The edges: a writer and a shipper each, both held down until the host is enrolled.
+	for i := range n {
+		e := &edge{name: fmt.Sprintf("edge-%d", i), dir: filepath.Join(h.dir, fmt.Sprintf("edge-%d", i))}
+		os.MkdirAll(e.dir, 0o755)
+		h.hold(e.dir, "writer")
+		h.hold(e.dir, "ship")
+		e.container = start(e.name, e.dir, fmt.Sprintf(
+			"sh /qr/bin/supervise writer /qr/bin/edgewriter -dir /qr/data/log -host %s -run %s & "+
+				"exec sh /qr/bin/supervise ship /qr/bin/quill-ship run -dir /qr/data/log -identity /qr/data/edge.key -topic %s",
+			e.name, h.run, topic))
+		e.ip = address(t, e.container)
+		h.edges = append(h.edges, e)
+	}
+	for _, e := range h.edges {
+		out := h.must(sh(e.container, "/qr/bin/quill-relay enrol -out /qr/data/edge.key "+issue(e.name)))
+		if !strings.Contains(out, "enrolled as "+e.name) {
+			t.Fatalf("%s: enrol said %q", e.name, out)
+		}
+		h.release(e.dir, "writer")
+	}
+	for _, e := range h.edges {
+		h.waitFor(e.name+"'s log to exist", 30*time.Second, func() bool { return h.edgeHead(e) > 0 })
+		r, err := quill.OpenReader(filepath.Join(e.dir, "log"), quill.ReaderOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hex.Decode(e.id[:], []byte(r.ID())); err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		h.release(e.dir, "ship")
+	}
+	return h
+}
+
+// writeRelayConfig writes the relay's configuration, with the given key fields.
+func (h *harness) writeRelayConfig(keyFields string) {
+	h.t.Helper()
+	cfg := fmt.Sprintf(`{"listen":"0.0.0.0:%s","root":"/qr/data/root","access":"/qr/data/access.json","topics":{"%s":{"retention":"-1s"},"private":{"retention":"-1s"}},%s}`, port, topic, keyFields)
+	if err := os.WriteFile(filepath.Join(h.dir, "relay", "relay.json"), []byte(cfg), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) dialObserver() *client.Client {
+	h.t.Helper()
+	c, err := client.Dial(client.Options{Identity: h.obsKey, RequestTimeout: 10 * time.Second})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return c
+}
+
+// edgeHead is the last record durable in an edge's log, read from its files.
+func (h *harness) edgeHead(e *edge) uint64 {
+	r, err := quill.OpenReader(filepath.Join(e.dir, "log"), quill.ReaderOptions{})
+	if err != nil {
+		return 0
+	}
+	defer r.Close()
+	head, err := r.Head()
+	if err != nil {
+		return 0
+	}
+	return head
+}
+
+// edgeRecords reads an edge's log, sequences from … to, from its files.
+func (h *harness) edgeRecords(e *edge, from, to uint64) map[uint64]string {
+	h.t.Helper()
+	r, err := quill.OpenReader(filepath.Join(e.dir, "log"), quill.ReaderOptions{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer r.Close()
+	out := map[uint64]string{}
+	err = r.Scan(from, int(to-from+1), func(rec quill.Record) bool {
+		out[rec.Seq] = string(rec.Payload)
+		return true
+	})
+	if err != nil {
+		h.t.Fatalf("%s: reading its log: %v", e.name, err)
+	}
+	return out
+}
+
+// pull reads what the central topic has gained, through the relay, as a
+// remote reader would. It returns false if the relay could not be asked.
+func (h *harness) pull() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for rec, err := range h.observer.Reader(topic).Records(ctx, h.cursor+1) {
+		if err != nil {
+			return false
+		}
+		if rec.Seq != h.cursor+1 {
+			h.t.Fatalf("the central log gave sequence %d after %d", rec.Seq, h.cursor)
+		}
+		h.cursor = rec.Seq
+		h.seen[rec.StreamID] = append(h.seen[rec.StreamID], rec)
+	}
+	return true
+}
+
+// stored returns the central records of an edge's stream, in central order.
+func (h *harness) stored(e *edge) []client.Record {
+	h.pull()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.seen[e.id])
+}
+
+// mark is the highest stream sequence of an edge that the central log holds.
+func (h *harness) mark(e *edge) uint64 {
+	var top uint64
+	for _, r := range h.stored(e) {
+		top = max(top, r.StreamSeq)
+	}
+	return top
+}
+
+// converge waits until every edge record durable at the edge now is in the
+// central log, and then checks each edge's stream: its records are the edge
+// log's, under its own principal, each once and in order. This is G1, G2, G4
+// and G5 on real hosts.
+func (h *harness) converge(what string) {
+	h.t.Helper()
+	for _, e := range h.edges {
+		target := h.edgeHead(e)
+		h.waitFor(fmt.Sprintf("%s: %s's record %d at the relay", what, e.name, target), 90*time.Second, func() bool { return h.mark(e) >= target })
+		h.check(what, e, target)
+	}
+}
+
+func (h *harness) check(what string, e *edge, upTo uint64) {
+	h.t.Helper()
+	got := h.stored(e)
+	if e.rewound {
+		return // a reset stream holds some records twice, by design; its scenario checks it
+	}
+	want := h.edgeRecords(e, 1, upTo)
+	for i, r := range got {
+		if r.StreamSeq != uint64(i+1) {
+			h.t.Fatalf("%s: %s's stream holds sequence %d at position %d: not once each and in order", what, e.name, r.StreamSeq, i+1)
+		}
+		if r.Principal != e.name {
+			h.t.Fatalf("%s: %s's record %d is stored as %s's", what, e.name, r.StreamSeq, r.Principal)
+		}
+		if r.StreamSeq <= upTo && string(r.Payload) != want[r.StreamSeq] {
+			h.t.Fatalf("%s: %s's record %d is %q at the relay and %q at the edge", what, e.name, r.StreamSeq, r.Payload, want[r.StreamSeq])
+		}
+		if !strings.HasPrefix(string(r.Payload), h.run+" "+e.name+" ") {
+			h.t.Fatalf("%s: %s's stream holds a record that is not its own: %q", what, e.name, r.Payload)
+		}
+	}
+	if uint64(len(got)) < upTo {
+		h.t.Fatalf("%s: %s has %d records at the relay, %d at the edge", what, e.name, len(got), upTo)
+	}
+}
+
+// refused reports whether a dial of the relay from this host is refused at
+// once, as against timing out: the mark of a process that is gone on a host
+// that is there.
+func (h *harness) refused() bool {
+	_, err := net.DialTimeout("tcp", h.addr, 3*time.Second)
+	return err != nil && strings.Contains(err.Error(), "refused")
+}
+
+func TestLive(t *testing.T) {
+	n, _ := strconv.Atoi(os.Getenv(nodesEnv))
+	if n < 2 {
+		t.Skipf("the live tier runs only with %s set to the number of edges, at least 2", nodesEnv)
+	}
+	version, _ := ctr("--version")
+	t.Logf("%d edges; %s", n, strings.TrimSpace(version))
+	h := bringUp(t, n)
+	relayDir := filepath.Join(h.dir, "relay")
+	step := func(name string, f func(t *testing.T)) {
+		began := time.Now()
+		ok := t.Run(name, func(t *testing.T) { h.t = t; f(t) })
+		h.t = t
+		t.Logf("%-40s %v in %v", name, map[bool]string{true: "pass", false: "FAIL"}[ok], time.Since(began).Round(time.Millisecond))
+		if !ok {
+			t.FailNow() // the scenarios share one topology: after a failure the rest would say nothing
+		}
+	}
+
+	step("baseline and token enrolment", func(t *testing.T) {
+		h.waitFor("every edge to have written 200 records", 60*time.Second, func() bool {
+			for _, e := range h.edges {
+				if h.edgeHead(e) < 200 {
+					return false
+				}
+			}
+			return true
+		})
+		h.converge("baseline")
+		// One stream per edge and nothing else: no record under a principal that did not send it.
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.seen) != n {
+			t.Fatalf("%d streams at the relay, %d edges", len(h.seen), n)
+		}
+	})
+
+	step("relay killed and held down", func(t *testing.T) {
+		before := map[*edge]uint64{}
+		h.down(h.relay, relayDir, "relayd", "quill-relayd")
+		// In effect: the host is there and nothing listens.
+		h.waitFor("a dial of the relay to be refused", 20*time.Second, h.refused)
+		for _, e := range h.edges {
+			before[e] = h.edgeHead(e)
+		}
+		// The edges go on writing, and none of it can have arrived.
+		for _, e := range h.edges {
+			h.waitFor(e.name+" to write 300 more records during the outage", 60*time.Second, func() bool { return h.edgeHead(e) >= before[e]+300 })
+		}
+		if h.pull() {
+			t.Fatal("the relay answered a read while it was held down")
+		}
+		if running(h.relay, "quill-relayd") || !h.refused() {
+			t.Fatal("the relay came back while it was held down")
+		}
+		h.release(relayDir, "relayd")
+		h.converge("after the relay was held down")
+	})
+
+	step("relay killed mid-flight", func(t *testing.T) {
+		was := pid(h.relay, "quill-relayd")
+		for range 4 {
+			time.Sleep(700 * time.Millisecond)
+			kill(h.relay, "quill-relayd")
+		}
+		h.waitFor("the relay to be back", 30*time.Second, func() bool {
+			now := pid(h.relay, "quill-relayd")
+			return now != "" && now != was
+		})
+		h.converge("after four kills of the relay")
+	})
+
+	step("shipper killed and held down", func(t *testing.T) {
+		e := h.edges[0]
+		h.down(e.container, e.dir, "ship", "quill-ship")
+		at := h.mark(e)
+		head := h.edgeHead(e)
+		h.waitFor("the edge to write 300 more records with no shipper", 60*time.Second, func() bool { return h.edgeHead(e) >= head+300 })
+		// In effect: no shipper, and the relay has nothing new from this edge.
+		if running(e.container, "quill-ship") {
+			t.Fatal("the shipper is running while it is held down")
+		}
+		if now := h.mark(e); now != at {
+			t.Fatalf("the relay's mark for %s moved from %d to %d with no shipper", e.name, at, now)
+		}
+		// The others are not affected.
+		other := h.edges[1]
+		was := h.mark(other)
+		h.waitFor("another edge to go on shipping", 30*time.Second, func() bool { return h.mark(other) > was })
+		h.release(e.dir, "ship")
+		h.converge("after a shipper was held down")
+	})
+
+	step("shipper and writer killed mid-flight", func(t *testing.T) {
+		for _, e := range h.edges {
+			for range 3 {
+				kill(e.container, "quill-ship")
+				kill(e.container, "edgewriter")
+				time.Sleep(300 * time.Millisecond)
+			}
+		}
+		for _, e := range h.edges {
+			head := h.edgeHead(e)
+			h.waitFor(e.name+"'s writer to be writing again", 30*time.Second, func() bool { return h.edgeHead(e) > head })
+		}
+		// What counts is what is durable at the edge, not what the writer was
+		// told: converge takes each edge's head from its files.
+		h.converge("after kills of shippers and writers")
+	})
+
+	step("partition", func(t *testing.T) {
+		if out, err := sh(h.relay, "apk add --no-cache iptables"); err != nil {
+			t.Skipf("iptables could not be installed in the relay's container (it needs a package mirror): %v\n%s", err, out)
+		}
+		cut, other := h.edges[0], h.edges[1]
+		probe := func(e *edge) (out string, took time.Duration, err error) {
+			began := time.Now()
+			out, err = sh(e.container, "timeout 5 /qr/bin/quill-relay topics -identity /qr/data/edge.key")
+			return out, time.Since(began), err
+		}
+		if out, _, err := probe(cut); err != nil || !strings.Contains(out, topic) {
+			t.Fatalf("before the cut, %s cannot reach the relay: %v %s", cut.name, err, out)
+		}
+		h.must(sh(h.relay, "iptables -I INPUT -s "+cut.ip+" -j DROP"))
+		restore := func() { sh(h.relay, "iptables -D INPUT -s "+cut.ip+" -j DROP") }
+		defer restore()
+		// In effect: the cut edge's dial times out, and is not refused; another edge still gets through.
+		if out, took, err := probe(cut); err == nil || took < 4*time.Second || strings.Contains(out, "refused") {
+			t.Fatalf("the cut edge's dial did not time out: %v after %v: %s", err, took, out)
+		}
+		if out, _, err := probe(other); err != nil || !strings.Contains(out, topic) {
+			t.Fatalf("an edge that was not cut cannot reach the relay: %v %s", err, out)
+		}
+		at := h.mark(cut)
+		head, otherMark := h.edgeHead(cut), h.mark(other)
+		h.waitFor("the cut edge to write 300 more records", 60*time.Second, func() bool { return h.edgeHead(cut) >= head+300 })
+		h.waitFor("the other edge to go on shipping", 30*time.Second, func() bool { return h.mark(other) > otherMark })
+		// A batch that was in flight when the rule went in may still have landed; nothing after it does.
+		settled := h.mark(cut)
+		time.Sleep(3 * time.Second)
+		if now := h.mark(cut); now != settled {
+			t.Fatalf("records of the cut edge arrived during the cut: its mark went from %d (at the cut %d) to %d", settled, at, now)
+		}
+		restore()
+		h.converge("after the partition")
+	})
+
+	step("an unenrolled key and a forbidden topic", func(t *testing.T) {
+		// A key nobody enrolled, pinning the relay correctly: refused, and nothing of it is stored.
+		f, err := keys.Load(h.obsKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		strangerKey := filepath.Join(h.dir, "stranger.key")
+		if _, err := keys.Create(strangerKey, f.Relay, f.Pins); err != nil {
+			t.Fatal(err)
+		}
+		stranger, err := client.Dial(client.Options{Identity: strangerKey, RequestTimeout: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stranger.Close()
+		_, err = stranger.Stream(topic, envelope.StreamID{0xba, 0xd0}).Append(context.Background(), 1, []client.StreamRecord{{Payload: []byte("from a stranger")}})
+		var refusal *client.StatusError
+		if !errors.As(err, &refusal) || refusal.Status != 401 {
+			t.Fatalf("an append with a key that is not enrolled: %v", err)
+		}
+		// An enrolled edge, on a topic that exists and that it may not use.
+		out, err := sh(h.edges[0].container, "echo forbidden | /qr/bin/quill-relay append -identity /qr/data/edge.key -topic private")
+		if err == nil || !strings.Contains(out, "403 forbidden") {
+			t.Fatalf("an append to a forbidden topic: %v %s", err, out)
+		}
+		if head, err := h.observer.Reader("private").Head(); err != nil || head != 0 {
+			t.Fatalf("the forbidden topic holds %d records (%v)", head, err)
+		}
+		h.pull()
+		h.mu.Lock()
+		streams := len(h.seen)
+		h.mu.Unlock()
+		if streams != n {
+			t.Fatalf("%d streams at the relay after the refusals, want the %d edges'", streams, n)
+		}
+		log, _ := os.ReadFile(filepath.Join(relayDir, "relayd.log"))
+		if !bytes.Contains(log, []byte("kind=unauthenticated")) || !bytes.Contains(log, []byte("kind=forbidden")) {
+			t.Fatalf("the relay's log does not show the refusals")
+		}
+	})
+
+	step("connection flood", func(t *testing.T) {
+		was := pid(h.relay, "quill-relayd")
+		const flood = 1100
+		var conns []net.Conn
+		defer func() {
+			for _, c := range conns {
+				c.Close()
+			}
+		}()
+		for range flood {
+			c, err := net.DialTimeout("tcp", h.addr, 5*time.Second)
+			if err != nil {
+				break // the relay's host refusing more is the bound doing its work
+			}
+			conns = append(conns, c)
+		}
+		if len(conns) < 300 {
+			t.Fatalf("only %d connections could be opened: the flood is not one", len(conns))
+		}
+		// In effect: the relay has closed all but its bound for one address.
+		time.Sleep(2 * time.Second)
+		open := 0
+		for _, c := range conns {
+			c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+			if _, err := c.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+				open++
+			}
+		}
+		t.Logf("%d connections opened from one address, %d still open after two seconds", len(conns), open)
+		if open > 128 {
+			t.Fatalf("%d idle connections from one address are still open: the bound per address is 128", open)
+		}
+		// The edges, at other addresses, are served through it, with their shippers
+		// made to dial again.
+		marks := map[*edge]uint64{}
+		for _, e := range h.edges {
+			marks[e] = h.edgeHead(e)
+			kill(e.container, "quill-ship")
+		}
+		for _, c := range conns {
+			c.Close() // this host's own address is at its bound; the observer needs a place
+		}
+		conns = nil
+		for _, e := range h.edges {
+			h.waitFor(e.name+" to ship through the flood's aftermath", 60*time.Second, func() bool { return h.mark(e) > marks[e] })
+		}
+		if now := pid(h.relay, "quill-relayd"); now != was {
+			t.Fatalf("the relay's process changed from %s to %s during the flood", was, now)
+		}
+		h.converge("after the flood")
+	})
+
+	step("a remote consumer follows through relay restarts", func(t *testing.T) {
+		rd := h.observer.Reader(topic)
+		head, err := rd.Head()
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := head + 1
+		ctx, cancel := context.WithCancel(context.Background())
+		var (
+			mu    sync.Mutex
+			got   []uint64
+			taken int
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for ctx.Err() == nil {
+				cons, err := rd.Consumer("follower", quill.ConsumerOptions{})
+				if err != nil {
+					time.Sleep(200 * time.Millisecond) // the relay is down, or the old lease has not run out
+					continue
+				}
+				mu.Lock()
+				taken++
+				mu.Unlock()
+				if cons.Offset() < first {
+					if err := cons.Commit(first); err != nil {
+						cons.Close()
+						continue
+					}
+				}
+				for rec, err := range cons.Follow(ctx) {
+					if err != nil {
+						break // the lease was lost with the relay: take the consumer again
+					}
+					mu.Lock()
+					got = append(got, rec.Seq)
+					mu.Unlock()
+					if err := cons.Commit(rec.Seq + 1); err != nil {
+						break
+					}
+				}
+				cons.Close()
+			}
+		}()
+		count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
+		h.waitFor("the follower to read 100 records", 60*time.Second, func() bool { return count() >= 100 })
+		for range 2 {
+			kill(h.relay, "quill-relayd")
+			at := count()
+			h.waitFor("the follower to read 100 more records after a kill", 90*time.Second, func() bool { return count() >= at+100 })
+		}
+		cancel()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		if taken < 3 {
+			t.Fatalf("the consumer was taken %d times: the kills did not end its lease", taken)
+		}
+		// At-least-once: every record from the first on, in order; one it had read
+		// and not yet committed when the relay died may come again, and none is missed.
+		next, again := first, 0
+		for _, seq := range got {
+			switch {
+			case seq == next:
+				next++
+			case seq < next:
+				again++
+			default:
+				t.Fatalf("the follower went from %d to %d: it missed records", next-1, seq)
+			}
+		}
+		t.Logf("the follower read %d records through 2 kills, took its consumer %d times, and saw %d records twice", len(got), taken, again)
+		if again > 2*2 {
+			t.Fatalf("%d records were seen twice: more than one uncommitted record per kill", again)
+		}
+	})
+
+	step("an edge restored from a copy", func(t *testing.T) {
+		e := h.edges[n-1]
+		log, backup := filepath.Join(e.dir, "log"), filepath.Join(e.dir, "backup")
+		stop := func() {
+			h.down(e.container, e.dir, "ship", "quill-ship")
+			h.down(e.container, e.dir, "writer", "edgewriter")
+		}
+		exits := func() int {
+			b, _ := os.ReadFile(filepath.Join(e.dir, "exits"))
+			return strings.Count(string(b), "ship 3\n")
+		}
+		// The backup, taken with nothing running.
+		stop()
+		if err := os.CopyFS(backup, os.DirFS(log)); err != nil {
+			t.Fatal(err)
+		}
+		backedUp := h.edgeHead(e)
+		h.release(e.dir, "writer")
+		h.release(e.dir, "ship")
+		h.waitFor("records written after the backup to reach the relay", 60*time.Second, func() bool { return h.mark(e) >= backedUp+200 })
+		// The restore: the log as it was, and a writer of another generation.
+		stop()
+		relayMark := h.mark(e)
+		if err := os.RemoveAll(log); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(log, os.DirFS(backup)); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(log+".gen", []byte("b"), 0o644)
+		if got := h.edgeHead(e); got != backedUp || got >= relayMark {
+			t.Fatalf("the restored log's head is %d; the backup's was %d and the relay's mark is %d", got, backedUp, relayMark)
+		}
+		h.release(e.dir, "writer")
+		h.waitFor("the restored log to be written to", 30*time.Second, func() bool { return h.edgeHead(e) >= backedUp+50 })
+		// In effect: the shipper stops, each time it is started, and ships nothing.
+		before := exits()
+		h.release(e.dir, "ship")
+		h.waitFor("the shipper to stop three times, with the status for a rewound log", 60*time.Second, func() bool { return exits() >= before+3 })
+		for _, r := range h.stored(e) {
+			if strings.HasPrefix(string(r.Payload), h.run+" "+e.name+" b ") {
+				t.Fatalf("a record of the restored log reached the relay before any reset: %q", r.Payload)
+			}
+		}
+		if now := h.mark(e); now != relayMark || len(h.stored(e)) != int(relayMark) {
+			t.Fatalf("the relay's mark moved from %d to %d while the shipper was refusing to ship", relayMark, now)
+		}
+		// The operator's decision.
+		h.down(e.container, e.dir, "ship", "quill-ship")
+		out, err := sh(e.container, "/qr/bin/quill-ship reset -dir /qr/data/log -identity /qr/data/edge.key -topic "+topic+" -reason 'live tier restore' 2>&1")
+		if err != nil {
+			t.Fatalf("quill-ship reset: %v\n%s", err, out)
+		}
+		e.rewound = true
+		h.release(e.dir, "ship")
+		// Nothing of the restored log is skipped: every record it wrote after the
+		// restore is at the relay under its own sequence.
+		head := h.edgeHead(e)
+		h.waitFor("the restored log's records to reach the relay", 90*time.Second, func() bool {
+			got := h.stored(e)
+			return len(got) > 0 && got[len(got)-1].StreamSeq >= head && strings.Contains(string(got[len(got)-1].Payload), " b ")
+		})
+		want := h.edgeRecords(e, backedUp+1, head)
+		have := map[uint64]string{}
+		for _, r := range h.stored(e) {
+			if strings.HasPrefix(string(r.Payload), h.run+" "+e.name+" b ") {
+				have[r.StreamSeq] = string(r.Payload)
+			}
+		}
+		for seq := backedUp + 1; seq <= head; seq++ {
+			if have[seq] != want[seq] {
+				t.Fatalf("record %d of the restored log is %q at the edge and %q at the relay", seq, want[seq], have[seq])
+			}
+		}
+		relayLog, _ := os.ReadFile(filepath.Join(relayDir, "relayd.log"))
+		if !bytes.Contains(relayLog, []byte("live tier restore")) {
+			t.Fatal("the relay's log does not record the reset and its reason")
+		}
+		t.Logf("backup at %d, relay's mark %d at the restore, %d records of the restored log delivered after the reset", backedUp, relayMark, head-backedUp)
+		h.converge("after the reset") // the other edges were never touched
+	})
+
+	step("the relay's key rotates with two pins", func(t *testing.T) {
+		old, err := keys.Load(filepath.Join(relayDir, "relay.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextDir := filepath.Join(relayDir, "next")
+		os.MkdirAll(nextDir, 0o755)
+		next := keystest.NewRelay(nextDir)
+		pins := func(path string) []keys.ID {
+			f, err := keys.Load(path)
+			if err != nil {
+				return nil
+			}
+			return f.Pins
+		}
+		everyClient := func(want ...keys.ID) bool {
+			if _, err := h.observer.Topics(); err != nil {
+				return false
+			}
+			for _, path := range append([]string{h.obsKey}, h.edgeKeys()...) {
+				if !slices.Equal(pins(path), want) {
+					return false
+				}
+			}
+			return true
+		}
+		hup := func() { h.must(sh(h.relay, "pkill -HUP -x quill-relayd")) }
+		// 1. Announce.
+		h.writeRelayConfig(`"key":"/qr/data/relay.key","next_key":"/qr/data/next/relay.key"`)
+		hup()
+		h.waitFor("every client to hold both pins", 60*time.Second, func() bool { return everyClient(keys.IDOf(old.Key), next.Pin) })
+		// 2. Move. Every shipper is made to dial again: it must accept the new key.
+		h.writeRelayConfig(`"key":"/qr/data/next/relay.key"`)
+		hup()
+		marks := map[*edge]uint64{}
+		for _, e := range h.edges {
+			marks[e] = h.mark(e)
+			kill(e.container, "quill-ship")
+		}
+		for _, e := range h.edges {
+			h.waitFor(e.name+" to ship to the relay under its new key", 60*time.Second, func() bool { return h.mark(e) > marks[e] })
+		}
+		// A client started now, from its key file, reaches the relay and holds the new pin alone.
+		fresh := h.dialObserver()
+		defer fresh.Close()
+		if _, err := fresh.Topics(); err != nil {
+			t.Fatalf("a client started after the move: %v", err)
+		}
+		h.observer.Close()
+		h.observer = h.dialObserver()
+		h.waitFor("every client to hold the new pin alone", 60*time.Second, func() bool { return everyClient(next.Pin) })
+		h.converge("after the relay's key was changed")
+	})
+}
+
+func (h *harness) edgeKeys() []string {
+	var out []string
+	for _, e := range h.edges {
+		out = append(out, filepath.Join(e.dir, "edge.key"))
+	}
+	return out
+}

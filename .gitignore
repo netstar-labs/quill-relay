@@ -37,3 +37,6 @@ coverage.out
 
 # The program TestABuiltProgramCannotUseAFakeAuthenticator writes, builds and removes.
 cmd/quill-relayd/zz-fake-auth-*/
+
+# The live tier keeps each run's files here; a run that fails leaves them for reading.
+live/.run/
