@@ -310,6 +310,9 @@ func TestAppendingAndReadingThroughTheCommand(t *testing.T) {
 			t.Fatalf("line %d: payload %q, base64 %v", i, rec.Raw["payload"], rec.Raw["payload_b64"])
 		}
 	}
+	if got := ok(t, "", with("read", "-limit", "2")...); strings.Count(got, "\n") != 1 {
+		t.Fatalf("read -limit 2 printed:\n%s", got)
+	}
 	// stat and streams.
 	if got := ok(t, "", with("stat")...); !strings.HasPrefix(got, "head 5\nfirst 1\nrecords 5\n") {
 		t.Fatalf("stat: %q", got)
@@ -378,6 +381,9 @@ func TestAppendingAndReadingThroughTheCommand(t *testing.T) {
 	// reset: the stream's mark comes down, and the next append on it is new.
 	if got := ok(t, "", with("reset", "-stream", stream, "-to", "1", "-reason", "test")...); got != "stream "+stream+": mark 1, was 3" {
 		t.Fatalf("reset said %q", got)
+	}
+	if got := ok(t, "", with("streams")...); !strings.Contains(got, stream+" mark 1 at ") || !strings.Contains(got, "resets 1") {
+		t.Fatalf("streams after the reset: %q", got)
 	}
 	// What the relay refuses is an error, with the relay's reason.
 	for name, c := range map[string]struct {

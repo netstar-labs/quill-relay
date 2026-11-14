@@ -67,9 +67,10 @@ shown to change nothing or was closed with a new test.
 
 | Phase | Faults tried | Not noticed, and why |
 |---|---|---|
-| 1–4 | recorded at each phase's stop | each closed with a test or shown equivalent |
+| 1–4 | counted at each phase's stop, and not kept here | each closed with a test or shown to change nothing |
 | 5 | 17 | none |
 | 6 | 61 | three: two changed nothing (redundant code, one of them then removed); one is the state directory's owner check, which only differs when run as root ([untestable-without-x.md](untestable-without-x.md)) |
+| 7 | 37 | one: `quill-relay commit` taking a consumer that is ahead of its log (the `Rewind` option). The relay's side and the library's are tested (`TestConsumerRoutes`, `TestConsumerLease`); the command passing the option on is not, because it needs a topic log restored under a running relay |
 
 ## The self-review before the audit
 
