@@ -169,6 +169,16 @@ func (s *Server) handleLease(c *call) error {
 	}
 	t.lmu.Lock()
 	defer t.lmu.Unlock()
+	// fail and close take the log out of service before they drop the leases,
+	// and this request may have waited for lmu while they did: a lease stored on
+	// a retired log would outlive it. While the log is still in service here,
+	// dropLeases has not run yet and will drop whatever is stored under lmu.
+	t.mu.Lock()
+	serving := t.log == log
+	t.mu.Unlock()
+	if !serving {
+		return errReopening
+	}
 	now := s.cfg.now()
 	if c.r.Header.Get(wire.LeaseHeader) != "" {
 		l, err := t.heldLocked(c, name)

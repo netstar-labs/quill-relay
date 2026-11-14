@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -880,5 +881,77 @@ func TestAReadKeepsTheRecordsBeforeAStorageError(t *testing.T) {
 	fault.after.Store(1 << 20) // the fault was of the moment: the next read gets everything
 	if seqs, _ := frames(t, ts, base+"/records?from=5", "reader", ""); len(seqs) != 6 || seqs[0] != 5 || seqs[5] != 10 {
 		t.Fatalf("the read after the fault: %v", seqs)
+	}
+}
+
+// blockedInHandleLease reports whether a request goroutine is parked on a
+// mutex inside handleLease, past c.log(): the one place a take can wait while
+// the test holds the topic's lease lock.
+func blockedInHandleLease() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "(*Server).handleLease") && strings.Contains(g, "(*Mutex).lockSlow") && !strings.Contains(g, "(*call).log") {
+			return true
+		}
+	}
+	return false
+}
+
+// A take that read the topic's log and then waited for the lease lock while the
+// log was taken out of service must not store a lease on the retired log: the
+// lease, and the quill consumer's flock with it, would outlive the log and be
+// renewed for as long as the client kept asking. It gets the answer a moment
+// later would have given, a 503 reopening.
+func TestATakeOnALogRetiredWhileItWaitedStoresNoLease(t *testing.T) {
+	s := start(t, testConfig(t))
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 3)
+	tp := s.topics[testTopic]
+	tp.mu.Lock()
+	retired := tp.log
+	tp.mu.Unlock()
+
+	// Hold the lease lock, as fail's dropLeases does while it runs, and let a
+	// take read the log and queue behind it.
+	tp.lmu.Lock()
+	held := true
+	defer func() {
+		if held {
+			tp.lmu.Unlock()
+		}
+	}()
+	type answer struct {
+		status int
+		body   []byte
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		status, _, body := rawCall(t, ts, "POST", leasePath("w"), "alice", "", wire.LeaseRequest{})
+		answered <- answer{status, body}
+	}()
+	waitFor(t, "the take to queue for the lease lock", blockedInHandleLease)
+
+	// What fail does before it drops the leases: the log leaves service. There
+	// is no lease to drop, so the take finds nothing of the old state but its log.
+	tp.mu.Lock()
+	tp.log = nil
+	tp.mu.Unlock()
+	tp.lmu.Unlock()
+	held = false
+
+	a := <-answered
+	tp.lmu.Lock()
+	stored := tp.leases["w"] != nil
+	tp.lmu.Unlock()
+	// Put the log back so the server closes it.
+	tp.mu.Lock()
+	tp.log = retired
+	tp.mu.Unlock()
+	if stored {
+		t.Errorf("a lease was stored on a log the topic no longer serves (take answered %d %s)", a.status, a.body)
+	}
+	if e, _ := wire.DecodeError(a.body); a.status != 503 || e.Code != wire.CodeReopening {
+		t.Errorf("the take: %d %s, want 503 %s", a.status, a.body, wire.CodeReopening)
 	}
 }
