@@ -82,6 +82,8 @@ func FuzzDecodeError(f *testing.F) {
 	f.Add([]byte(goldenErrorGap))
 	f.Add([]byte(goldenErrorLease))
 	f.Add([]byte(`{"version":1,"code":"x","message":"\ud800"}`))
+	f.Add([]byte(`{"version":1,"code":"gap","code":"busy","message":"m"}`))
+	f.Add([]byte(`{"Version":1,"CODE":"gap","message":"m"}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		e, err := DecodeError(b)
 		if err != nil {

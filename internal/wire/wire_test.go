@@ -139,17 +139,20 @@ func TestErrorBodyIsDecodedStrictly(t *testing.T) {
 		body string
 		want error
 	}{
-		"unknown field":   {`{"version":1,"code":"gap","message":"m","extra":1}`, ErrMalformed},
-		"trailing object": {goldenErrorGap + `{}`, ErrMalformed},
-		"trailing bytes":  {goldenErrorGap + ` x`, ErrMalformed},
-		"no code":         {`{"version":1,"message":"m"}`, ErrMalformed},
-		"version 2":       {`{"version":2,"code":"gap","message":"m"}`, ErrVersion},
-		"no version":      {`{"code":"gap","message":"m"}`, ErrVersion},
-		"not an object":   {`[1]`, ErrMalformed},
-		"negative from":   {`{"version":1,"code":"gap","message":"m","from":-1}`, ErrMalformed},
-		"empty":           {``, ErrMalformed},
-		"html":            {`<html>502 Bad Gateway</html>`, ErrMalformed},
-		"too long":        {`{"version":1,"code":"gap","message":"` + strings.Repeat("m", MaxErrorBody) + `"}`, ErrMalformed},
+		"unknown field":     {`{"version":1,"code":"gap","message":"m","extra":1}`, ErrMalformed},
+		"duplicate code":    {`{"version":1,"code":"gap","code":"busy","message":"m"}`, ErrMalformed},
+		"duplicate version": {`{"version":2,"version":1,"code":"gap","message":"m"}`, ErrMalformed},
+		"wrong-case member": {`{"Version":1,"CODE":"gap","message":"m"}`, ErrMalformed},
+		"trailing object":   {goldenErrorGap + `{}`, ErrMalformed},
+		"trailing bytes":    {goldenErrorGap + ` x`, ErrMalformed},
+		"no code":           {`{"version":1,"message":"m"}`, ErrMalformed},
+		"version 2":         {`{"version":2,"code":"gap","message":"m"}`, ErrVersion},
+		"no version":        {`{"code":"gap","message":"m"}`, ErrVersion},
+		"not an object":     {`[1]`, ErrMalformed},
+		"negative from":     {`{"version":1,"code":"gap","message":"m","from":-1}`, ErrMalformed},
+		"empty":             {``, ErrMalformed},
+		"html":              {`<html>502 Bad Gateway</html>`, ErrMalformed},
+		"too long":          {`{"version":1,"code":"gap","message":"` + strings.Repeat("m", MaxErrorBody) + `"}`, ErrMalformed},
 	} {
 		if _, err := DecodeError([]byte(c.body)); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)

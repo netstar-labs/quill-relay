@@ -1,10 +1,8 @@
 package wire
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 )
 
 // MaxErrorBody is the largest error body a client reads.
@@ -68,14 +66,9 @@ func DecodeError(b []byte) (ErrorBody, error) {
 	if len(b) > MaxErrorBody {
 		return ErrorBody{}, fmt.Errorf("%w: error body of %d bytes", ErrMalformed, len(b))
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	var e ErrorBody
-	if err := dec.Decode(&e); err != nil {
-		return ErrorBody{}, fmt.Errorf("%w: error body: %v", ErrMalformed, err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return ErrorBody{}, fmt.Errorf("%w: bytes after the error body", ErrMalformed)
+	e, err := DecodeControl[ErrorBody](b)
+	if err != nil {
+		return ErrorBody{}, err
 	}
 	if e.Version != Version {
 		return ErrorBody{}, fmt.Errorf("%w: error body version %d", ErrVersion, e.Version)
