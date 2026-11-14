@@ -142,6 +142,6 @@ func (s *Stream) State(ctx context.Context) (StreamState, error) {
 // above to are new although their sequences are not. The relay logs the reason.
 // It returns the mark as it was.
 func (s *Stream) Reset(ctx context.Context, to uint64, reason string) (was uint64, err error) {
-	resp, err := control[wire.ResetResponse](s.c, ctx, http.MethodPost, s.path("/"+hex.EncodeToString(s.id[:])+"/reset"), nil, "", wire.ResetRequest{To: to, Reason: reason})
+	resp, err := control[wire.ResetResponse](s.c, ctx, http.MethodPost, s.path("/"+hex.EncodeToString(s.id[:])+"/reset"), nil, "", wire.ResetRequest{To: &to, Reason: reason})
 	return resp.Was, err
 }

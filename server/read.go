@@ -310,7 +310,7 @@ func (s *Server) handleReset(c *call) error {
 	if err != nil {
 		return err
 	}
-	if req.Reason == "" || len(req.Reason) > 200 || req.To > wire.MaxStreamSeq {
+	if req.Reason == "" || len(req.Reason) > 200 || req.To == nil || *req.To > wire.MaxStreamSeq {
 		return refuse(http.StatusBadRequest, wire.CodeMalformed, "a reset needs a reason of 1 to 200 bytes and a sequence")
 	}
 	now := s.cfg.now()
@@ -319,7 +319,7 @@ func (s *Server) handleReset(c *call) error {
 	if st := t.table.Get(c.principal, id); st != nil {
 		before = st.LastResetAt
 	}
-	was, ok := t.table.Reset(c.principal, id, req.To, now.Unix())
+	was, ok := t.table.Reset(c.principal, id, *req.To, now.Unix())
 	if !ok {
 		t.mu.Unlock()
 		return errNotRewound
@@ -330,7 +330,7 @@ func (s *Server) handleReset(c *call) error {
 	// for again, but one that was half-kept would not be noticed.
 	if err := t.checkpointNow(); err != nil {
 		t.mu.Lock()
-		t.table.Undo(c.principal, id, req.To, now.Unix(), was, before)
+		t.table.Undo(c.principal, id, *req.To, now.Unix(), was, before)
 		t.mu.Unlock()
 		return fmt.Errorf("%w: the reset could not be made durable: %w", errStorage, err)
 	}
@@ -338,8 +338,8 @@ func (s *Server) handleReset(c *call) error {
 	if len(t.resets) == 16 {
 		t.resets = slices.Delete(t.resets, 0, 1)
 	}
-	t.resets = append(t.resets, ResetStat{At: now, Principal: c.principal, StreamID: id, From: was, To: req.To, Reason: req.Reason})
+	t.resets = append(t.resets, ResetStat{At: now, Principal: c.principal, StreamID: id, From: was, To: *req.To, Reason: req.Reason})
 	t.mu.Unlock()
-	s.log.Warn("stream reset", "topic", t.name, "principal", c.principal, "stream", hex.EncodeToString(id[:]), "from", was, "to", req.To, "reason", req.Reason)
-	return c.json(wire.ResetResponse{HWM: req.To, Was: was})
+	s.log.Warn("stream reset", "topic", t.name, "principal", c.principal, "stream", hex.EncodeToString(id[:]), "from", was, "to", *req.To, "reason", req.Reason)
+	return c.json(wire.ResetResponse{HWM: *req.To, Was: was})
 }

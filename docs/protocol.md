@@ -211,7 +211,7 @@ the stream and both marks. The reset is durable before it is answered. The answe
 |---|---|
 | 409 `not_rewound` | The caller has no such stream, or its mark is not above `to` |
 | 403 `forbidden` | The principal may not reset |
-| 400 `malformed` | No reason, a reason over 200 bytes, a stream ID that is not 32 hex digits |
+| 400 `malformed` | No reason, a reason over 200 bytes, no `to`, a stream ID that is not 32 hex digits |
 
 After a reset the topic's log holds two records with the same stream sequence for every sequence the stream
 sends again: one from before the rewind and one from after. A reader tells them apart by central sequence.

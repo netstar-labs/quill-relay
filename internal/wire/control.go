@@ -147,8 +147,8 @@ func ParseSum(s string) (uint32, bool) {
 
 // ResetRequest is the body of POST …/streams/{id}/reset.
 type ResetRequest struct {
-	To     uint64 `json:"to"`     // the stream's new high-water mark, below the present one
-	Reason string `json:"reason"` // why, for the relay's log; 1 to 200 bytes
+	To     *uint64 `json:"to"`     // the stream's new high-water mark, below the present one; required, so that a body without it is not a reset to 0
+	Reason string  `json:"reason"` // why, for the relay's log; 1 to 200 bytes
 }
 
 // ResetResponse answers a reset.

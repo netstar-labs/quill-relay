@@ -314,7 +314,14 @@ func TestControlBodiesAreStrict(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if got, err := wire.DecodeControl[wire.ResetRequest]([]byte(` {"reason":"x","to":7} `)); err != nil || got.To != 7 {
+	if got, err := wire.DecodeControl[wire.ResetRequest]([]byte(` {"reason":"x","to":7} `)); err != nil || got.To == nil || *got.To != 7 {
 		t.Errorf("a good body: %+v, %v", got, err)
+	}
+	// An explicit 0 is a sequence; a body without one is read as no sequence, not as 0.
+	if got, err := wire.DecodeControl[wire.ResetRequest]([]byte(`{"to":0,"reason":"x"}`)); err != nil || got.To == nil || *got.To != 0 {
+		t.Errorf("an explicit zero: %+v, %v", got, err)
+	}
+	if got, err := wire.DecodeControl[wire.ResetRequest]([]byte(`{"reason":"x"}`)); err != nil || got.To != nil {
+		t.Errorf("no to: %+v, %v", got, err)
 	}
 }

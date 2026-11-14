@@ -35,7 +35,7 @@ func TestStreamReset(t *testing.T) {
 	ts := serveHandler(t, s)
 	mustAppend(t, s, "operator-edge", sid(1), 1, 100)
 	mustAppend(t, s, "plain-edge", sid(1), 1, 100)
-	reset := func(to uint64, reason string) wire.ResetRequest { return wire.ResetRequest{To: to, Reason: reason} }
+	reset := func(to uint64, reason string) wire.ResetRequest { return wire.ResetRequest{To: &to, Reason: reason} }
 
 	// One stream asked for by id carries the checksum of its last record.
 	one := get[wire.StreamsResponse](t, ts, "GET", fmt.Sprintf("%s/streams?id=%x", base, sid(1)), "operator-edge", "", nil).Streams
@@ -58,6 +58,7 @@ func TestStreamReset(t *testing.T) {
 	for name, body := range map[string]any{
 		"no reason": reset(40, ""), "a long reason": reset(40, strings.Repeat("r", 201)), "no body": "", "an unknown field": `{"to":40,"reason":"r","force":true}`,
 		"past the largest sequence": reset(wire.MaxStreamSeq+1, "r"),
+		"no to":                     `{"reason":"r"}`, "a null to": `{"to":null,"reason":"r"}`,
 	} {
 		if got, _, out := rawCall(t, ts, "POST", resetPath(sid(1)), "operator-edge", "", body); got != 400 {
 			t.Errorf("a reset with %s: %d %s", name, got, out)
@@ -124,7 +125,7 @@ func TestAResetSurvivesARebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: 40, Reason: "r"})
+	get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: new(uint64(40)), Reason: "r"})
 	// The answer has been sent: the disk as it is now is what a crash would leave.
 	atReset, err := os.ReadFile(checkpointPath(cfg))
 	if err != nil {
@@ -153,7 +154,7 @@ func TestAResetSurvivesARebuild(t *testing.T) {
 	}
 	// Reset again, and let records follow: now the log itself carries the reset.
 	ts = serveHandler(t, s)
-	get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: 40, Reason: "r"})
+	get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: new(uint64(40)), Reason: "r"})
 	mustAppend(t, s, "edge", sid(1), 41, 5)
 	want := streamOf(t, s, "edge", sid(1))
 	if want.HWM != 45 || want.Resets != 1 {
@@ -181,7 +182,7 @@ func TestAResetThatCannotBeMadeDurableIsUndone(t *testing.T) {
 	if err := os.Mkdir(checkpointPath(cfg)+".tmp", 0o700); err != nil { // where the checkpoint's temporary file goes
 		t.Fatal(err)
 	}
-	refused(t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: 40, Reason: "r"}, 500, wire.CodeStorage)
+	refused(t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: new(uint64(40)), Reason: "r"}, 500, wire.CodeStorage)
 	if st := streamOf(t, s, "edge", sid(1)); st.HWM != 100 || st.Resets != 0 || st.LastResetAt != 0 {
 		t.Fatalf("after a reset that failed: %+v", st)
 	}
@@ -189,5 +190,5 @@ func TestAResetThatCannotBeMadeDurableIsUndone(t *testing.T) {
 		t.Fatal("a failed reset is in Stat")
 	}
 	os.Remove(checkpointPath(cfg) + ".tmp")
-	get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: 40, Reason: "r"})
+	get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", wire.ResetRequest{To: new(uint64(40)), Reason: "r"})
 }

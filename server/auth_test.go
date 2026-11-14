@@ -433,7 +433,7 @@ func TestAccessRulesPerOperation(t *testing.T) {
 		{"GET", base + "/head", nil, "reader worker keeper root"},
 		{"GET", base + "/stat", nil, "reader worker keeper root"},
 		{"GET", base + "/offset?time=0", nil, "reader worker keeper root"},
-		{"POST", base + "/streams/" + stream + "/reset", wire.ResetRequest{To: 0, Reason: "test"}, "fixer root"},
+		{"POST", base + "/streams/" + stream + "/reset", wire.ResetRequest{To: new(uint64(0)), Reason: "test"}, "fixer root"},
 		{"POST", base + "/consumers/billing", wire.RegisterRequest{}, "worker keeper root"},
 		{"POST", base + "/consumers/billing", wire.RegisterRequest{Protect: true}, "keeper root"},
 		{"POST", base + "/consumers/job-7", wire.RegisterRequest{}, "worker keeper root"},
