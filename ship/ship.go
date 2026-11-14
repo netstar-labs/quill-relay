@@ -6,6 +6,7 @@
 package ship
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -114,21 +115,15 @@ func Open(cfg Config) (*Shipper, error) {
 	case cfg.BatchBytes < 0:
 		return nil, fmt.Errorf("%w: BatchBytes is negative", ErrConfig)
 	}
-	if cfg.Consumer == "" {
-		cfg.Consumer = DefaultConsumer
-	}
-	if cfg.BatchBytes == 0 {
-		cfg.BatchBytes = DefaultBatchBytes
-	}
+	cfg.Consumer = cmp.Or(cfg.Consumer, DefaultConsumer)
+	cfg.BatchBytes = cmp.Or(cfg.BatchBytes, DefaultBatchBytes)
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
-	if cfg.progress == 0 {
-		cfg.progress = time.Hour
-	}
+	cfg.progress = cmp.Or(cfg.progress, time.Hour)
 	reader, err := quill.OpenReader(cfg.Dir, quill.ReaderOptions{MaxReadBytes: cfg.BatchBytes})
 	if err != nil {
 		return nil, err

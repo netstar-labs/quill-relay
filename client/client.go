@@ -9,6 +9,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -190,24 +191,14 @@ func dialWith(opt Options, f keys.File, path string) (*Client, error) {
 	if opt.MaxBufferBytes < 0 || opt.FlushBytes < 0 || opt.FlushInterval < 0 || opt.MaxBatchBytes < 0 || opt.RequestTimeout < 0 || opt.CloseTimeout < 0 {
 		return nil, fmt.Errorf("%w: a size or duration is negative", ErrConfig)
 	}
-	def := func(v *int, d int) {
-		if *v == 0 {
-			*v = d
-		}
-	}
-	dur := func(v *time.Duration, d time.Duration) {
-		if *v == 0 {
-			*v = d
-		}
-	}
-	def(&opt.MaxBufferBytes, DefaultMaxBufferBytes)
-	def(&opt.FlushBytes, DefaultFlushBytes)
-	def(&opt.MaxBatchBytes, DefaultMaxBatchBytes)
-	dur(&opt.FlushInterval, DefaultFlushInterval)
-	dur(&opt.RequestTimeout, DefaultRequestTimeout)
-	dur(&opt.CloseTimeout, DefaultCloseTimeout)
-	dur(&opt.backoff, defaultBackoff)
-	dur(&opt.backoffTo, defaultBackoffTo)
+	opt.MaxBufferBytes = cmp.Or(opt.MaxBufferBytes, DefaultMaxBufferBytes)
+	opt.FlushBytes = cmp.Or(opt.FlushBytes, DefaultFlushBytes)
+	opt.MaxBatchBytes = cmp.Or(opt.MaxBatchBytes, DefaultMaxBatchBytes)
+	opt.FlushInterval = cmp.Or(opt.FlushInterval, DefaultFlushInterval)
+	opt.RequestTimeout = cmp.Or(opt.RequestTimeout, DefaultRequestTimeout)
+	opt.CloseTimeout = cmp.Or(opt.CloseTimeout, DefaultCloseTimeout)
+	opt.backoff = cmp.Or(opt.backoff, defaultBackoff)
+	opt.backoffTo = cmp.Or(opt.backoffTo, defaultBackoffTo)
 	if opt.now == nil {
 		opt.now = time.Now
 	}

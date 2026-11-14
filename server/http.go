@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -97,39 +98,27 @@ func (l *Limits) withDefaults() error {
 		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.ConsumersPerTopic < 0 {
 		return fmt.Errorf("%w: a limit is negative", ErrConfig)
 	}
-	def := func(v *int, d int) {
-		if *v == 0 {
-			*v = d
-		}
-	}
-	dur := func(v *time.Duration, d time.Duration) {
-		if *v == 0 {
-			*v = d
-		}
-	}
-	if l.BodyBytes == 0 {
-		l.BodyBytes = DefaultBodyBytes
-	}
-	def(&l.Records, DefaultRecords)
-	def(&l.Concurrent, DefaultConcurrent)
-	def(&l.PerPrincipal, DefaultPerPrincipal)
-	def(&l.Conns, min(DefaultConns, fileLimit()/2))
-	def(&l.ConnsPerAddress, min(DefaultConnsPerAddress, l.Conns))
-	def(&l.EnrolAttempts, DefaultEnrolAttempts)
-	def(&l.EnrolAttemptsPerAddress, DefaultEnrolPerAddress)
-	dur(&l.AuthTimeout, DefaultAuthTimeout)
-	def(&l.ReadRecords, DefaultReadRecords)
-	def(&l.ReadBytes, DefaultReadBytes)
-	def(&l.Waiting, DefaultWaiting)
-	def(&l.WaitingPerPrincipal, DefaultWaitingPerPrincipal)
-	def(&l.LeasesPerPrincipal, DefaultLeasesPerPrincipal)
-	def(&l.ConsumersPerTopic, DefaultConsumersPerTopic)
-	dur(&l.Wait, DefaultWait)
-	dur(&l.Lease, DefaultLease)
-	dur(&l.HeaderTimeout, DefaultHeaderTimeout)
-	dur(&l.ReadTimeout, DefaultReadTimeout)
-	dur(&l.WriteTimeout, DefaultWriteTimeout)
-	dur(&l.IdleTimeout, DefaultIdleTimeout)
+	l.BodyBytes = cmp.Or(l.BodyBytes, DefaultBodyBytes)
+	l.Records = cmp.Or(l.Records, DefaultRecords)
+	l.Concurrent = cmp.Or(l.Concurrent, DefaultConcurrent)
+	l.PerPrincipal = cmp.Or(l.PerPrincipal, DefaultPerPrincipal)
+	l.Conns = cmp.Or(l.Conns, min(DefaultConns, fileLimit()/2))
+	l.ConnsPerAddress = cmp.Or(l.ConnsPerAddress, min(DefaultConnsPerAddress, l.Conns))
+	l.EnrolAttempts = cmp.Or(l.EnrolAttempts, DefaultEnrolAttempts)
+	l.EnrolAttemptsPerAddress = cmp.Or(l.EnrolAttemptsPerAddress, DefaultEnrolPerAddress)
+	l.AuthTimeout = cmp.Or(l.AuthTimeout, DefaultAuthTimeout)
+	l.ReadRecords = cmp.Or(l.ReadRecords, DefaultReadRecords)
+	l.ReadBytes = cmp.Or(l.ReadBytes, DefaultReadBytes)
+	l.Waiting = cmp.Or(l.Waiting, DefaultWaiting)
+	l.WaitingPerPrincipal = cmp.Or(l.WaitingPerPrincipal, DefaultWaitingPerPrincipal)
+	l.LeasesPerPrincipal = cmp.Or(l.LeasesPerPrincipal, DefaultLeasesPerPrincipal)
+	l.ConsumersPerTopic = cmp.Or(l.ConsumersPerTopic, DefaultConsumersPerTopic)
+	l.Wait = cmp.Or(l.Wait, DefaultWait)
+	l.Lease = cmp.Or(l.Lease, DefaultLease)
+	l.HeaderTimeout = cmp.Or(l.HeaderTimeout, DefaultHeaderTimeout)
+	l.ReadTimeout = cmp.Or(l.ReadTimeout, DefaultReadTimeout)
+	l.WriteTimeout = cmp.Or(l.WriteTimeout, DefaultWriteTimeout)
+	l.IdleTimeout = cmp.Or(l.IdleTimeout, DefaultIdleTimeout)
 	return nil
 }
 
