@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"path"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -323,12 +324,27 @@ func (s *Server) Handler() http.Handler {
 				w.Header().Set(wire.NextPinHeader, pin)
 			}
 		}
-		if _, pattern := mux.Handler(r); pattern == "" {
+		// The mux answers a path that is not clean with a redirect and the pattern the
+		// clean path matches: a non-JSON 307 that the pattern check below lets through.
+		if _, pattern := mux.Handler(r); pattern == "" || !clean(r.URL.EscapedPath()) {
 			s.send(w, principal, refuse(http.StatusNotFound, wire.CodeUnknownRoute, "no such route"))
 			return
 		}
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, principal)))
 	})
+}
+
+// clean reports whether p is in the form ServeMux routes without a redirect: path.Clean
+// leaves it alone, bar a trailing slash, which ServeMux keeps.
+func clean(p string) bool {
+	if p == "" || p[0] != '/' {
+		return false
+	}
+	c := path.Clean(p)
+	if p[len(p)-1] == '/' && c != "/" {
+		c += "/"
+	}
+	return c == p
 }
 
 type principalKey struct{}

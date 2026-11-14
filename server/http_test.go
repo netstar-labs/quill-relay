@@ -169,6 +169,10 @@ func TestStatusTableRowByRow(t *testing.T) {
 	want{404, wire.CodeUnknownTopic, ""}.check(t, "404 a topic name that is not a name", do(t, ts, "POST", appendPath(".relay"), "edge", bytes.NewReader(good)))
 	want{404, wire.CodeUnknownRoute, ""}.check(t, "404 unknown route", do(t, ts, "GET", "/v1/nothing", "edge", nil))
 	want{404, wire.CodeUnknownRoute, ""}.check(t, "404 root", do(t, ts, "GET", "/", "edge", nil))
+	// A path that is not in clean form is an unknown route, not the mux's non-JSON 307.
+	for _, path := range []string{"/v1//topics", "/v1/./topics", "/v1/x/../topics", "/v1/topics//x/head"} {
+		want{404, wire.CodeUnknownRoute, ""}.check(t, "404 unclean path "+path, do(t, ts, "GET", path, "edge", nil))
+	}
 	a := do(t, ts, "GET", appendPath(testTopic), "edge", nil)
 	want{405, wire.CodeMethodNotAllowed, ""}.check(t, "405", a)
 	if a.header.Get("Allow") != "POST" {
@@ -212,7 +216,7 @@ func TestStatusTableRowByRow(t *testing.T) {
 	// Every refusal was counted under its code.
 	got := s.Stat().Refusals
 	for code, n := range map[string]uint64{
-		wire.CodeMalformed: 8, wire.CodeUnauthenticated: 3, wire.CodeForbidden: 1, wire.CodeUnknownTopic: 2, wire.CodeUnknownRoute: 2,
+		wire.CodeMalformed: 8, wire.CodeUnauthenticated: 3, wire.CodeForbidden: 1, wire.CodeUnknownTopic: 2, wire.CodeUnknownRoute: 6,
 		wire.CodeMethodNotAllowed: 1, wire.CodeTooLarge: 4, wire.CodeStreamsFull: 1, wire.CodeStorage: 2, wire.CodeReopening: 1, wire.CodeBusy: 1,
 	} {
 		if got[code] != n {
