@@ -73,7 +73,8 @@ network's.
 ## What is not measured here
 
 - **A Linux host.** The live tier runs Linux in containers on this Mac, over a shared file system, and is not
-  a place to measure a disk.
+  a place to measure a disk. `v0.1.0` is tagged without one (decision 82); the first run on a relay's own
+  host belongs here.
 - **Slow links.** No traffic shaping is available on this machine ([untestable-without-x.md](untestable-without-x.md)).
 - **Many topics.** Every figure is one topic. Topics do not share a lock or a flush, so they should add up
   until the disk does not; that is an inference, not a measurement.
