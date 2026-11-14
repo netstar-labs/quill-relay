@@ -275,6 +275,20 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	d := stored{Version: FileVersion, Bindings: append([]Binding{}, sn.data.Bindings...), Tokens: append([]Pending{}, sn.data.Tokens...)}
 	now := s.now()
 	// What has expired goes first, so that it neither matches nor takes room.
+	// A key that goes hands the key it was rotated from to the keys rotated
+	// from it, so that revoking the first of a chain still reaches the last.
+	// Every binding is repointed, expired or not, so the order does not matter.
+	for _, e := range d.Bindings {
+		if e.RotatedFrom == nil || !expired(e.Expires, now) {
+			continue
+		}
+		for i := range d.Bindings {
+			if c := &d.Bindings[i]; c.RotatedFrom != nil && *c.RotatedFrom == e.Key {
+				from := *e.RotatedFrom
+				c.RotatedFrom = &from
+			}
+		}
+	}
 	d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return expired(b.Expires, now) })
 	d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return expired(t.Expires, now) })
 	if err := fn(&d, now); err != nil {

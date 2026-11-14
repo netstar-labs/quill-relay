@@ -373,6 +373,47 @@ func TestRevokingAKeyRevokesTheKeysItWasRotatedTo(t *testing.T) {
 	}
 }
 
+// The chain from a stolen key to what a thief made of it must survive the
+// pruning of a key in the middle: A is rotated to B, B to C, and both A and B
+// expire out of the file before A is revoked.
+func TestRevokingAKeyReachesTheKeysBeyondAPrunedMiddleKey(t *testing.T) {
+	c := newClock()
+	s := openStore(t, t.TempDir(), c) // grace: one hour
+	_, a := newKey(t)
+	if err := s.Bind(a, "edge-07", "op"); err != nil {
+		t.Fatal(err)
+	}
+	rotate := func(from ID) ID {
+		t.Helper()
+		secret, err := s.Issue("edge-07", "rotation", time.Minute, &from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, to := newKey(t)
+		if _, err := s.Redeem(to, secret); err != nil {
+			t.Fatal(err)
+		}
+		return to
+	}
+	b := rotate(a)
+	c.advance(2 * time.Hour) // A has expired
+	third := rotate(b)       // and this write prunes it
+	c.advance(2 * time.Hour) // B has expired
+	_, other := newKey(t)
+	if err := s.Bind(other, "edge-08", "op"); err != nil { // and this write prunes it
+		t.Fatal(err)
+	}
+	if bindings, _, _ := s.List(); len(bindings) != 2 {
+		t.Fatalf("%d keys in the file, want the thief's last and the bystander's", len(bindings))
+	}
+	wantBound(t, s, third, "edge-07")
+	if n, err := s.Revoke(a.String()); err != nil || n != 1 {
+		t.Fatalf("Revoke of the stolen key = %d, %v; want the one key beyond the pruned two", n, err)
+	}
+	wantBound(t, s, third, "")
+	wantBound(t, s, other, "edge-08")
+}
+
 func TestTheStateDirectoryMustBelongToTheCaller(t *testing.T) {
 	dir := t.TempDir()
 	if err := ownedBy(dir, os.Geteuid()); err != nil {
