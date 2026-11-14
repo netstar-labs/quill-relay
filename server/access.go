@@ -116,7 +116,8 @@ func (r *Rules) Authorize(a Access) bool {
 	case OpReset:
 		return topic(e.Reset)
 	case OpConsume:
-		if a.Protect && !e.Protect {
+		// A consumer reads the log: consume names the consumers, it does not imply read.
+		if !topic(e.Read) || (a.Protect && !e.Protect) {
 			return false
 		}
 		match := func(pattern string) bool {

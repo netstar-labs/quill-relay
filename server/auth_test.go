@@ -399,17 +399,21 @@ func TestTheTLSConfigurationInvariants(t *testing.T) {
 // T23: who may do what, operation by operation, through the relay as served.
 // Each route is tried by every principal; it must be 403 for exactly those
 // the access file does not allow, and 401 for a key that is not enrolled.
+//
+// "taker" has consume and no read: consume does not imply read (userguide,
+// decision 77), so it may use no consumer route and read no record.
 func TestAccessRulesPerOperation(t *testing.T) {
 	k := startKeyed(t, `{
 		"writer":  {"append":["events"]},
 		"reader":  {"read":["events"]},
 		"worker":  {"read":["events"],"consume":{"events":["billing","job-*"]}},
-		"keeper":  {"consume":{"events":["*"]},"protect":true},
+		"keeper":  {"read":["events"],"consume":{"events":["*"]},"protect":true},
+		"taker":   {"consume":{"events":["*"]},"protect":true},
 		"fixer":   {"append":["events"],"reset":["events"]},
 		"root":    {"append":["*"],"read":["*"],"consume":{"*":["*"]},"protect":true,"reset":["*"]},
 		"nothing": {}
 	}`, nil)
-	principals := []string{"writer", "reader", "worker", "keeper", "fixer", "root", "nothing", "absent"}
+	principals := []string{"writer", "reader", "worker", "keeper", "taker", "fixer", "root", "nothing", "absent"}
 	clients := map[string]*http.Client{}
 	for _, p := range principals {
 		path, _ := k.client(p) // "absent" is enrolled and has no entry in the access file
@@ -424,10 +428,11 @@ func TestAccessRulesPerOperation(t *testing.T) {
 	}{
 		{"POST", base + "/append", appendBody, "writer fixer root"},
 		{"GET", base + "/streams", nil, "writer fixer root"},
-		{"GET", base + "/records?from=1", nil, "reader worker root"},
-		{"GET", base + "/head", nil, "reader worker root"},
-		{"GET", base + "/stat", nil, "reader worker root"},
-		{"GET", base + "/offset?time=0", nil, "reader worker root"},
+		{"GET", base + "/records?from=1", nil, "reader worker keeper root"},
+		{"GET", base + "/records?from=1&consumer=billing", nil, "worker keeper root"}, // refused for the lease, not the rules
+		{"GET", base + "/head", nil, "reader worker keeper root"},
+		{"GET", base + "/stat", nil, "reader worker keeper root"},
+		{"GET", base + "/offset?time=0", nil, "reader worker keeper root"},
 		{"POST", base + "/streams/" + stream + "/reset", wire.ResetRequest{To: 0, Reason: "test"}, "fixer root"},
 		{"POST", base + "/consumers/billing", wire.RegisterRequest{}, "worker keeper root"},
 		{"POST", base + "/consumers/billing", wire.RegisterRequest{Protect: true}, "keeper root"},
@@ -453,7 +458,7 @@ func TestAccessRulesPerOperation(t *testing.T) {
 		}
 	}
 	// The topics a principal is shown are those it may append to or read.
-	for p, want := range map[string]string{"writer": "[events]", "reader": "[events]", "keeper": "[]", "root": "[events]", "nothing": "[]", "absent": "[]"} {
+	for p, want := range map[string]string{"writer": "[events]", "reader": "[events]", "keeper": "[events]", "taker": "[]", "root": "[events]", "nothing": "[]", "absent": "[]"} {
 		status, _, body := k.call(clients[p], "GET", "/v1/topics", nil)
 		got, err := wire.DecodeControl[wire.TopicsResponse](body)
 		if status != 200 || err != nil || fmt.Sprint(got.Topics) != want {
@@ -475,7 +480,8 @@ func TestRulesAnswerEachQuestion(t *testing.T) {
 	keystest.WriteAccess(path, `{
 		"edge": {"append":["events","audit"],"reset":["events"]},
 		"app":  {"read":["events"],"consume":{"events":["billing","job-*"],"audit":["*"]}},
-		"ops":  {"read":["*"],"consume":{"*":["ops-*"]},"protect":true}
+		"ops":  {"read":["*"],"consume":{"*":["ops-*"]},"protect":true},
+		"taker": {"consume":{"events":["*"],"*":["*"]},"protect":true}
 	}`)
 	rules, err := LoadRules(path)
 	if err != nil {
@@ -501,13 +507,16 @@ func TestRulesAnswerEachQuestion(t *testing.T) {
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job-"}, true},
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job-17"}, true},
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job"}, false},
-		{Access{Principal: "app", Topic: "audit", Op: OpConsume, Consumer: "anything"}, true},
+		{Access{Principal: "app", Topic: "audit", Op: OpConsume, Consumer: "anything"}, false}, // listed under consume, but no read on audit
 		{Access{Principal: "app", Topic: "other", Op: OpConsume, Consumer: "billing"}, false},
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "billing", Protect: true}, false},
 		{Access{Principal: "ops", Topic: "anything", Op: OpRead}, true},
 		{Access{Principal: "ops", Topic: "anything", Op: OpAppend}, false},
 		{Access{Principal: "ops", Topic: "anything", Op: OpConsume, Consumer: "ops-1", Protect: true}, true},
 		{Access{Principal: "ops", Topic: "anything", Op: OpConsume, Consumer: "billing"}, false},
+		// Consume names a consumer and does not imply read: without read on the topic the answer is no.
+		{Access{Principal: "taker", Topic: "events", Op: OpConsume, Consumer: "billing"}, false},
+		{Access{Principal: "taker", Topic: "other", Op: OpConsume, Consumer: "billing", Protect: true}, false},
 		{Access{Principal: "nobody", Topic: "events", Op: OpRead}, false},
 		{Access{Principal: "", Topic: "events", Op: OpRead}, false},
 		{Access{Principal: "ops", Topic: "events"}, false}, // no operation

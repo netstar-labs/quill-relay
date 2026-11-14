@@ -460,7 +460,7 @@ its owner may be able to write it.
 |---|---|
 | `append` | Append to these topics, and list its own streams in them |
 | `read` | Read these topics: records, head, stat, offset by time |
-| `consume` | By topic: take, commit, register and delete these consumers. A consumer is a name, a prefix followed by `*`, or `*` |
+| `consume` | By topic: take, commit, register and delete these consumers, on a topic it may also `read`. A consumer is a name, a prefix followed by `*`, or `*` |
 | `protect` | Set and clear a consumer's protection, where `consume` allows the consumer |
 | `reset` | Reset its own streams in these topics |
 
