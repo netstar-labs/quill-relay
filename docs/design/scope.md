@@ -59,7 +59,7 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 | G6 | **Rewind is never silent.** A **wiped** edge log is a new log with a new ID, hence a new stream: nothing is skipped. An edge **restored from an old copy** keeps its ID; the shipper detects it because the relay's high-water mark for the stream is above the edge head. It stops with a specific error and ships nothing until an operator runs an explicit, logged stream reset (decision 9). |
 | G7 | Remote reads never skip a gap: an unavailable range is returned as a typed gap `{From, To}`, as quill's `*GapError`. |
 | G8 | A remote consumer's commit has quill's durability: it survives a relay process crash; after an OS crash it may roll back but never forward, so consumers are at-least-once. |
-| G9 | Every resource a client can grow is bounded: body size, records per request, concurrent requests per principal and globally, connections, wait time, streams per principal, leases. Hitting a bound returns a specific, documented refusal. |
+| G9 | Every resource a client can grow is bounded: body size, records per request, concurrent requests per principal and globally, connections, wait time, streams per principal, leases, consumer names per topic. Hitting a bound returns a specific, documented refusal. |
 | G10 | A malformed or unauthorised request is a 4xx that tells the client not to retry. A transient or storage condition is a 5xx or 503 that tells it to retry. The classification is one table, tested row by row. |
 
 ## Library API (sketch; names are the builder's to settle and record)

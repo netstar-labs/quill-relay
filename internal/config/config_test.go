@@ -31,7 +31,7 @@ const full = `{
   "limits": {
     "body_bytes": 1, "records": 2, "concurrent": 3, "per_principal": 4, "conns": 5, "conns_per_address": 6,
     "auth_timeout": "7s", "enrol_attempts": 8, "enrol_attempts_per_address": 9, "read_records": 10, "read_bytes": 11,
-    "wait": "12s", "waiting": 13, "waiting_per_principal": 14, "lease": "15s", "leases_per_principal": 16,
+    "wait": "12s", "waiting": 13, "waiting_per_principal": 14, "lease": "15s", "leases_per_principal": 16, "consumers_per_topic": 26,
     "header_timeout": "17s", "read_timeout": "18s", "write_timeout": "19s", "idle_timeout": "20s"
   },
   "streams_per_principal": 21, "stream_idle": "22m", "stream_ttl": "23h", "checkpoint_interval": "24s",

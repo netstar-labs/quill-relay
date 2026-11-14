@@ -611,3 +611,43 @@ func TestAStreamIDOfTheWrongLengthIsMalformed(t *testing.T) {
 		t.Errorf("a good stream ID: %v", err)
 	}
 }
+
+// F47: the consumers of a topic are bounded. A name past the bound is refused with 503
+// consumers_full, by register and by lease alike; a name that is already there is not, and a
+// deleted consumer's name still counts, because quill keeps its lock file.
+func TestConsumersPerTopicBound(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{ConsumersPerTopic: 3}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	consumer := func(name string) string { return base + "/consumers/" + name }
+	register := func(name string) {
+		t.Helper()
+		get[wire.ConsumerResponse](t, ts, "POST", consumer(name), "mallory", "", wire.RegisterRequest{})
+	}
+	full := func(method, path string, body any) {
+		t.Helper()
+		_, h, _ := rawCall(t, ts, method, path, "mallory", "", body)
+		if h.Get("Retry-After") == "" {
+			t.Errorf("%s %s: a 503 without Retry-After", method, path)
+		}
+		refused(t, ts, method, path, "mallory", "", body, 503, wire.CodeConsumersFull)
+	}
+
+	register("a")
+	register("b")
+	takeLease(t, ts, "mallory", "c", wire.LeaseRequest{}) // a lease creates a name too
+	full("POST", consumer("d"), wire.RegisterRequest{})
+	full("POST", leasePath("e"), wire.LeaseRequest{})
+	// A refused name was not created.
+	if got := get[wire.ConsumersResponse](t, ts, "GET", base+"/consumers", "mallory", "", nil); len(got.Consumers) != 3 {
+		t.Fatalf("consumers after the refusals: %+v", got.Consumers)
+	}
+	// A name that is there is not refused: register again, and take the lease on b.
+	register("a")
+	takeLease(t, ts, "mallory", "b", wire.LeaseRequest{})
+	// Deleting frees the offset file and not the name: quill keeps the lock file.
+	get[struct{}](t, ts, "DELETE", consumer("a"), "mallory", "", nil)
+	full("POST", consumer("d"), wire.RegisterRequest{})
+	register("a")
+}

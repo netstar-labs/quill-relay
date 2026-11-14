@@ -36,6 +36,7 @@ const (
 	CodeStorage          = "storage"            // 500
 	CodeBusy             = "busy"               // 503
 	CodeStreamsFull      = "streams_full"       // 503
+	CodeConsumersFull    = "consumers_full"     // 503
 	CodeReopening        = "reopening"          // 503
 )
 

@@ -7,6 +7,9 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/netstar-labs/quill"
@@ -91,6 +94,40 @@ func (t *topic) leaseResponse(l *lease) (wire.LeaseResponse, error) {
 	}, err
 }
 
+// quill's layout of a log's consumers: an offset file and a lock file per name, and the lock
+// file is never deleted (quill v0.2.1, consumer.go).
+const (
+	consumersDir = "consumers"
+	lockSuffix   = ".lock"
+)
+
+// roomForLocked refuses a name that the topic has not seen once it is at its bound on consumer
+// names (limits.consumers_per_topic). A name counts while either of its files is there, and quill
+// leaves the lock file of a deleted consumer, so deleting does not make room. The caller holds
+// t.lmu, which covers every creation of a consumer through the relay.
+func (t *topic) roomForLocked(name string) error {
+	entries, err := os.ReadDir(filepath.Join(t.cfg.Dir, consumersDir))
+	if err != nil {
+		return err
+	}
+	names := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		// A temp file and anything else that is not a valid name is not a consumer's.
+		if n := strings.TrimSuffix(e.Name(), lockSuffix); codec.ValidName(n) {
+			names[n] = struct{}{}
+		}
+	}
+	if _, ok := names[name]; ok {
+		return nil
+	}
+	if limit := t.s.limits().ConsumersPerTopic; len(names) >= limit {
+		full := refuse(http.StatusServiceUnavailable, wire.CodeConsumersFull, "the topic is at its limit of %d consumer names", limit)
+		full.retry = retryConsumersFull
+		return full
+	}
+	return nil
+}
+
 // consumerName returns the route's consumer name, or the refusal if it is not one.
 func consumerName(c *call) (string, error) {
 	name := c.r.PathValue("name")
@@ -162,6 +199,9 @@ func (s *Server) handleLease(c *call) error {
 	if mine >= s.limits().LeasesPerPrincipal {
 		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", s.limits().LeasesPerPrincipal)
 	}
+	if err := t.roomForLocked(name); err != nil {
+		return err
+	}
 	consumer, err := log.Consumer(name, opts)
 	if err != nil {
 		return err
@@ -227,7 +267,10 @@ func (s *Server) handleCommit(c *call) error {
 // handleRegister serves POST …/consumers/{name}: create the consumer if it is
 // not there, protected if asked, without taking its lease.
 func (s *Server) handleRegister(c *call) error {
-	return s.unleased(c, true, func(log topicLog, name string, protect bool) error {
+	return s.unleased(c, true, func(t *topic, log topicLog, name string, protect bool) error {
+		if err := t.roomForLocked(name); err != nil {
+			return err
+		}
 		opts := quill.ConsumerOptions{}
 		if protect {
 			opts.Protect = quill.ProtectOn
@@ -246,7 +289,7 @@ func (s *Server) handleRegister(c *call) error {
 
 // handleDelete serves DELETE …/consumers/{name}.
 func (s *Server) handleDelete(c *call) error {
-	return s.unleased(c, false, func(log topicLog, name string, _ bool) error {
+	return s.unleased(c, false, func(_ *topic, log topicLog, name string, _ bool) error {
 		if err := log.DeleteConsumer(name); errors.Is(err, fs.ErrNotExist) {
 			return refuse(http.StatusNotFound, wire.CodeUnknownConsumer, "no such consumer")
 		} else if err != nil {
@@ -257,7 +300,7 @@ func (s *Server) handleDelete(c *call) error {
 }
 
 // unleased runs do on a consumer nobody holds a lease on.
-func (s *Server) unleased(c *call, body bool, do func(log topicLog, name string, protect bool) error) error {
+func (s *Server) unleased(c *call, body bool, do func(t *topic, log topicLog, name string, protect bool) error) error {
 	name, err := consumerName(c)
 	if err != nil {
 		return err
@@ -282,7 +325,7 @@ func (s *Server) unleased(c *call, body bool, do func(log topicLog, name string,
 		held.body.Expires = l.expires.Unix() + 1
 		return held
 	}
-	return do(log, name, req.Protect)
+	return do(t, log, name, req.Protect)
 }
 
 // handleConsumers serves GET …/consumers: the topic's consumers that the

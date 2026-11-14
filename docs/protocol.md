@@ -513,6 +513,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
 | 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After` | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
+| 503 | `consumers_full` | The topic is at its limit of consumer names, and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
 | 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
 
 Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date, and need not wait

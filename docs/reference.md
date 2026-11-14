@@ -333,6 +333,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.waiting_per_principal` | integer | Reads of one principal waiting at once (16). |
 | `limits.lease` | duration | How long a consumer lease lasts after the last request under it (30s). |
 | `limits.leases_per_principal` | integer | Leases one principal holds on one topic (64). |
+| `limits.consumers_per_topic` | integer | Consumer names on one topic, a deleted consumer's name included (1024). |
 | `limits.header_timeout` | duration | To read a request's headers (10s). It changes only at a restart. |
 | `limits.read_timeout` | duration | To read a whole request (2m). It changes only at a restart. |
 | `limits.write_timeout` | duration | To write an answer (2m30s). It changes only at a restart. |

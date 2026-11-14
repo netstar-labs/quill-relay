@@ -49,6 +49,7 @@ type Limits struct {
 	WaitingPerPrincipal int           // reads of one principal waiting at once (16); over it is 429
 	Lease               time.Duration // how long a consumer lease lasts after the last request under it (30 s)
 	LeasesPerPrincipal  int           // leases one principal holds on one topic (64); over it is 429
+	ConsumersPerTopic   int           // consumer names on one topic, deleted ones included (1024); a new name over it is 503
 
 	HeaderTimeout time.Duration // to read a request's headers (10 s)
 	ReadTimeout   time.Duration // to read a whole request (2 min)
@@ -74,6 +75,7 @@ const (
 	DefaultWaitingPerPrincipal = 16
 	DefaultLease               = 30 * time.Second
 	DefaultLeasesPerPrincipal  = 64
+	DefaultConsumersPerTopic   = 1024
 	DefaultHeaderTimeout       = 10 * time.Second
 	DefaultReadTimeout         = 2 * time.Minute
 	DefaultWriteTimeout        = 2*time.Minute + 30*time.Second
@@ -82,16 +84,17 @@ const (
 
 // What Retry-After says for each 503, in seconds.
 const (
-	retryBusy        = 1
-	retryReopening   = 1
-	retryStreamsFull = 60
+	retryBusy          = 1
+	retryReopening     = 1
+	retryStreamsFull   = 60
+	retryConsumersFull = 60
 )
 
 func (l *Limits) withDefaults() error {
 	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.Conns < 0 ||
 		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
 		l.ConnsPerAddress < 0 || l.AuthTimeout < 0 || l.EnrolAttempts < 0 || l.EnrolAttemptsPerAddress < 0 ||
-		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 {
+		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.ConsumersPerTopic < 0 {
 		return fmt.Errorf("%w: a limit is negative", ErrConfig)
 	}
 	def := func(v *int, d int) {
@@ -120,6 +123,7 @@ func (l *Limits) withDefaults() error {
 	def(&l.Waiting, DefaultWaiting)
 	def(&l.WaitingPerPrincipal, DefaultWaitingPerPrincipal)
 	def(&l.LeasesPerPrincipal, DefaultLeasesPerPrincipal)
+	def(&l.ConsumersPerTopic, DefaultConsumersPerTopic)
 	dur(&l.Wait, DefaultWait)
 	dur(&l.Lease, DefaultLease)
 	dur(&l.HeaderTimeout, DefaultHeaderTimeout)
