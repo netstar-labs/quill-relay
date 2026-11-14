@@ -70,12 +70,13 @@ is bound to ([Keys and enrolment](#keys-and-enrolment)).
 | `POST /v1/topics/{topic}/consumers/{name}/lease` | Take, renew or release a lease | [Consumers](#consumers) |
 | `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit, or seek by time; needs the lease | [Consumers](#consumers) |
 | `POST`, `DELETE /v1/topics/{topic}/consumers/{name}` | Register, delete | [Consumers](#consumers) |
+| `GET /v1/topics/{topic}/consumers` | The topic's consumers that the caller may use | [Consumers](#consumers) |
 | `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's mark after a rewind | [Streams and reset](#streams-and-reset) |
 | `POST /v1/enrol` | Redeem a one-time token: bind the caller's key to a principal | [Keys and enrolment](#keys-and-enrolment) |
 | `POST /v1/keys/rotate` | Start replacing the caller's key with a new one | [Keys and enrolment](#keys-and-enrolment) |
 
 **JSON bodies.** A request body is at most 4096 bytes and is decoded strictly: one object, known fields only,
-nothing after it. In an answer the relay may add fields within `/v1`, and a client ignores those it does not
+each name once and in the case given here, nothing after it. In an answer the relay may add fields within `/v1`, and a client ignores those it does not
 know. Integers are JSON numbers; a client must read them as 64-bit integers, not as floating point.
 
 ## Append
@@ -253,6 +254,22 @@ consumer is leased.
 | 400 `malformed` | A name that is not a name; a commit outside the first retained sequence to head + 1; both or neither of `next` and `time` |
 | 429 `principal_busy` | More than 64 leases for one principal on one topic |
 | 403 `forbidden` | The principal may not use that consumer name, or may not change protection |
+
+### `GET /v1/topics/{topic}/consumers`
+
+Needs `read` on the topic. It lists the topic's consumers that the caller's access rules let it take; one it
+may not take is not shown.
+
+```json
+{"consumers":[{"name":"billing","offset":5001,"lag":120,"protected":true,"leased":true}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `offset` | The next central sequence the consumer will read |
+| `lag` | `head + 1 − offset`; 0 if the offset is beyond the head |
+| `protected`, `leased` | Present when true: the consumer holds retention back; a remote client holds its lease now |
+| `damaged` | Present when true: the relay cannot read the consumer's file. quill treats such a consumer as protecting everything |
 
 ## Keys and enrolment
 
@@ -559,6 +576,7 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | Date | Change |
 |---|---|
 | 2026-11-13 | Wire version 1, envelope version 1 and checkpoint version 1 specified and frozen |
+| 2026-11-13 | `GET /v1/topics/{topic}/consumers` specified. JSON request bodies are decoded more strictly: a name given twice, or in another case, is now 400 (decision 78). `Relay-Next-Pin` may carry the relay's present key on a connection made before the relay moved to it (decision 69) |
 | 2026-11-13 | `POST /v1/enrol` and `POST /v1/keys/rotate` specified, with the `Relay-Next-Pin` header and the codes `enrol_refused` and `rate_limited`, which version 1 allows to be added. Version 1 of the enrolment token, the key file, the bindings file and the access file specified and frozen |
 | 2026-11-13 | Text only, no byte changed: `resets` counts every fall in a stream's sequence, whatever caused it (owner's sign-off after phase 2) |
 | 2026-11-13 | Phase 3. Codes added: `unknown_route`, `method_not_allowed`. `Retry-After` values, the order of checks, and the rule for a status outside the table stated |
