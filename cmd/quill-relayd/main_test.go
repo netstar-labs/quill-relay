@@ -68,15 +68,17 @@ type daemon struct {
 	signals chan os.Signal
 	stop    context.CancelFunc
 	exit    chan int
+	done    chan struct{} // closed when run has returned
 }
 
 func (s *site) start() *daemon {
 	s.t.Helper()
-	d := &daemon{t: s.t, log: &lockedBuffer{}, signals: make(chan os.Signal, 4), exit: make(chan int, 1)}
+	d := &daemon{t: s.t, log: &lockedBuffer{}, signals: make(chan os.Signal, 4), exit: make(chan int, 1), done: make(chan struct{})}
 	var ctx context.Context
 	ctx, d.stop = context.WithCancel(context.Background())
 	addr := make(chan string, 1)
 	go func() {
+		defer close(d.done)
 		d.exit <- run(ctx, []string{"-config", s.config}, d.log, d.signals, func(a string) { addr <- a })
 	}()
 	select {
@@ -84,7 +86,9 @@ func (s *site) start() *daemon {
 	case code := <-d.exit:
 		s.t.Fatalf("the daemon exited %d:\n%s", code, d.log.String())
 	}
-	s.t.Cleanup(func() { d.stop() })
+	// The daemon writes its checkpoints as it closes: the test's directory
+	// is removed only after it has.
+	s.t.Cleanup(func() { d.stop(); <-d.done })
 	return d
 }
 
