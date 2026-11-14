@@ -11,6 +11,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -143,45 +144,50 @@ type Server struct {
 	refusals map[string]uint64 // by code
 }
 
-func (c *Config) withDefaults() error {
-	bad := func(format string, args ...any) error {
-		return fmt.Errorf("%w: %s", ErrConfig, fmt.Sprintf(format, args...))
-	}
+// badConfig returns an ErrConfig error with a formatted reason.
+func badConfig(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrConfig, fmt.Sprintf(format, args...))
+}
+
+// validate is the validation New and Check share, in one order so that a
+// config with several faults reports the same one from both. auth selects the
+// Authenticator and Authorizer checks, which Check leaves out. It applies the
+// Limits defaults to c.Limits as a side effect.
+func (c *Config) validate(auth bool) error {
 	if c.Root == "" {
-		return bad("Root is required")
+		return badConfig("Root is required")
 	}
-	if c.Authenticator == nil || c.Authorizer == nil {
-		return bad("an Authenticator and an Authorizer are required")
-	}
-	// Nothing that runs for real takes identity from anything but a key the
-	// peer proved (decision 18). A test may supply a fake; a built program
-	// cannot, whatever it passes.
-	if k, ok := c.Authenticator.(*Keys); !ok && !underTest() {
-		return bad("the Authenticator must be a *Keys")
-	} else if ok && filepath.Clean(k.cfg.Root) != filepath.Clean(c.Root) {
-		return bad("the Keys were opened on the root %q, not %q", k.cfg.Root, c.Root)
+	if auth {
+		if c.Authenticator == nil || c.Authorizer == nil {
+			return badConfig("an Authenticator and an Authorizer are required")
+		}
+		// Nothing that runs for real takes identity from anything but a key the
+		// peer proved (decision 18). A test may supply a fake; a built program
+		// cannot, whatever it passes.
+		if k, ok := c.Authenticator.(*Keys); !ok && !underTest() {
+			return badConfig("the Authenticator must be a *Keys")
+		} else if ok && filepath.Clean(k.cfg.Root) != filepath.Clean(c.Root) {
+			return badConfig("the Keys were opened on the root %q, not %q", k.cfg.Root, c.Root)
+		}
 	}
 	if err := c.Limits.withDefaults(); err != nil {
 		return err
 	}
-	if c.drain == 0 {
-		c.drain = 30 * time.Second
-	}
 	if c.StreamsPerPrincipal < 0 || c.StreamIdle < 0 || c.StreamTTL < 0 || c.CheckpointInterval < 0 {
-		return bad("a count or duration is negative")
+		return badConfig("a count or duration is negative")
 	}
-	if c.StreamsPerPrincipal == 0 {
-		c.StreamsPerPrincipal = DefaultStreamsPerPrincipal
+	return validTopics(c.Topics)
+}
+
+func (c *Config) withDefaults() error {
+	if err := c.validate(true); err != nil {
+		return err
 	}
-	if c.StreamIdle == 0 {
-		c.StreamIdle = DefaultStreamIdle
-	}
-	if c.StreamTTL == 0 {
-		c.StreamTTL = DefaultStreamTTL
-	}
-	if c.CheckpointInterval == 0 {
-		c.CheckpointInterval = DefaultCheckpointInterval
-	}
+	c.drain = cmp.Or(c.drain, 30*time.Second)
+	c.StreamsPerPrincipal = cmp.Or(c.StreamsPerPrincipal, DefaultStreamsPerPrincipal)
+	c.StreamIdle = cmp.Or(c.StreamIdle, DefaultStreamIdle)
+	c.StreamTTL = cmp.Or(c.StreamTTL, DefaultStreamTTL)
+	c.CheckpointInterval = cmp.Or(c.CheckpointInterval, DefaultCheckpointInterval)
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -191,25 +197,22 @@ func (c *Config) withDefaults() error {
 	if c.now == nil {
 		c.now = time.Now
 	}
-	return validTopics(c.Topics)
+	return nil
 }
 
 // validTopics checks a list of declared topics.
 func validTopics(topics []Topic) error {
-	bad := func(format string, args ...any) error {
-		return fmt.Errorf("%w: %s", ErrConfig, fmt.Sprintf(format, args...))
-	}
 	seen := map[string]bool{}
 	for _, t := range topics {
 		switch {
 		case !codec.ValidName(t.Name):
-			return bad("topic name %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", t.Name)
+			return badConfig("topic name %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", t.Name)
 		case seen[t.Name]:
-			return bad("topic %q is declared twice", t.Name)
+			return badConfig("topic %q is declared twice", t.Name)
 		case t.Log.Dir != "":
-			return bad("topic %q: Log.Dir is set by the relay", t.Name)
+			return badConfig("topic %q: Log.Dir is set by the relay", t.Name)
 		case t.Log.SyncAppends || t.Log.NoMaintenance:
-			return bad("topic %q: SyncAppends and NoMaintenance must be off", t.Name)
+			return badConfig("topic %q: SyncAppends and NoMaintenance must be off", t.Name)
 		}
 		seen[t.Name] = true
 	}
@@ -312,16 +315,7 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 // Check reports whether New would accept cfg, apart from its Authenticator and
 // Authorizer, without opening anything.
 func Check(cfg Config) error {
-	if cfg.Root == "" {
-		return fmt.Errorf("%w: Root is required", ErrConfig)
-	}
-	if err := cfg.Limits.withDefaults(); err != nil {
-		return err
-	}
-	if cfg.StreamsPerPrincipal < 0 || cfg.StreamIdle < 0 || cfg.StreamTTL < 0 || cfg.CheckpointInterval < 0 {
-		return fmt.Errorf("%w: a count or duration is negative", ErrConfig)
-	}
-	return validTopics(cfg.Topics)
+	return cfg.validate(false)
 }
 
 // New opens every declared topic's quill log, which makes this process the

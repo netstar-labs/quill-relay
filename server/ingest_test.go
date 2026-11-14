@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -371,6 +372,52 @@ func TestNewRefusesABadConfig(t *testing.T) {
 	// The relay is each log's one writer: a second relay on the same root is refused.
 	if _, err := New(Config{Root: root, Authenticator: headerAuth{}, Authorizer: allowAll{}, Topics: topic("a", quill.Config{})}); !errors.Is(err, quill.ErrLocked) {
 		t.Fatalf("a second relay on the root: %v", err)
+	}
+}
+
+// Check is New's validation without the Authenticator and Authorizer: for any
+// config that has both, it reports the very error New does, and a config with
+// several faults reports the same one from each.
+func TestCheckReportsWhatNewDoes(t *testing.T) {
+	root := t.TempDir()
+	topics := func(names ...string) []Topic {
+		var ts []Topic
+		for _, n := range names {
+			ts = append(ts, Topic{Name: n})
+		}
+		return ts
+	}
+	for name, cfg := range map[string]Config{
+		"valid":               {Root: root, Topics: topics("a")},
+		"no root":             {},
+		"negative limit":      {Root: root, Limits: Limits{BodyBytes: -1}},
+		"negative count":      {Root: root, StreamsPerPrincipal: -1},
+		"negative interval":   {Root: root, CheckpointInterval: -1},
+		"bad topic":           {Root: root, Topics: topics(".relay")},
+		"topic twice":         {Root: root, Topics: topics("a", "a")},
+		"limit and count":     {Root: root, Limits: Limits{BodyBytes: -1}, StreamIdle: -1},
+		"count and topic":     {Root: root, StreamTTL: -1, Topics: topics("a/b")},
+		"no root, everything": {Limits: Limits{BodyBytes: -1}, StreamTTL: -1, Topics: topics("a/b")},
+	} {
+		full := cfg
+		full.Authenticator, full.Authorizer = headerAuth{}, allowAll{}
+		want := full.withDefaults()
+		got := Check(cfg)
+		if (got == nil) != (want == nil) || (got != nil && got.Error() != want.Error()) {
+			t.Errorf("%s: Check: %v; New's validation: %v", name, got, want)
+		}
+		if got != nil && !errors.Is(got, ErrConfig) {
+			t.Errorf("%s: Check: %v is not an ErrConfig", name, got)
+		}
+	}
+	// New names the missing Authenticator before it looks at the limits; Check
+	// has no Authenticator to name and goes on to the limits.
+	cfg := Config{Root: root, StreamTTL: -1}
+	if err := cfg.withDefaults(); err == nil || !strings.Contains(err.Error(), "Authenticator") {
+		t.Errorf("withDefaults without an Authenticator: %v", err)
+	}
+	if err := Check(cfg); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Errorf("Check of a negative duration: %v", err)
 	}
 }
 
