@@ -38,11 +38,11 @@ type File struct {
 	Topics  map[string]Topic `json:"topics" doc:"The topics, by name. A name is 1 to 200 characters of [a-z0-9_-] and does not start with an underscore."`
 	Limits  Limits           `json:"limits" doc:"The bounds on what clients can make the relay hold."`
 
-	StreamsPerPrincipal int      `json:"streams_per_principal" doc:"Streams remembered per principal and topic (1024)."`
-	StreamIdle          Duration `json:"stream_idle" doc:"How long a stream must be unused before a new stream may take its place in a full table (1h)."`
-	StreamTTL           Duration `json:"stream_ttl" doc:"How long an unused stream is remembered (168h). A retry that arrives later is stored again."`
-	CheckpointInterval  Duration `json:"checkpoint_interval" doc:"The longest a topic's stream table goes without a checkpoint while it changes (10s)."`
-	KeyGrace            Duration `json:"key_grace" doc:"How long a client's old key works after the client rotated to a new one (24h)."`
+	StreamsPerPrincipal int      `json:"streams_per_principal" doc:"Streams remembered per principal and topic (1024). It changes only at a restart."`
+	StreamIdle          Duration `json:"stream_idle" doc:"How long a stream must be unused before a new stream may take its place in a full table (1h). It changes only at a restart."`
+	StreamTTL           Duration `json:"stream_ttl" doc:"How long an unused stream is remembered (168h). A retry that arrives later is stored again. It changes only at a restart."`
+	CheckpointInterval  Duration `json:"checkpoint_interval" doc:"The longest a topic's stream table goes without a checkpoint while it changes (10s). It changes only at a restart."`
+	KeyGrace            Duration `json:"key_grace" doc:"How long a client's old key works after the client rotated to a new one (24h). It changes only at a restart."`
 	LogLevel            string   `json:"log_level" doc:"debug, info, warn or error (info)."`
 }
 
