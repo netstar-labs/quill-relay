@@ -140,6 +140,20 @@ func Create(path, relay string, pins []ID) (File, error) {
 	return f, nil
 }
 
+// lockFile takes an exclusive flock on the lock file beside path, creating it
+// if need be, and waits for it. Closing the returned file releases the lock.
+func lockFile(path string) (*os.File, error) {
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
 // Update changes the key file at path, which must exist: it reads the file,
 // applies fn, and writes the result through a temporary file, synced and
 // renamed, so that a crash leaves the old file or the new one. A lock file
@@ -147,14 +161,11 @@ func Create(path, relay string, pins []ID) (File, error) {
 // change. If fn returns an error, or changes nothing it reports by returning
 // false, the file is left alone.
 func Update(path string, fn func(f *File) (changed bool, err error)) error {
-	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	lock, err := lockFile(path)
 	if err != nil {
 		return fmt.Errorf("key file: %w", err)
 	}
 	defer lock.Close() // which releases the lock
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("key file: %w", err)
-	}
 	f, err := Load(path)
 	if err != nil {
 		return err

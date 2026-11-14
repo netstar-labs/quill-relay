@@ -260,15 +260,12 @@ func (s *Store) List() ([]Binding, []Pending, error) {
 func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	lock, err := os.OpenFile(s.path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	lock, err := lockFile(s.path)
 	if err != nil {
 		return err
 	}
 	defer lock.Close() // which releases the lock
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	sn := s.load() // what is on disk now, whoever wrote it
+	sn := s.load()     // what is on disk now, whoever wrote it
 	if sn.err != nil {
 		return sn.err
 	}
