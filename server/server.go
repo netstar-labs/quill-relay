@@ -421,6 +421,11 @@ func (s *Server) Close() error {
 	}
 	cancel()
 	s.inflight.Wait()
+	// A Reload that passed its closed check is still opening topics: let it
+	// register them before the snapshot below, so they are closed too. One
+	// that starts after this sees closed and returns errClosed.
+	s.reload.Lock()
+	defer s.reload.Unlock()
 	s.cancel()
 	s.bg.Wait()
 	var errs []error

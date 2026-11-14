@@ -199,6 +199,40 @@ func TestATopicRemovedWhileItsLogReopensStaysClosed(t *testing.T) {
 	}
 }
 
+// A Reload that is opening a new topic's log when Close runs does not leave
+// that topic behind: Close waits for the Reload, then closes what it added.
+func TestAReloadInFlightDuringCloseLeavesNoLogOpen(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	cfg := testConfig(t)
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		if filepath.Base(c.Dir) == "b" {
+			close(entered)
+			<-release
+		}
+		return openQuill(c)
+	}
+	s := start(t, cfg)
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- s.Reload([]Topic{topicNamed(testTopic), topicNamed("b")}, Limits{}) }()
+	<-entered
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	// Close has begun once it has set closed; the Reload is still opening b's log.
+	waitFor(t, "Close to begin", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.closed })
+	close(release)
+	if err := <-reloaded; err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	l, err := quill.Open(quill.Config{Dir: filepath.Join(cfg.Root, "b"), Retention: -1})
+	if err != nil {
+		t.Fatalf("topic b's log is still held after Close: %v", err)
+	}
+	l.Close()
+}
+
 // Decision 53: the consumers a principal is shown are those of a topic it
 // may read that the access rules let it take.
 func TestTheConsumersAPrincipalIsShown(t *testing.T) {
