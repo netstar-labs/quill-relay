@@ -88,10 +88,11 @@ type Config struct {
 	// Logger receives the relay's own records. Nil discards them.
 	Logger *slog.Logger
 
-	tls   *tls.Config                          // tests: what Serve listens with when the Authenticator is a fake
-	open  func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
-	now   func() time.Time                     // the clock; time.Now if nil
-	drain time.Duration                        // how long Close waits for requests in flight; 30 s if zero
+	tls      *tls.Config                          // tests: what Serve listens with when the Authenticator is a fake
+	open     func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
+	syncTail func(dir string) error               // makes a reopened log's newest segment durable; syncNewestSegment if nil
+	now      func() time.Time                     // the clock; time.Now if nil
+	drain    time.Duration                        // how long Close waits for requests in flight; 30 s if zero
 }
 
 // underTest reports whether this is a test binary: testing.Testing, behind a
@@ -194,6 +195,9 @@ func (c *Config) withDefaults() error {
 	}
 	if c.open == nil {
 		c.open = openQuill
+	}
+	if c.syncTail == nil {
+		c.syncTail = syncNewestSegment
 	}
 	if c.now == nil {
 		c.now = time.Now

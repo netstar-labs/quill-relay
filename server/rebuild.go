@@ -27,6 +27,12 @@ func (t *topic) load() error {
 	if err != nil {
 		return err
 	}
+	// quill counts the intact frames it adopts past its marker as durable
+	// without an fsync, and the rebuild folds them into the table: fsync them
+	// before anything is acknowledged on the strength of them.
+	if err := t.s.cfg.syncTail(t.cfg.Dir); err != nil {
+		return errors.Join(fmt.Errorf("making the log's newest segment durable: %w", err), log.Close())
+	}
 	table, id, head, err := t.rebuild(log)
 	if err != nil {
 		return errors.Join(err, log.Close())
