@@ -78,7 +78,7 @@ func (s *Server) handleRecords(c *call) error {
 		defer t.renew(c, consumer)
 	}
 
-	body, n, err := scan(log, from, int(limit), int(maxBytes))
+	body, n, stopped, err := scan(log, from, int(limit), int(maxBytes))
 	if err == nil && n == 0 && wait > 0 {
 		// Waiting holds no request slot: a relay full of idle followers still
 		// takes appends. It holds a place among the waiting, which is bounded too.
@@ -102,7 +102,7 @@ func (s *Server) handleRecords(c *call) error {
 				return ref
 			}
 			c.held = &s.slots
-			body, n, err = scan(log, from, int(limit), int(maxBytes))
+			body, n, stopped, err = scan(log, from, int(limit), int(maxBytes))
 		case c.r.Context().Err() != nil:
 			return nil // the client has gone; there is nobody to answer
 		case ctx.Err() != nil:
@@ -115,6 +115,9 @@ func (s *Server) handleRecords(c *call) error {
 		}
 		return err
 	}
+	if stopped != nil {
+		s.notice(c.principal, "read_stopped", "a read ended at a storage error after records; the next read starts there", "topic", t.name, "cause", stopped)
+	}
 	c.w.Header().Set("Content-Type", "application/octet-stream")
 	c.w.Write(wire.AppendFramesHeader(make([]byte, 0, 10), n)) // the header, then the frames: not copied into one buffer
 	c.w.Write(body)
@@ -122,19 +125,27 @@ func (s *Server) handleRecords(c *call) error {
 }
 
 // scan reads up to limit records from the log into frames, stopping once they
-// reach maxBytes: at least one record if one is there, whatever its size. A gap
-// met after records is left for the next read, as quill leaves it.
-func scan(log topicLog, from uint64, limit, maxBytes int) (frames []byte, n int, err error) {
+// reach maxBytes: at least one record if one is there, whatever its size. An
+// error met after records is left for the next read, as quill's Read leaves it:
+// the records are the answer, and the next read meets the error again unless it
+// was a fault of the moment. A gap is left silently, since the next read answers
+// it; any other such error is returned as stopped, for the caller to log. A log
+// that has failed or closed is the exception: that error is returned, so the
+// topic is reopened.
+func scan(log topicLog, from uint64, limit, maxBytes int) (frames []byte, n int, stopped, err error) {
 	err = log.Scan(from, limit, func(r quill.Record) bool {
 		frames = wire.AppendFrame(frames, r.Seq, r.At, r.Payload)
 		n++
 		return len(frames) < maxBytes
 	})
-	var gap *quill.GapError
-	if n > 0 && errors.As(err, &gap) {
-		err = nil
+	if n == 0 || err == nil || errors.Is(err, quill.ErrFailed) || errors.Is(err, quill.ErrClosed) {
+		return frames, n, nil, err
 	}
-	return frames, n, err
+	var gap *quill.GapError
+	if !errors.As(err, &gap) {
+		stopped = err
+	}
+	return frames, n, stopped, nil
 }
 
 func (s *Server) handleHead(c *call) error {

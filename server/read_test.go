@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -748,4 +749,111 @@ func TestConsumersPerTopicBound(t *testing.T) {
 	get[struct{}](t, ts, "DELETE", consumer("a"), "mallory", "", nil)
 	full("POST", consumer("d"), wire.RegisterRequest{})
 	register("a")
+}
+
+// scanFault is a log whose Scan delivers up to after records and then fails
+// with err, as quill's does when a later segment cannot be opened.
+type scanFault struct {
+	topicLog
+	after atomic.Int64
+	err   error
+}
+
+func (l *scanFault) Scan(offset uint64, limit int, fn func(quill.Record) bool) error {
+	n, after := int64(0), l.after.Load()
+	stopped := false
+	err := l.topicLog.Scan(offset, limit, func(r quill.Record) bool {
+		if n == after {
+			stopped = true
+			return false
+		}
+		n++
+		return fn(r)
+	})
+	if err == nil && stopped {
+		err = l.err
+	}
+	return err
+}
+
+// scanStub is a log whose Scan delivers recs records and then returns err.
+type scanStub struct {
+	topicLog
+	recs int
+	err  error
+}
+
+func (l scanStub) Scan(offset uint64, limit int, fn func(quill.Record) bool) error {
+	for i := range l.recs {
+		if !fn(quill.Record{Seq: offset + uint64(i), Payload: []byte("p")}) {
+			return nil
+		}
+	}
+	return l.err
+}
+
+// scan forgives a gap and a storage error after records, and nothing before
+// them; a failed or closed log is never forgiven, so the topic is reopened.
+func TestScanAfterAnError(t *testing.T) {
+	ioErr := fmt.Errorf("open segment: %w", errInjected)
+	for _, tc := range []struct {
+		name    string
+		recs    int
+		err     error
+		n       int
+		stopped error
+		failed  error
+	}{
+		{"no error", 3, nil, 3, nil, nil},
+		{"a gap after records", 3, &quill.GapError{From: 4, To: 9}, 3, nil, nil},
+		{"a storage error after records", 3, ioErr, 3, ioErr, nil},
+		{"corruption after records", 3, quill.ErrCorrupt, 3, quill.ErrCorrupt, nil},
+		{"a failed log after records", 3, quill.ErrFailed, 3, nil, quill.ErrFailed},
+		{"a closed log after records", 3, quill.ErrClosed, 3, nil, quill.ErrClosed},
+		{"a storage error before records", 0, ioErr, 0, nil, ioErr},
+		{"a gap before records", 0, &quill.GapError{From: 1, To: 9}, 0, nil, &quill.GapError{From: 1, To: 9}},
+	} {
+		frames, n, stopped, err := scan(scanStub{recs: tc.recs, err: tc.err}, 1, 100, 1<<20)
+		if n != tc.n || (n > 0) != (len(frames) > 0) || stopped != tc.stopped {
+			t.Errorf("%s: n=%d stopped=%v, want n=%d stopped=%v", tc.name, n, stopped, tc.n, tc.stopped)
+		}
+		if tc.failed == nil && err != nil || tc.failed != nil && err == nil || tc.failed != nil && err.Error() != tc.failed.Error() {
+			t.Errorf("%s: err=%v, want %v", tc.name, err, tc.failed)
+		}
+	}
+}
+
+// A storage error met after records does not take the records
+// with it: the read answers with them, and the next read meets the error again,
+// or does not if it was a fault of the moment. With no record delivered the
+// error is the answer.
+func TestAReadKeepsTheRecordsBeforeAStorageError(t *testing.T) {
+	var fault *scanFault
+	var logged bytes.Buffer
+	cfg := testConfig(t)
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := openQuill(c)
+		fault = &scanFault{topicLog: l, err: fmt.Errorf("open segment: %w", errInjected)}
+		return fault, err
+	}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 10)
+
+	fault.after.Store(4)
+	if seqs, _ := frames(t, ts, base+"/records?from=1", "reader", ""); fmt.Sprint(seqs) != "[1 2 3 4]" {
+		t.Fatalf("a read that met a storage error after 4 records: %v", seqs)
+	}
+	if !strings.Contains(logged.String(), "injected storage error") {
+		t.Fatalf("the cause was not logged:\n%s", logged.String())
+	}
+
+	fault.after.Store(0)
+	refused(t, ts, "GET", base+"/records?from=1", "reader", "", nil, 500, wire.CodeStorage)
+
+	fault.after.Store(1 << 20) // the fault was of the moment: the next read gets everything
+	if seqs, _ := frames(t, ts, base+"/records?from=5", "reader", ""); len(seqs) != 6 || seqs[0] != 5 || seqs[5] != 10 {
+		t.Fatalf("the read after the fault: %v", seqs)
+	}
 }
