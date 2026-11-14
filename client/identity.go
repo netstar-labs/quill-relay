@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -20,6 +21,11 @@ import (
 // ErrPin reports a relay whose key is not one the client's key file pins. The
 // client sent it nothing.
 var ErrPin = errors.New("relay client: the relay's key is not pinned")
+
+// ErrEnrolUnknown reports an enrolment whose outcome is not known: the relay
+// may have bound the key, and the client could not find out. Enrol keeps the
+// key file then.
+var ErrEnrolUnknown = errors.New("relay client: the outcome of the enrolment is unknown")
 
 // identity is a client's key and the relay keys it accepts, from a key file.
 type identity struct {
@@ -122,9 +128,13 @@ func (id *identity) learn(resp *http.Response) {
 //
 // The token names the relay's key. Enrol checks the relay against it in the
 // TLS handshake and sends the token's secret only after that, so a token
-// taken to the wrong host gives nothing away. If the relay refuses, the key
-// file is removed again. If the relay's answer is lost, Enrol asks the relay
-// whether the key is now known: if it is, it returns "" and no error.
+// taken to the wrong host gives nothing away. If the relay refuses with a 4xx
+// status, or the request was never sent, the key file is removed again. If
+// the relay answers 5xx, or its answer is lost, the relay may have bound the
+// key all the same, so Enrol asks the relay whether the key is now known: if
+// it is, it returns "" and no error. If it cannot find out, it keeps the key
+// file and returns an error that is ErrEnrolUnknown. The file is never
+// overwritten, so it must be removed before enrolling again.
 func Enrol(ctx context.Context, token, path string) (principal string, err error) {
 	t, err := keys.ParseToken(token)
 	if err != nil {
@@ -145,16 +155,24 @@ func Enrol(ctx context.Context, token, path string) (principal string, err error
 	switch {
 	case err == nil:
 		return resp.Principal, nil
-	case errors.As(err, &refused):
+	case errors.As(err, &refused) && refused.Status >= 400 && refused.Status < 500, unsent(err):
+		// Refused before anything was bound, or never sent.
 		os.Remove(path)
 		return "", err
 	}
-	// No answer. The relay may have bound the key all the same.
+	// A 5xx or no answer. The relay may have bound the key all the same.
 	if _, probe := c.Topics(); probe == nil {
 		return "", nil
 	}
-	os.Remove(path)
-	return "", err
+	return "", fmt.Errorf("%w: the relay may hold the key in %s (%w); run Topics with it, or `enrol list` on the relay, to see whether it does, then remove the file or enrol again with a new token",
+		ErrEnrolUnknown, path, err)
+}
+
+// unsent reports whether err shows that the enrolment request never reached
+// the relay: the connection was not made, or the relay's key was not pinned.
+func unsent(err error) bool {
+	var op *net.OpError
+	return errors.Is(err, ErrPin) || errors.As(err, &op) && op.Op == "dial"
 }
 
 func redeem(ctx context.Context, c *Client, secret keys.Secret) (wire.EnrolResponse, error) {

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -256,7 +257,8 @@ func issueToken(t *testing.T, root string, ts *httptest.Server, relay *keystest.
 
 // T26: the relay binds the key and its answer is lost. Enrol asks whether the
 // key is known before it gives up, so the token is not wasted and the key
-// file is kept. If the relay cannot be asked either, the file is removed.
+// file is kept. If the relay cannot be asked either, the outcome is unknown,
+// and the file is kept then too: the relay may hold a key that nobody else has.
 func TestEnrolWhenTheAnswerIsLost(t *testing.T) {
 	var lose, deaf atomic.Bool
 	ts, root, relay := keyedServer(t, func(h http.Handler) http.Handler {
@@ -286,14 +288,90 @@ func TestEnrolWhenTheAnswerIsLost(t *testing.T) {
 	if topics, err := c.Topics(); err != nil || len(topics) != 1 {
 		t.Fatalf("the key enrolled with its answer lost: %v, %v", topics, err)
 	}
-	// A relay that answers nothing at all: no key file is left.
+	// A relay that answers nothing at all: the outcome is unknown, so the key
+	// file stays and the error says so and names it.
 	deaf.Store(true)
 	second := filepath.Join(dir, "second.key")
-	if _, err := Enrol(context.Background(), issueToken(t, root, ts, relay), second); err == nil {
-		t.Fatal("Enrol at a relay that answers nothing succeeded")
+	_, err = Enrol(context.Background(), issueToken(t, root, ts, relay), second)
+	if !errors.Is(err, ErrEnrolUnknown) || !strings.Contains(err.Error(), second) {
+		t.Fatalf("Enrol at a relay that answers nothing: %v", err)
 	}
-	if _, err := os.Stat(second); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("a failed enrolment left a key file")
+	if _, err := os.Stat(second); err != nil {
+		t.Fatalf("the key file of an enrolment of unknown outcome is gone: %v", err)
+	}
+}
+
+// A relay that answers 5xx may have bound the key all the same: Redeem
+// commits the binding before it syncs the directory. Only an answer that
+// proves the key unbound, a 4xx, or a request that was never sent, removes
+// the key file.
+func TestEnrolKeepsTheKeyFileUnlessTheKeyIsKnownUnbound(t *testing.T) {
+	var status atomic.Int32 // the status to answer /v1/enrol with, 0 for none
+	var bind atomic.Bool
+	ts, root, relay := keyedServer(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/v1/enrol" && status.Load() != 0:
+				if bind.Load() {
+					h.ServeHTTP(httptest.NewRecorder(), r) // the relay binds the key
+				}
+				w.WriteHeader(int(status.Load()))
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	dir := t.TempDir()
+
+	// 5xx after the binding: the probe finds the key known.
+	status.Store(503)
+	bind.Store(true)
+	path := filepath.Join(dir, "bound.key")
+	if principal, err := Enrol(context.Background(), issueToken(t, root, ts, relay), path); err != nil || principal != "" {
+		t.Fatalf("Enrol with a 503 after the binding = %q, %v", principal, err)
+	}
+	if !exists(path) {
+		t.Fatal("a 503 after the binding removed the key file of a key the relay holds")
+	}
+	c, err := Dial(Options{Identity: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Topics(); err != nil {
+		t.Fatalf("the key was not bound: %v", err)
+	}
+	c.Close()
+
+	// 5xx, and the probe fails: unknown.
+	unknown := filepath.Join(dir, "unknown.key")
+	tok := issueToken(t, root, ts, relay)
+	status.Store(503)
+	bind.Store(false) // nothing was bound, so the probe is refused: the key is not known
+	_, err = Enrol(context.Background(), tok, unknown)
+	if !errors.Is(err, ErrEnrolUnknown) || !strings.Contains(err.Error(), unknown) || !exists(unknown) {
+		t.Fatalf("Enrol with a 503 and a probe that fails: %v, file kept %v", err, exists(unknown))
+	}
+
+	// 4xx, 429 included, come before any write: the key is unbound.
+	for _, code := range []int{400, 401, 403, 429} {
+		status.Store(int32(code))
+		path := filepath.Join(dir, fmt.Sprintf("refused-%d.key", code))
+		_, err := Enrol(context.Background(), issueToken(t, root, ts, relay), path)
+		var se *StatusError
+		if !errors.As(err, &se) || se.Status != code || errors.Is(err, ErrEnrolUnknown) {
+			t.Fatalf("Enrol answered %d: %v", code, err)
+		}
+		if exists(path) {
+			t.Fatalf("a %d left a key file", code)
+		}
+	}
+
+	// A relay that cannot be reached was sent nothing.
+	ts.Close()
+	gone := filepath.Join(dir, "gone.key")
+	if _, err := Enrol(context.Background(), issueToken(t, root, ts, relay), gone); err == nil || errors.Is(err, ErrEnrolUnknown) || exists(gone) {
+		t.Fatalf("Enrol at a relay that is down: %v, file kept %v", err, exists(gone))
 	}
 }
 

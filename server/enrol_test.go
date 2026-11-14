@@ -418,8 +418,9 @@ func TestTheEnrolmentRateLimit(t *testing.T) {
 	attempt := func(token string) (int, string, time.Duration) {
 		path := filepath.Join(dir, "try.key")
 		_, err := client.Enrol(ctx, token, path)
+		// A 503 leaves the key file: the relay may have bound the key.
+		os.Remove(path)
 		if err == nil {
-			os.Remove(path)
 			return 200, "", 0
 		}
 		var se *client.StatusError
