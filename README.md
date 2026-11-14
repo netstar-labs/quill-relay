@@ -4,13 +4,9 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: phase 6 of 7.** The formats are frozen. The relay takes appends and serves reads and named
-> consumers over TLS 1.3, with every limit of the design; the client library has a `Producer`, a `Reader` and a
-> `Consumer`; the shipper delivers an edge quill log, detects a rewound log and stops until an explicit
-> reset; and each end knows the other by its key: clients enrol with a one-time token, and an access file says
-> what each may do. **There is no daemon yet**: `quill-relayd`, the rest of the operator CLI and the user
-> guide are phase 7. The build runs in seven phases ([build prompt](docs/design/build-prompt.md)), and the
-> layout table says which phase delivers what.
+> **Status: built, not yet audited or tagged.** All seven phases of the
+> [build prompt](docs/design/build-prompt.md) are done and every gate is green. What remains before `v0.1.0` is
+> the adversarial audit, which runs in a fresh session. Until then, treat it as unreviewed software.
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
@@ -34,11 +30,15 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
   choice, with its reason and status), [authentication options](docs/design/auth-options.md), and the
   [build prompt](docs/design/build-prompt.md) (how the build runs, phase by phase).
 - **Protocol**: [docs/protocol.md](docs/protocol.md), the normative wire and file formats, frozen by golden tests.
-- **Start here, deep dive, operations, examples**: the introduction, executive summary, architecture, user
-  guide, command reference and examples are written in phase 7, against the software as built.
-- **Audits**: [what the tests cannot show and why](docs/audits/untestable-without-x.md) and
-  [where TLS verification is replaced, and by what](docs/audits/tls-exceptions.md); the test ledger, the
-  benchmark baselines and the live-topology runs come in phase 7.
+- **Start here**: [introduction](docs/introduction.md), ten minutes to a record sent and read back;
+  [executive summary](docs/executive-summary.md).
+- **Operations**: [user guide](docs/userguide.md); the generated [command reference](docs/reference.md).
+- **Deep dive**: [architecture](docs/architecture.md); [examples](examples/README.md).
+- **Audits**: [test ledger](docs/audits/test-ledger.md) (which test can falsify which guarantee),
+  [what the tests cannot show and why](docs/audits/untestable-without-x.md),
+  [benchmark baselines](docs/audits/benchmark-baselines.md),
+  [live topology runs](docs/audits/live-integration.md), and
+  [where TLS verification is replaced, and by what](docs/audits/tls-exceptions.md).
 
 ## Layout
 
@@ -52,15 +52,18 @@ There is no root package. The import paths are `github.com/netstar-labs/quill-re
 | `internal/codec/` | What the encodings share: canonical varints, a bounds-checked reader, the name rule | 1 |
 | `internal/keys/` | Keys and how they are named, the key file, the enrolment token, the relay's key bindings | 6 |
 | `internal/keystest/` | Real keys for this module's tests; nothing in it weakens a check | 6 |
+| `internal/config/` | The daemon's configuration file, each field declared with its documentation | 7 |
 | `internal/streams/` | The stream table: high-water marks, gaps, eviction, checkpoint, rebuild by scan | 2 |
 | `server/` | The relay: topic registry, ingest, reads, leases; `Keys` and `Rules`, which say who a client is and what it may do | 2–4, 6 |
 | `client/` | `Dial`, `Producer`, `Reader`, `Consumer`, `Stream`; `Enrol` and `Rotate` | 3–6 |
 | `ship/` | The shipper library: one edge quill log delivered to a relay | 5 |
 | `cmd/quill-ship/` | The shipper command | 5 |
 | `cmd/quill-relayd/` | The daemon | 7 |
-| `cmd/quill-relay/` | The operator CLI: keys and enrolment now, the rest in phase 7 | 6–7 |
+| `cmd/quill-relay/` | The client's and operator's tool: append, read, tail, consumers, keys and enrolment | 6–7 |
+| `examples/` | A producer, a consumer and a local reader | 7 |
 | `live/` | The container topology tier, opt-in | 7 |
 | `hack/gate.sh` | The commit gate; `hack/fuzz.sh` runs every fuzz target | — |
+| `build/quill-relay` | The release build: archives, checksums and an SBOM | 7 |
 
 ## Building and checking
 
@@ -69,4 +72,5 @@ Go 1.27 (the toolchain line in `go.mod`). The only dependency is quill, at a pin
 ```sh
 GOWORK=off go build ./...
 hack/gate.sh            # gofmt, vet, build, test -race, staticcheck, deadcode, fuzz, tidy
+build/quill-relay --dev # the three commands for four platforms, with checksums and an SBOM
 ```
