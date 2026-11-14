@@ -5,18 +5,18 @@ directory. One relay host collects records from many other hosts into ordinary q
 hosts read those logs and keep their place in them. It is one daemon, one command for edge hosts, one tool,
 and a Go library, with no dependency but quill and the Go standard library.
 
-**What it is for.** Getting records from many machines onto one machine's disk, each exactly once, and
-knowing when they are there. It suits fleets of up to about a hundred senders and tens of thousands of
-records a second in all.
+**What it is for.** Getting records from many machines onto one machine's disk, each stored at most once per
+stream the relay still remembers, and knowing when they are there. It suits fleets of up to about a hundred
+senders and tens of thousands of records a second in all.
 
 **What it promises.**
 
 | | |
 |---|---|
 | An acknowledged record is on disk | The relay answers only after the record has been flushed and synced |
-| A record is stored once | A sender may retry anything, through crashes of either end; the relay recognises what it already has |
-| Loss is never silent | Records an edge host deleted before they were shipped, and records the relay no longer holds, are reported as ranges, at both ends |
-| A restored backup is not mistaken for old data | The shipper stops and asks for a decision before it would let new records be skipped |
+| A record is stored at most once per remembered stream | A sender may retry anything, through crashes of either end, while the relay still remembers the stream (7 days idle by default; an evicted or expired stream is stored again; after a rebuild from a truncated log, dedup may be incomplete) |
+| Loss is never silent | Records an edge host deleted before they were shipped, and records the relay no longer holds, are reported as ranges, at both ends; a stream that returns after the relay forgot it shows only as the gap from sequence 1 |
+| A restored backup is detected in the ordinary cases | The shipper stops and asks for a decision when the relay's mark is above the edge head or the record at the mark differs. Two histories with an identical record at the mark, or a mark whose record the relay has deleted, are not detected. A reset can store records again |
 | Identity is a key, proved on every connection | No passwords or tokens in requests; a client's key is bound to a name by a one-time token; revocation takes effect on the next request |
 | Every resource a client can grow is bounded | Each bound has a specific, documented refusal |
 
