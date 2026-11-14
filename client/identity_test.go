@@ -296,3 +296,32 @@ func TestEnrolWhenTheAnswerIsLost(t *testing.T) {
 		t.Fatal("a failed enrolment left a key file")
 	}
 }
+
+// The options a consumer is taken with reach the relay: Rewind, to take a
+// consumer that a restore left ahead of its log, and protection.
+func TestConsumerOptionsReachTheRelay(t *testing.T) {
+	var asked atomic.Pointer[string]
+	ts := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if s := string(body); !strings.Contains(s, `"release"`) {
+			asked.Store(&s)
+		}
+		w.Write(wire.EncodeControl(wire.LeaseResponse{Token: "t", TTLMillis: 60_000, Offset: 9}))
+	}))
+	c := dial(t, ts, nil)
+	for want, opts := range map[string]quill.ConsumerOptions{
+		`{}`:                              {},
+		`{"rewind":true}`:                 {Rewind: true},
+		`{"protect":"on"}`:                {Protect: quill.ProtectOn},
+		`{"protect":"off","rewind":true}`: {Protect: quill.ProtectOff, Rewind: true},
+	} {
+		cons, err := c.Reader(testTopic).Consumer("billing", opts)
+		if err != nil || cons.Offset() != 9 {
+			t.Fatalf("%s: %v", want, err)
+		}
+		if got := *asked.Load(); got != want {
+			t.Errorf("the lease was asked for with %s, want %s", got, want)
+		}
+		cons.Close()
+	}
+}
