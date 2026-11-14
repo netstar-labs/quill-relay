@@ -44,12 +44,9 @@ func (s *Server) Serve(ln net.Listener) error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 		// The handler finds its connection here, to tell it when a request
-		// has been authenticated.
+		// has been authenticated. ServeTLS hands it a *tls.Conn, always.
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			if tc, ok := c.(*tls.Conn); ok {
-				c = tc.NetConn()
-			}
-			return context.WithValue(ctx, connKey{}, c)
+			return context.WithValue(ctx, connKey{}, c.(*tls.Conn).NetConn())
 		},
 	}
 	limited := &limitListener{

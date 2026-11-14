@@ -360,10 +360,8 @@ func (t *topic) stat() TopicStat {
 	defer t.mu.Unlock()
 	st := TopicStat{Reopening: t.log == nil, Reopens: t.reopens}
 	st.DedupIncomplete = t.dedupIncompleteLocked()
-	if t.table != nil {
-		st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
-		st.Resets = slices.Clone(t.resets)
-	}
+	st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
+	st.Resets = slices.Clone(t.resets)
 	if t.log != nil {
 		st.Log, _ = t.log.Stat()
 	}
