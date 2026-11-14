@@ -26,6 +26,7 @@ const quillBatchOverhead = 34
 type topic struct {
 	s          *Server
 	name       string
+	declared   quill.Config // as the topic was declared, to tell a changed declaration
 	cfg        quill.Config
 	maxPayload int // the largest envelope the log takes
 	maxBatch   int // the largest AppendBatch the log takes, as quill counts it
@@ -40,6 +41,7 @@ type topic struct {
 	tail    uint64         // the last central sequence assigned
 	dirty   bool           // the table changed since the last checkpoint
 	reopens uint64
+	closed  bool // close was called: a reopen in progress must not put a log back
 
 	lmu    sync.Mutex // the lease table and every use of a lease's consumer
 	leases map[string]*lease
@@ -49,7 +51,7 @@ type topic struct {
 }
 
 func newTopic(s *Server, tc Topic) *topic {
-	t := &topic{s: s, name: tc.Name, cfg: tc.Log}
+	t := &topic{s: s, name: tc.Name, declared: tc.Log, cfg: tc.Log}
 	t.cfg.Dir = filepath.Join(s.cfg.Root, tc.Name)
 	t.ckPath = filepath.Join(s.cfg.Root, stateDir, tc.Name+".checkpoint")
 	t.maxPayload, t.maxBatch = t.cfg.MaxPayloadBytes, t.cfg.MaxBatchBytes
@@ -229,6 +231,9 @@ func (t *topic) fail(log topicLog, cause error) {
 				t.s.log.Info("topic log reopened", "topic", t.name)
 				return
 			}
+			if errors.Is(err, errClosed) {
+				return // the topic was removed, or the relay closed, meanwhile
+			}
 			t.s.log.Warn("reopening the topic log", "topic", t.name, "err", err, "retry_in", wait)
 			select {
 			case <-t.s.ctx.Done():
@@ -287,7 +292,7 @@ func (t *topic) checkpointNow() error {
 func (t *topic) close() error {
 	t.mu.Lock()
 	log := t.log
-	t.log = nil
+	t.log, t.closed = nil, true
 	if log == nil {
 		t.mu.Unlock()
 		return nil

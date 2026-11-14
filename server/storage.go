@@ -18,6 +18,7 @@ type topicLog interface {
 	OffsetForTime(t time.Time) (uint64, error)
 	Consumer(name string, opts quill.ConsumerOptions) (topicConsumer, error)
 	DeleteConsumer(name string) error
+	Consumers() ([]quill.ConsumerInfo, error)
 	Stat() (quill.Stats, error)
 	Err() error
 	ID() string

@@ -1,12 +1,11 @@
 package wire
 
 import (
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"hash/crc32"
-	"io"
 )
 
 // The JSON bodies of the routes that carry no records (docs/protocol.md,
@@ -64,6 +63,21 @@ type RegisterRequest struct {
 type ConsumerResponse struct {
 	Offset    uint64 `json:"offset"`
 	Protected bool   `json:"protected"`
+}
+
+// ConsumerInfo is one consumer of a topic.
+type ConsumerInfo struct {
+	Name      string `json:"name"`
+	Offset    uint64 `json:"offset"` // the next sequence it will read
+	Lag       uint64 `json:"lag"`    // head + 1 − offset, 0 if the offset is ahead
+	Protected bool   `json:"protected,omitempty"`
+	Leased    bool   `json:"leased,omitempty"`  // a remote client holds it now
+	Damaged   bool   `json:"damaged,omitempty"` // its file cannot be read; quill treats it as protecting everything
+}
+
+// ConsumersResponse answers GET …/consumers.
+type ConsumersResponse struct {
+	Consumers []ConsumerInfo `json:"consumers"`
 }
 
 // HeadResponse answers GET …/head.
@@ -164,13 +178,10 @@ func EncodeControl(v any) []byte {
 // and nothing after it.
 func DecodeControl[T any](b []byte) (T, error) {
 	var v T
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
+	// The strict decoder: an unknown field, a name given twice, a name in
+	// another case and anything after the object are all refused.
+	if err := jsonv2.Unmarshal(b, &v, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return v, fmt.Errorf("%w: %v", ErrMalformed, err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return v, fmt.Errorf("%w: bytes after the body", ErrMalformed)
 	}
 	return v, nil
 }

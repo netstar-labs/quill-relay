@@ -33,7 +33,7 @@ func (c *call) query(name string, def uint64) (uint64, error) {
 // optional bounded wait for records that are not there yet. A read made for a
 // consumer, under its lease, renews the lease.
 func (s *Server) handleRecords(c *call) error {
-	lim := &s.cfg.Limits
+	lim := s.limits()
 	consumer := c.r.URL.Query().Get("consumer")
 	op := OpRead
 	if consumer != "" {
@@ -190,7 +190,8 @@ func (s *Server) handleOffset(c *call) error {
 // it may do neither with is not there for it.
 func (s *Server) handleTopics(c *call) error {
 	out := wire.TopicsResponse{Topics: []string{}}
-	for name := range s.topics {
+	for _, t := range s.allTopics() {
+		name := t.name
 		c.topic = name
 		if c.allow(OpRead, "", false) == nil || c.allow(OpAppend, "", false) == nil {
 			out.Topics = append(out.Topics, name)

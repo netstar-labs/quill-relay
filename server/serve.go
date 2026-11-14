@@ -31,7 +31,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 	cfg = cfg.Clone()
 	cfg.MinVersion = tls.VersionTLS13
-	lim := &s.cfg.Limits
+	lim := s.limits()
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		TLSConfig:         cfg,

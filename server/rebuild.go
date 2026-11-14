@@ -32,6 +32,10 @@ func (t *topic) load() error {
 		return errors.Join(err, log.Close())
 	}
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return errors.Join(errClosed, log.Close())
+	}
 	t.log, t.logID, t.table, t.tail, t.dirty = log, id, table, head, true
 	t.mu.Unlock()
 	return nil

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"iter"
@@ -217,4 +218,64 @@ func (r *Reader) OffsetForTime(t time.Time) (uint64, error) {
 	q := url.Values{"time": {strconv.FormatInt(t.Unix(), 10)}}
 	resp, err := control[wire.OffsetResponse](r.c, context.Background(), http.MethodGet, r.path("/offset"), q, "", nil)
 	return resp.Offset, err
+}
+
+// ConsumerInfo describes one consumer of a topic.
+type ConsumerInfo struct {
+	Name      string
+	Offset    uint64 // the next sequence it will read
+	Lag       uint64 // records it has not read
+	Protected bool
+	Leased    bool // a remote client holds it now
+	Damaged   bool // the relay cannot read its file
+}
+
+// Consumers lists the topic's consumers that this client's principal may use.
+func (r *Reader) Consumers() ([]ConsumerInfo, error) {
+	resp, err := control[wire.ConsumersResponse](r.c, context.Background(), http.MethodGet, r.path("/consumers"), nil, "", nil)
+	out := make([]ConsumerInfo, len(resp.Consumers))
+	for i, c := range resp.Consumers {
+		out[i] = ConsumerInfo(c)
+	}
+	return out, err
+}
+
+// StreamInfo describes one of the principal's own streams in a topic.
+type StreamInfo struct {
+	ID          envelope.StreamID
+	HWM         uint64       // the last stream sequence the relay has
+	LastCentral uint64       // where the relay stored it
+	LastSeen    time.Time    // when
+	GapsTotal   uint64       // how many times the stream's sequence jumped
+	Gaps        []quill.Hole // the most recent jumps: the stream sequences the relay never received
+	Resets      uint64       // how many times the stream's sequence fell
+	LastReset   time.Time    // zero if never
+}
+
+// Streams lists this client's principal's own streams in a topic: the relay
+// shows nobody another principal's.
+func (c *Client) Streams(topic string) ([]StreamInfo, error) {
+	resp, err := control[wire.StreamsResponse](c, context.Background(), http.MethodGet, "/v1/topics/"+url.PathEscape(topic)+"/streams", nil, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]StreamInfo, 0, len(resp.Streams))
+	for _, s := range resp.Streams {
+		info := StreamInfo{HWM: s.HWM, LastCentral: s.LastCentral, LastSeen: time.Unix(s.LastSeen, 0), GapsTotal: s.GapsTotal, Resets: s.Resets}
+		// The length first: hex.Decode panics on a source longer than its room.
+		if len(s.ID) != hex.EncodedLen(len(info.ID)) {
+			return nil, fmt.Errorf("relay client: unusable answer: stream id %q", s.ID)
+		}
+		if _, err := hex.Decode(info.ID[:], []byte(s.ID)); err != nil {
+			return nil, fmt.Errorf("relay client: unusable answer: stream id %q", s.ID)
+		}
+		for _, g := range s.Gaps {
+			info.Gaps = append(info.Gaps, quill.Hole{From: g.From, To: g.To})
+		}
+		if s.LastResetAt != 0 {
+			info.LastReset = time.Unix(s.LastResetAt, 0)
+		}
+		out = append(out, info)
+	}
+	return out, nil
 }

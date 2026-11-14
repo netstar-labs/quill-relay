@@ -76,7 +76,7 @@ func (a *attempts) take(addr netip.Addr, now time.Time, perAddr, total int) *ref
 // whether it never existed, has expired or was spent, so the route tells
 // nobody which tokens or principals exist.
 func (s *Server) handleEnrol(c *call) error {
-	lim := &s.cfg.Limits
+	lim := s.limits()
 	addr := source(c.r.RemoteAddr)
 	if ref := s.enrols.take(addr, s.cfg.now(), lim.EnrolAttemptsPerAddress, lim.EnrolAttempts); ref != nil {
 		return ref

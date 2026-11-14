@@ -71,7 +71,7 @@ func (t *topic) heldLocked(c *call, name string) (*lease, error) {
 		!t.s.cfg.now().Before(l.expires) {
 		return nil, errLeaseLost
 	}
-	l.expires = t.s.cfg.now().Add(t.s.cfg.Limits.Lease)
+	l.expires = t.s.cfg.now().Add(t.s.limits().Lease)
 	return l, nil
 }
 
@@ -86,7 +86,7 @@ func (t *topic) renew(c *call, name string) error {
 func (t *topic) leaseResponse(l *lease) (wire.LeaseResponse, error) {
 	lag, err := l.consumer.Lag()
 	return wire.LeaseResponse{
-		Token: l.token, TTLMillis: t.s.cfg.Limits.Lease.Milliseconds(),
+		Token: l.token, TTLMillis: t.s.limits().Lease.Milliseconds(),
 		Offset: l.consumer.Offset(), Lag: lag, Protected: l.consumer.Protected(),
 	}, err
 }
@@ -159,8 +159,8 @@ func (s *Server) handleLease(c *call) error {
 			mine++
 		}
 	}
-	if mine >= s.cfg.Limits.LeasesPerPrincipal {
-		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", s.cfg.Limits.LeasesPerPrincipal)
+	if mine >= s.limits().LeasesPerPrincipal {
+		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", s.limits().LeasesPerPrincipal)
 	}
 	consumer, err := log.Consumer(name, opts)
 	if err != nil {
@@ -168,8 +168,8 @@ func (s *Server) handleLease(c *call) error {
 	}
 	var raw [16]byte
 	rand.Read(raw[:])
-	l := &lease{principal: c.principal, token: hex.EncodeToString(raw[:]), expires: now.Add(s.cfg.Limits.Lease), consumer: consumer}
-	l.timer = time.AfterFunc(s.cfg.Limits.Lease, func() { t.expire(name, l) })
+	l := &lease{principal: c.principal, token: hex.EncodeToString(raw[:]), expires: now.Add(s.limits().Lease), consumer: consumer}
+	l.timer = time.AfterFunc(s.limits().Lease, func() { t.expire(name, l) })
 	if t.leases == nil {
 		t.leases = map[string]*lease{}
 	}
@@ -283,4 +283,42 @@ func (s *Server) unleased(c *call, body bool, do func(log topicLog, name string,
 		return held
 	}
 	return do(log, name, req.Protect)
+}
+
+// handleConsumers serves GET …/consumers: the topic's consumers that the
+// caller may read and may use (decision 53). A consumer the access rules do
+// not let it take is not there for it.
+func (s *Server) handleConsumers(c *call) error {
+	if err := c.allow(OpRead, "", false); err != nil {
+		return err
+	}
+	t, log, err := c.log()
+	if err != nil {
+		return err
+	}
+	infos, err := log.Consumers()
+	if err != nil {
+		return err
+	}
+	st, err := log.Stat()
+	if err != nil {
+		return err
+	}
+	out := wire.ConsumersResponse{Consumers: []wire.ConsumerInfo{}}
+	now := s.cfg.now()
+	for _, info := range infos {
+		if c.allow(OpConsume, info.Name, false) != nil {
+			continue
+		}
+		t.lmu.Lock()
+		l := t.leases[info.Name]
+		leased := l != nil && now.Before(l.expires)
+		t.lmu.Unlock()
+		ci := wire.ConsumerInfo{Name: info.Name, Offset: info.Offset, Protected: info.Protected, Leased: leased, Damaged: info.Err != nil}
+		if info.Err == nil && info.Offset <= st.Head {
+			ci.Lag = st.Head + 1 - info.Offset
+		}
+		out.Consumers = append(out.Consumers, ci)
+	}
+	return c.json(out)
 }

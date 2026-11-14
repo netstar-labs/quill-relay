@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -129,6 +131,10 @@ type Server struct {
 	budget       budget
 	connsRefused atomic.Uint64
 
+	lim    atomic.Pointer[Limits]
+	tmu    sync.RWMutex // the topics map; a topic has its own locks
+	reload sync.Mutex   // one Reload at a time
+
 	mu       sync.Mutex
 	closed   bool
 	inflight sync.WaitGroup
@@ -185,8 +191,16 @@ func (c *Config) withDefaults() error {
 	if c.now == nil {
 		c.now = time.Now
 	}
+	return validTopics(c.Topics)
+}
+
+// validTopics checks a list of declared topics.
+func validTopics(topics []Topic) error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w: %s", ErrConfig, fmt.Sprintf(format, args...))
+	}
 	seen := map[string]bool{}
-	for _, t := range c.Topics {
+	for _, t := range topics {
 		switch {
 		case !codec.ValidName(t.Name):
 			return bad("topic name %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", t.Name)
@@ -202,6 +216,99 @@ func (c *Config) withDefaults() error {
 	return nil
 }
 
+// limits returns the limits in force.
+func (s *Server) limits() *Limits { return s.lim.Load() }
+
+// topic returns a declared topic, nil if there is none of that name.
+func (s *Server) topic(name string) *topic {
+	s.tmu.RLock()
+	defer s.tmu.RUnlock()
+	return s.topics[name]
+}
+
+// allTopics returns the declared topics.
+func (s *Server) allTopics() []*topic {
+	s.tmu.RLock()
+	defer s.tmu.RUnlock()
+	return slices.Collect(maps.Values(s.topics))
+}
+
+// Reload changes the declared topics and the limits to those given, without a
+// restart (decision 26). A topic that is new is opened as New opens one. A
+// topic that is no longer declared stops being served: its leases end, its
+// checkpoint is written and its log is closed, and its files stay on disk. A
+// topic that is still declared keeps its log as it was opened: a change to
+// its quill configuration is logged, and takes effect at the next start.
+//
+// The limits apply to requests and connections that arrive from then on. The
+// four timeouts are the exception: a listener keeps the ones it started with.
+//
+// If anything given cannot be used, or a new topic cannot be opened, Reload
+// returns the error and nothing has changed.
+func (s *Server) Reload(topics []Topic, limits Limits) error {
+	if err := limits.withDefaults(); err != nil {
+		return err
+	}
+	if err := validTopics(topics); err != nil {
+		return err
+	}
+	s.reload.Lock()
+	defer s.reload.Unlock()
+	s.mu.Lock()
+	closed, listens := s.closed, s.listens
+	s.mu.Unlock()
+	if closed {
+		return errClosed
+	}
+	declared := map[string]bool{}
+	var added []*topic
+	for _, tc := range topics {
+		declared[tc.Name] = true
+		switch old := s.topic(tc.Name); {
+		case old == nil:
+			t := newTopic(s, tc)
+			if err := t.load(); err != nil {
+				for _, opened := range added {
+					opened.close()
+				}
+				return fmt.Errorf("relay: topic %s: %w", tc.Name, err)
+			}
+			added = append(added, t)
+		case !reflect.DeepEqual(old.declared, tc.Log):
+			s.log.Warn("a topic's log configuration changed; it takes effect at the next start", "topic", tc.Name)
+		}
+	}
+	var removed []*topic
+	s.tmu.Lock()
+	for _, t := range added {
+		s.topics[t.name] = t
+	}
+	for name, t := range s.topics {
+		if !declared[name] {
+			delete(s.topics, name)
+			removed = append(removed, t)
+		}
+	}
+	s.tmu.Unlock()
+	s.lim.Store(&limits)
+	for _, l := range listens {
+		l.mu.Lock()
+		l.max, l.perAddr, l.authTimeout = limits.Conns, limits.ConnsPerAddress, limits.AuthTimeout
+		l.mu.Unlock()
+	}
+	var errs []error
+	for _, t := range added {
+		s.log.Info("topic added", "topic", t.name)
+	}
+	for _, t := range removed {
+		s.log.Info("topic removed; its files are left on disk", "topic", t.name)
+		if err := t.close(); err != nil {
+			errs = append(errs, fmt.Errorf("relay: closing topic %s: %w", t.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // New opens every declared topic's quill log, which makes this process the
 // log's one writer, and rebuilds each topic's stream table from its checkpoint
 // and its log. It fails if any topic cannot be opened or rebuilt, leaving none open.
@@ -214,6 +321,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}, refusals: map[string]uint64{}}
 	s.auth, _ = cfg.Authenticator.(*Keys)
+	s.lim.Store(&s.cfg.Limits)
 	s.ctxQuit, s.quitNow = context.WithCancel(context.Background())
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	for _, tc := range cfg.Topics {
@@ -221,7 +329,7 @@ func New(cfg Config) (*Server, error) {
 		if err := t.load(); err != nil {
 			s.cancel()
 			s.quitNow()
-			for _, opened := range s.topics {
+			for _, opened := range s.allTopics() {
 				opened.close()
 			}
 			return nil, fmt.Errorf("relay: topic %s: %w", tc.Name, err)
@@ -251,7 +359,7 @@ func (s *Server) append(ctx context.Context, principal, topic string, req *wire.
 		return wire.Ack{}, errClosed
 	}
 	defer s.inflight.Done()
-	t := s.topics[topic]
+	t := s.topic(topic)
 	if t == nil {
 		return wire.Ack{}, errUnknownTopic
 	}
@@ -268,7 +376,7 @@ func (s *Server) checkpointer() {
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
-			for _, t := range s.topics {
+			for _, t := range s.allTopics() {
 				t.checkpoint()
 			}
 		}
@@ -300,7 +408,7 @@ func (s *Server) Close() error {
 	s.cancel()
 	s.bg.Wait()
 	var errs []error
-	for _, t := range s.topics {
+	for _, t := range s.allTopics() {
 		if err := t.close(); err != nil {
 			errs = append(errs, fmt.Errorf("relay: topic %s: %w", t.name, err))
 		}
@@ -350,8 +458,8 @@ func (s *Server) Stat() Stat {
 		st.Conns += l.open
 		l.mu.Unlock()
 	}
-	for name, t := range s.topics {
-		st.Topics[name] = t.stat()
+	for _, t := range s.allTopics() {
+		st.Topics[t.name] = t.stat()
 	}
 	return st
 }

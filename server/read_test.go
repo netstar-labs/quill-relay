@@ -189,7 +189,7 @@ func TestReadBounds(t *testing.T) {
 	}
 
 	// The bounds on waiting: one per principal, two overall.
-	s.cfg.Limits.Wait = 30 * time.Second
+	s.limits().Wait = 30 * time.Second
 	for _, p := range []string{"alice", "bob"} {
 		background(ts, base+"/records?from=22&wait=30000", p)
 	}

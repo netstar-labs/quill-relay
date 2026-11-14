@@ -260,6 +260,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(topic+"/offset", s.route(routes{http.MethodGet: s.handleOffset}))
 	mux.Handle(topic+"/streams", s.route(routes{http.MethodGet: s.handleStreams}))
 	mux.Handle(topic+"/streams/{id}/reset", s.route(routes{http.MethodPost: s.handleReset}))
+	mux.Handle(topic+"/consumers", s.route(routes{http.MethodGet: s.handleConsumers}))
 	mux.Handle(consumer, s.route(routes{http.MethodPost: s.handleRegister, http.MethodDelete: s.handleDelete}))
 	mux.Handle(consumer+"/lease", s.route(routes{http.MethodPost: s.handleLease}))
 	mux.Handle(consumer+"/offset", s.route(routes{http.MethodPut: s.handleCommit}))
@@ -350,7 +351,7 @@ func (c *call) allow(op Operation, consumer string, protect bool) error {
 // log returns the call's topic and its log, or the refusal for an unknown
 // topic or one whose log is being reopened.
 func (c *call) log() (*topic, topicLog, error) {
-	t := c.s.topics[c.topic]
+	t := c.s.topic(c.topic)
 	if t == nil {
 		return nil, nil, errUnknownTopic
 	}
@@ -404,7 +405,7 @@ func (s *Server) route(methods routes) http.Handler {
 			s.send(w, c.principal, refuse(http.StatusMethodNotAllowed, wire.CodeMethodNotAllowed, "use %s", allow))
 			return
 		}
-		lim := &s.cfg.Limits
+		lim := s.limits()
 		if ref := s.slots.take(c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight"); ref != nil {
 			s.send(w, c.principal, ref)
 			return
@@ -421,8 +422,8 @@ func (s *Server) handleAppend(c *call) error {
 	if err := c.allow(OpAppend, "", false); err != nil {
 		return err
 	}
-	lim := &s.cfg.Limits
-	if s.topics[c.topic] == nil { // before the body: an unknown topic costs nothing to refuse
+	lim := s.limits()
+	if s.topic(c.topic) == nil { // before the body: an unknown topic costs nothing to refuse
 		return errUnknownTopic
 	}
 	if c.r.ContentLength > lim.BodyBytes {
