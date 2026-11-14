@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -212,6 +214,102 @@ func TestReadBounds(t *testing.T) {
 	if waitingNow(s) != 0 {
 		t.Fatalf("%d reads still waiting after Close", waitingNow(s))
 	}
+}
+
+// scanHold is a log whose Scan, once armed, announces itself and then waits to
+// be let go: it holds a read at the point where the records are being built.
+type scanHold struct {
+	topicLog
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (l *scanHold) Scan(offset uint64, limit int, fn func(quill.Record) bool) error {
+	if l.armed.Load() {
+		l.entered <- struct{}{}
+		<-l.release
+	}
+	return l.topicLog.Scan(offset, limit, fn)
+}
+
+// F48: a read that has waited and been woken builds its response, up to
+// ReadBytes, while it is held by nothing but the waiting table, which bounds
+// the count and not the bytes. It takes a request slot again before it does,
+// so the bound that decision 48 sizes memory against holds for it too: with
+// one slot, of two reads woken together one builds its response and the other
+// is told the relay is busy.
+func TestAWokenReadHoldsARequestSlot(t *testing.T) {
+	hold := &scanHold{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	var once sync.Once
+	let := func() { once.Do(func() { close(hold.release) }) }
+
+	cfg := testConfig(t)
+	cfg.Limits = Limits{Concurrent: 1}
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := openQuill(c)
+		if err != nil {
+			return nil, err
+		}
+		hold.topicLog = l
+		return hold, nil
+	}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	t.Cleanup(let) // before the test server's Close, which waits for the requests held in Scan
+
+	type result struct {
+		status int
+		body   []byte
+	}
+	results := make(chan result, 2)
+	for i, p := range []string{"alice", "bob"} {
+		go func() {
+			status, _, body := rawCall(t, ts, "GET", base+"/records?from=1&wait=30000", p, "", nil)
+			results <- result{status, body}
+		}()
+		waitFor(t, "the read to wait", func() bool { return waitingNow(s) == i+1 })
+	}
+
+	hold.armed.Store(true)
+	mustAppend(t, s, "edge", sid(1), 1, 1)
+
+	select {
+	case <-hold.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no woken read built its response")
+	}
+	select {
+	case r := <-results:
+		if e, err := wire.DecodeError(r.body); r.status != 503 || err != nil || e.Code != wire.CodeBusy {
+			t.Fatalf("the second woken read got %d %q, want 503 %s", r.status, r.body, wire.CodeBusy)
+		}
+	case <-hold.entered:
+		t.Fatal("two woken reads were building their responses at once, against one request slot")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second woken read was neither served nor refused")
+	}
+	s.slots.mu.Lock()
+	inFlight := s.slots.total
+	s.slots.mu.Unlock()
+	if inFlight != 1 {
+		t.Fatalf("%d request slots in use while a woken read builds its response, want 1", inFlight)
+	}
+
+	let()
+	select {
+	case r := <-results:
+		if fs, err := wire.DecodeFrames(r.body); r.status != 200 || err != nil || fs.Count != 1 {
+			t.Fatalf("the woken read got %d, %d records, %v", r.status, fs.Count, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the woken read was not answered")
+	}
+	waitFor(t, "the slot and the waiting place to be released", func() bool {
+		s.slots.mu.Lock()
+		defer s.slots.mu.Unlock()
+		return s.slots.total == 0 && waitingNow(s) == 0
+	})
 }
 
 // background makes a GET from another goroutine and delivers the body, or nil.

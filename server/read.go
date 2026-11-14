@@ -94,6 +94,14 @@ func (s *Server) handleRecords(c *call) error {
 		cancel()
 		switch {
 		case err == nil:
+			// Building the answer holds up to ReadBytes, which the waiting
+			// places do not bound: it takes a request slot again, and the relay
+			// being busy is the answer if none is free.
+			c.release()
+			if ref := s.slots.take(c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight"); ref != nil {
+				return ref
+			}
+			c.held = &s.slots
 			body, n, err = scan(log, from, int(limit), int(maxBytes))
 		case c.r.Context().Err() != nil:
 			return nil // the client has gone; there is nobody to answer
@@ -108,7 +116,8 @@ func (s *Server) handleRecords(c *call) error {
 		return err
 	}
 	c.w.Header().Set("Content-Type", "application/octet-stream")
-	c.w.Write(append(wire.AppendFramesHeader(make([]byte, 0, len(body)+10), n), body...))
+	c.w.Write(wire.AppendFramesHeader(make([]byte, 0, 10), n)) // the header, then the frames: not copied into one buffer
+	c.w.Write(body)
 	return nil
 }
 

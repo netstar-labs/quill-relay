@@ -178,7 +178,8 @@ returned without it; the next read, starting at the gap, gets the 416.
 
 A read that is waiting holds no request slot, so waiting readers do not keep appends out. It holds a place among
 the waiting reads, which have their own two limits (16 for a principal, 256 overall), refused as 429 and 503
-`busy`.
+`busy`. A read that a record has woken takes a request slot again before it builds its answer, and is refused
+as 429 or 503 `busy` if none is free; the client asks again.
 
 | Route | Answer |
 |---|---|
