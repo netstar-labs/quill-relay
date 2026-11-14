@@ -237,7 +237,8 @@ The answer is `{"token":"<32 hex digits>","ttl_ms":30000,"offset":7,"lag":3,"pro
 
 **`PUT …/consumers/{name}/offset`**, body `{"next":42}` to commit that offset, or `{"time":1700000000}` to
 commit the first sequence at or after that time; exactly one of the two. The answer is
-`{"offset":42,"lag":8}`. A commit has quill's durability: it survives a relay crash, and after the relay host's
+`{"offset":42,"lag":8}`, with `lag` as in the lease answer; it is absent when it is 0, that is when the
+consumer is at `head + 1`, and a client reads a missing `lag` as 0. A commit has quill's durability: it survives a relay crash, and after the relay host's
 operating system crashes it may roll back, never forward.
 
 **`POST …/consumers/{name}`**, body `{"protect":true}`, creates the consumer if it does not exist, sets the
