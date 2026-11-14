@@ -72,8 +72,11 @@ those it skipped as duplicates of an earlier request that may itself still be un
 when the first waiter asks and holds its lock until the fsync is done. A request a few microseconds behind
 would miss that flush and wait out the next. So a request that has appended waits, for at most a millisecond,
 while the requests already queued behind it append too; then they all ask for the same flush. For the same
-reason the relay sets quill's inline flush threshold above the largest request, so that no append does an
-fsync of its own while holding the topic's lock. The effect is measured in
+reason the relay sets quill's inline flush threshold to a fixed 8 MiB, twice the default body limit and not
+derived from `limits.body_bytes`, so that normally no append does an fsync of its own while holding the topic's
+lock. One default-sized request stays below it; several queued requests, or a `body_bytes` of 8 MiB or more,
+can still reach it. An operator who raises `body_bytes` should set the topic's `FlushBytes` above the largest
+request plus whatever is queued behind it. The effect is measured in
 [benchmark-baselines.md](audits/benchmark-baselines.md).
 
 **When storage fails.** A failed flush leaves the log in a state quill will not continue from. The relay

@@ -260,7 +260,8 @@ Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on th
   records per request, not with requests per second from one sender. The measured figures are in
   [benchmark-baselines.md](audits/benchmark-baselines.md).
 - **Memory**: at the defaults, 64 requests of 4 MiB each can be held at once, 256 MiB in the worst case, plus
-  up to 8 MiB of unflushed records per topic. Lower `limits.body_bytes` or `limits.concurrent` on a small host.
+  up to 8 MiB (a fixed figure, not tied to `body_bytes`) of unflushed records per topic. Lower
+  `limits.body_bytes` or `limits.concurrent` on a small host.
 - **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
   them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
 - **File descriptors**: the connection limit defaults to 1024, or half the process's limit if that is lower.
