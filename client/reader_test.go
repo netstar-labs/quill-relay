@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/wire"
 	"github.com/netstar-labs/quill-relay/server"
 )
 
@@ -563,5 +566,38 @@ func TestRecordsEndsAtTheHeadItStartedWith(t *testing.T) {
 	}
 	if !slices.Equal(seqs, span(1, 50)) {
 		t.Fatalf("Records yielded %d records, ending at %v", len(seqs), seqs[len(seqs)-1:])
+	}
+}
+
+// A read does not size what it allocates from the frame count the relay
+// declares (decision 31): a body of frames the size of a few bytes each would
+// otherwise buy one Record of 88 bytes per frame. The body here is valid in
+// shape and not in content, so the read fails at its first record; whatever the
+// read allocated beyond the body it had to hold was sized from the count.
+func TestReadDoesNotAllocateFromTheFrameCount(t *testing.T) {
+	const bodySize = 16 << 20
+	var frames []byte
+	var n int
+	for seq := uint64(1); len(frames) < bodySize; seq++ {
+		frames = wire.AppendFrame(frames, seq, 0, nil)
+		n++
+	}
+	body := append(wire.AppendFramesHeader(nil, n), frames...)
+	ts := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(body)
+	}))
+	r := dial(t, ts, nil).Reader(testTopic)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	recs, err := r.Read(1, 0)
+	runtime.ReadMemStats(&after)
+	if err == nil || len(recs) != 0 {
+		t.Fatalf("Read returned %d records, err %v; want the empty envelope of record 1 refused", len(recs), err)
+	}
+	// Reading the body costs a few times its size; the preallocation, were it
+	// made, is n*88 bytes, about 15 times the body.
+	if got := after.TotalAlloc - before.TotalAlloc; got > 8*bodySize {
+		t.Fatalf("one Read of a %d MiB body with %d frames allocated %d MiB", bodySize>>20, n, got>>20)
 	}
 }

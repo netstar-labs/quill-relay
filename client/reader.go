@@ -85,7 +85,9 @@ func (r *Reader) read(ctx context.Context, offset uint64, limit int, wait time.D
 	if err != nil {
 		return nil, unusable(err)
 	}
-	recs := make([]Record, 0, frames.Count)
+	// The count is the relay's word and the cap on the body is 128 MiB: append grows
+	// what a long answer needs, and nothing is sized from the declared count.
+	recs := make([]Record, 0, min(frames.Count, 1024))
 	for f := range frames.All() {
 		e, err := envelope.Decode(f.Envelope)
 		if err != nil {
