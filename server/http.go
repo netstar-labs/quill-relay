@@ -16,6 +16,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -288,12 +289,17 @@ func (s *Server) Handler() http.Handler {
 			s.send(w, "", ref)
 			return
 		}
-		if c, ok := r.Context().Value(connKey{}).(*limitConn); ok {
+		c, _ := r.Context().Value(connKey{}).(*limitConn)
+		if c != nil {
 			c.authenticated()
 		}
 		if s.auth != nil {
-			if next := s.auth.cur.Load().next; next != "" {
-				w.Header().Set(wire.NextPinHeader, next)
+			var shown *keys.ID
+			if c != nil {
+				shown = c.shown.Load()
+			}
+			if pin := s.auth.announce(shown); pin != "" {
+				w.Header().Set(wire.NextPinHeader, pin)
 			}
 		}
 		if _, pattern := mux.Handler(r); pattern == "" {

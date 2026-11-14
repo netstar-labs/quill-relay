@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/keys"
 )
 
 // Serve serves the relay's API on ln over TLS 1.3 until Close, and then
@@ -115,7 +117,8 @@ type limitConn struct {
 	net.Conn
 	l               *limitListener
 	src             netip.Addr
-	unauthenticated *time.Timer // closes the connection unless a request is authenticated first
+	shown           atomic.Pointer[keys.ID] // the relay key this connection's handshake was answered with
+	unauthenticated *time.Timer             // closes the connection unless a request is authenticated first
 	once            sync.Once
 }
 

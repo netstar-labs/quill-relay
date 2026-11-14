@@ -350,7 +350,7 @@ func TestTheTLSConfigurationInvariants(t *testing.T) {
 	if cfg.VerifyPeerCertificate(nil, nil) == nil {
 		t.Error("VerifyPeerCertificate accepts no certificate at all")
 	}
-	if got, err := cfg.GetCertificate(nil); err != nil {
+	if got, err := cfg.GetCertificate(&tls.ClientHelloInfo{}); err != nil {
 		t.Errorf("GetCertificate: %v", err)
 	} else if key, err := keys.PeerKey(got.Certificate); err != nil || key != k.relay.Pin {
 		t.Errorf("the relay does not present its key: %v", err)
@@ -1051,6 +1051,15 @@ func TestTheRelayKeyRotatesWithTwoPins(t *testing.T) {
 	}
 	if k.auth.Pin() != next.Pin.String() {
 		t.Fatal("the relay did not move to its next key")
+	}
+	// A client that was connected before the move is still served on its old
+	// connection, which proved the old key. The relay tells it, there, the key
+	// it now shows to new connections: the client must not forget that key.
+	if _, err := c.Topics(); err != nil {
+		t.Fatalf("a connected client after the move: %v", err)
+	}
+	if got := pins(path); got != fmt.Sprint([]keys.ID{k.relay.Pin, next.Pin}) {
+		t.Fatalf("pins of a client on a connection made before the move: %s", got)
 	}
 	// A client started now, from the key file, reaches the relay.
 	restarted := k.dial(path)

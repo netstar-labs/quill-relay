@@ -281,14 +281,16 @@ peer that sends none, or more than one, or a key that is not Ed25519, is refused
 
 - holds the relay's key as a **pin**, at most two of them, and MUST complete the handshake only with a relay
   whose key is one of its pins. TLS then proves the relay holds that key before the client sends anything;
-- follows the relay's key as it changes. On every answer to an authenticated request the relay sends, while it
-  has a next key, the header **`Relay-Next-Pin`** with that key. After a **200**, the client's pins are exactly:
+- follows the relay's key as it changes. On an answer to an authenticated request the relay may send the
+  header **`Relay-Next-Pin`** with a key: its next key, while it has one; or, on a connection that was made
+  before the relay moved to its present key, the present key. After a **200**, the client's pins are exactly:
   the key the relay proved on that connection, and the key in `Relay-Next-Pin` if there is one. The client
   writes a change of pins to its key file. An answer that is not a 200 changes nothing.
 
 So the relay's key is changed in two steps, far enough apart for every client to have made a request in
-between: announce the new key as the next one; then use it. A client that missed the announcement no longer
-reaches the relay, and is given the new pin by hand or enrolled again.
+between: announce the new key as the next one; then use it. A client whose connection outlives the second
+step goes on being told the new key on that connection, so it does not forget it. A client that missed the
+announcement altogether no longer reaches the relay, and is given the new pin by hand or enrolled again.
 
 **Connections.** Besides the limit on all connections, the relay keeps at most a set number from one source
 address (an IPv4 address, or an IPv6 /64), and closes a connection that has made no authenticated request

@@ -103,6 +103,19 @@ func (k *Keys) Rekey(keyFile, nextKeyFile string) error {
 	return nil
 }
 
+// announce returns what to put in Relay-Next-Pin on an answer over a
+// connection that was shown the key shown, "" for nothing: the key the client
+// should accept besides the one its connection proved. That is the relay's
+// next key; or, for a connection made before the relay moved to its present
+// key, the present key, without which the client could not connect again.
+func (k *Keys) announce(shown *keys.ID) string {
+	rk := k.cur.Load()
+	if shown != nil && *shown != rk.pin {
+		return rk.pin.String()
+	}
+	return rk.next
+}
+
 // Close releases the bindings file.
 func (k *Keys) Close() { k.store.Close() }
 
@@ -136,8 +149,13 @@ func (k *Keys) Authenticate(r *http.Request) (string, error) {
 func (k *Keys) TLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return &k.cur.Load().cert, nil
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			rk := k.cur.Load()
+			// The connection remembers which key it was shown: see announce.
+			if c, ok := hello.Conn.(*limitConn); ok {
+				c.shown.Store(&rk.pin)
+			}
+			return &rk.cert, nil
 		},
 		// Any certificate, because the certificate is only a wrapper for a key
 		// and no authority signed it. keys.WellFormed says why enrolment is

@@ -147,23 +147,32 @@ func (h *harness) release(dir, program string) {
 	}
 }
 
+// match is the pattern that finds a program's own process by its command
+// line: it begins with the binary's path, which the supervisor's (sh
+// /qr/bin/supervise …) and the probing shell's (sh -c …) do not.
+func match(process string) string { return "'^/qr/bin/" + process + "( |$)'" }
+
 // kill sends SIGKILL to a program in a container. It is not an error if the
 // program is not running at that moment.
-func kill(container, process string) { sh(container, "pkill -KILL -x "+process) }
+func kill(container, process string) { sh(container, "pkill -KILL -f "+match(process)) }
 
 func running(container, process string) bool {
-	_, err := sh(container, "pgrep -x "+process)
+	_, err := sh(container, "pgrep -f "+match(process))
 	return err == nil
 }
 
 func pid(container, process string) string {
-	out, _ := sh(container, "pgrep -x "+process)
+	out, _ := sh(container, "pgrep -f "+match(process))
 	return strings.TrimSpace(out)
 }
 
 // down holds a program down, kills it, and returns once it is seen to be gone.
 func (h *harness) down(container, dir, program, process string) {
 	h.t.Helper()
+	// The probe must be able to see the program before its "gone" means anything.
+	if !running(container, process) {
+		h.t.Fatalf("%s is not running in %s before it is killed: the probe is blind, or the program is already down", process, container)
+	}
 	h.hold(dir, program)
 	kill(container, process)
 	h.waitFor(process+" to be gone from "+container, 20*time.Second, func() bool { return !running(container, process) })
@@ -822,8 +831,11 @@ func TestLive(t *testing.T) {
 		if now := h.mark(e); now != relayMark || len(h.stored(e)) != int(relayMark) {
 			t.Fatalf("the relay's mark moved from %d to %d while the shipper was refusing to ship", relayMark, now)
 		}
-		// The operator's decision.
-		h.down(e.container, e.dir, "ship", "quill-ship")
+		// The operator's decision. The shipper is held down for it; it is between
+		// two of its refusals, so there may be nothing to kill.
+		h.hold(e.dir, "ship")
+		kill(e.container, "quill-ship")
+		h.waitFor("the shipper to be down for the reset", 20*time.Second, func() bool { return !running(e.container, "quill-ship") })
 		out, err := sh(e.container, "/qr/bin/quill-ship reset -dir /qr/data/log -identity /qr/data/edge.key -topic "+topic+" -reason 'live tier restore' 2>&1")
 		if err != nil {
 			t.Fatalf("quill-ship reset: %v\n%s", err, out)
@@ -883,7 +895,7 @@ func TestLive(t *testing.T) {
 			}
 			return true
 		}
-		hup := func() { h.must(sh(h.relay, "pkill -HUP -x quill-relayd")) }
+		hup := func() { h.must(sh(h.relay, "pkill -HUP -f "+match("quill-relayd"))) }
 		// 1. Announce.
 		h.writeRelayConfig(`"key":"/qr/data/relay.key","next_key":"/qr/data/next/relay.key"`)
 		hup()
