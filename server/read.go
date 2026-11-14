@@ -74,6 +74,9 @@ func (s *Server) handleRecords(c *call) error {
 	maxBytes = min(maxBytes, uint64(lim.ReadBytes))
 	wait := min(time.Duration(min(waitMillis, 1<<40))*time.Millisecond, lim.Wait)
 	if consumer != "" {
+		// A wait under a lease is cut short of the lease's length, so the renewal
+		// when the read ends finds the lease alive; the client asks again.
+		wait = min(wait, lim.Lease*2/3)
 		if err := t.renew(c, consumer); err != nil {
 			return err
 		}

@@ -171,7 +171,8 @@ Worked example: the two envelopes above at central 1000 (time 1700000001) and 10
 | `consumer` | The read is made under that consumer's lease, whose token is in the `Relay-Lease` header, and renews it |
 
 `limit`, `max_bytes` and `wait` above the relay's limits (the wait limit is 30 s) are **cut to them, not
-refused**. The answer is [record frames](#record-frames-version-1). It holds no records when `from` is past
+refused**. A read made under a lease (`consumer`) is also cut to two thirds of the lease's length (20 s of the
+30 s), so that the renewal when it ends finds the lease alive. The answer is [record frames](#record-frames-version-1). It holds no records when `from` is past
 the head and no wait was asked, or the wait ran out, or the relay is shutting down; a client that follows a
 topic asks again. If the record at `from` is unavailable the answer is 416 `gap`. Records before a gap are
 returned without it; the next read, starting at the gap, gets the 416.

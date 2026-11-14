@@ -702,6 +702,24 @@ func TestALeasePastItsTimeIsDeadBeforeItsTimerRuns(t *testing.T) {
 	}
 }
 
+// A read that waits under a lease is cut short of the lease's length, so the
+// renewal when the read ends finds the lease alive: a client that asks for the
+// longest wait (as long as the lease, by default) can commit after the empty answer.
+func TestAWaitingReadDoesNotOutliveItsLease(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{Lease: time.Second, Wait: time.Second} // the proportions of the 30 s defaults
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	l := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
+	st, _, body := rawCall(t, ts, "GET", base+"/records?from=1&consumer=billing&wait=1000", "alice", l.Token, nil)
+	if st != 200 {
+		t.Fatalf("the waiting read: %d %s", st, body)
+	}
+	if st, _, body := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 1}); st != 200 {
+		t.Fatalf("a commit right after a full-length wait: %d %s", st, body)
+	}
+}
+
 // A stream ID of any length but 32 hex digits is malformed: a 400, whatever
 // its length. (A longer one once reached hex.Decode, which panics on a source
 // longer than its room.)
