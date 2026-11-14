@@ -67,7 +67,10 @@ func (s *Server) handleRecords(c *call) error {
 	if err != nil {
 		return err
 	}
-	limit = min(max(limit, 1), uint64(lim.ReadRecords))
+	if limit == 0 { // the protocol's "absent or 0": the relay's limit
+		limit = uint64(lim.ReadRecords)
+	}
+	limit = min(limit, uint64(lim.ReadRecords))
 	maxBytes = min(maxBytes, uint64(lim.ReadBytes))
 	wait := min(time.Duration(min(waitMillis, 1<<40))*time.Millisecond, lim.Wait)
 	if consumer != "" {

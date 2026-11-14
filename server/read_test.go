@@ -168,8 +168,10 @@ func TestReadBounds(t *testing.T) {
 	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=1000&max_bytes=100000000", "reader", ""); len(seqs) < 2 || len(seqs) > 5 {
 		t.Fatalf("a read asking for everything got %d records against limits of 5 records and 150 bytes", len(seqs))
 	}
-	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=0", "reader", ""); len(seqs) == 0 {
-		t.Fatalf("limit=0 got nothing")
+	// limit=0 is the same as an absent limit: the relay's limit, not one record.
+	absent, _ := frames(t, ts, base+"/records?from=1", "reader", "")
+	if zero, _ := frames(t, ts, base+"/records?from=1&limit=0", "reader", ""); len(zero) < 2 || len(zero) != len(absent) {
+		t.Fatalf("limit=0 got %d records, an absent limit got %d", len(zero), len(absent))
 	}
 	// A wait longer than the limit is cut to it: the answer is empty, and prompt.
 	begun := time.Now()
