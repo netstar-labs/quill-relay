@@ -242,8 +242,10 @@ e, _ := envelope.Decode(recs[0].Payload)   // e.Principal, e.StreamID, e.StreamS
 | The relay's key and next key | `stream_ttl`, `stream_idle`, `streams_per_principal`, `checkpoint_interval`, `key_grace` |
 | `log_level` | |
 
-Each part stands alone: one that cannot be applied is logged as an error and left as it was, and the rest is
-applied. A removed topic stops being served and its files stay on disk; declaring it again brings back its
+There are three parts: the access rules, the relay's keys, and the topics together with the limits. Each part
+stands alone: one that cannot be applied is logged as an error and left as it was, and the rest is applied. The
+topics and the limits are one part, not two: if a new topic cannot be opened or a limit is invalid, neither the
+topics nor the limits change until the file is fixed. A removed topic stops being served and its files stay on disk; declaring it again brings back its
 records, its consumers and what the relay knew of its streams.
 
 Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.

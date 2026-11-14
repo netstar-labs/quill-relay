@@ -163,8 +163,10 @@ func checkFiles(cfg *config.File, logger, quillLogger *slog.Logger) (keys.ID, er
 }
 
 // reload reads the configuration again and applies what can change without a
-// restart. Each part stands alone: one that cannot be applied is logged and
-// leaves that part as it was.
+// restart. The access rules, the keys, and the topics together with the limits
+// stand alone: one that cannot be applied is logged and leaves that part as it
+// was. The topics and the limits are one part, so neither changes if either
+// cannot be applied.
 func reload(logger *slog.Logger, path string, was *config.File, s *server.Server, keys *server.Keys, rules *server.Rules, quillLogger *slog.Logger, setLevel func(*config.File)) {
 	cfg, err := config.Load(path)
 	if err != nil {
