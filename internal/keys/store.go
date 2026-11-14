@@ -244,10 +244,14 @@ func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
 
 func expired(at int64, now time.Time) bool { return at != 0 && now.Unix() >= at }
 
-// List returns the bindings and the unredeemed tokens.
+// List returns the bindings and the unredeemed tokens that have not expired.
+// What has expired is refused already and leaves the file with its next
+// change; it is not listed, so that nobody is tempted to revoke it by hand.
 func (s *Store) List() ([]Binding, []Pending, error) {
-	sn := s.current()
-	return slices.Clone(sn.data.Bindings), slices.Clone(sn.data.Tokens), sn.err
+	sn, now := s.current(), s.now()
+	bindings := slices.DeleteFunc(slices.Clone(sn.data.Bindings), func(b Binding) bool { return expired(b.Expires, now) })
+	tokens := slices.DeleteFunc(slices.Clone(sn.data.Tokens), func(t Pending) bool { return expired(t.Expires, now) })
+	return bindings, tokens, sn.err
 }
 
 // change applies fn to the file's contents under the file lock and writes the

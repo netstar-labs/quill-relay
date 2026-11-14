@@ -301,6 +301,13 @@ func TestRotationRetiresTheOldKeyAfterTheGrace(t *testing.T) {
 	wantBound(t, s, old, "edge-07")
 	c.advance(time.Second)
 	wantBound(t, s, old, "")
+	// Still in the file, which nothing has written since, and no longer listed.
+	if bindings, _, _ := s.List(); len(bindings) != 2 || bindings[0].Key == old || bindings[1].Key == old {
+		t.Fatalf("the expired key is listed: %+v", bindings)
+	}
+	if file, _ := os.ReadFile(s.path); !strings.Contains(string(file), old.String()) {
+		t.Fatal("the test's premise is wrong: the expired key has left the file")
+	}
 	wantBound(t, s, next, "edge-07")
 	wantBound(t, s, other, "edge-07") // a key the rotation did not name is untouched
 	// The retired key leaves the file with the next change, and can then enrol afresh.
