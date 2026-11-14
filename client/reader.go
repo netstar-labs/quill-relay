@@ -83,7 +83,7 @@ func (r *Reader) read(ctx context.Context, offset uint64, limit int, wait time.D
 	}
 	frames, err := wire.DecodeFrames(body)
 	if err != nil {
-		return nil, fmt.Errorf("relay client: unusable answer: %w", err)
+		return nil, unusable(err)
 	}
 	recs := make([]Record, 0, frames.Count)
 	for f := range frames.All() {

@@ -295,13 +295,28 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	answer, err := c.do(req, maxResponse)
+	if err != nil {
+		return nil, err
+	}
+	if len(answer) > maxResponse {
+		return nil, fmt.Errorf("relay client: an answer of more than %d bytes", int64(maxResponse))
+	}
+	return answer, nil
+}
+
+// do sends req and returns the body of a 200, read up to okLimit+1 bytes: a
+// longer body is the caller's to refuse. Any other status is a *StatusError,
+// read from at most wire.MaxErrorBody bytes of its body. The relay's identity
+// is learned from every answer.
+func (c *Client) do(req *http.Request, okLimit int64) ([]byte, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	c.id.learn(resp)
-	limit := int64(maxResponse)
+	limit := okLimit
 	if resp.StatusCode != http.StatusOK {
 		limit = wire.MaxErrorBody
 	}
@@ -311,9 +326,6 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.statusError(resp, answer)
-	}
-	if int64(len(answer)) > limit {
-		return nil, fmt.Errorf("relay client: an answer of more than %d bytes", limit)
 	}
 	return answer, nil
 }
@@ -333,9 +345,14 @@ func control[T any](c *Client, ctx context.Context, method, path string, query u
 		return out, err
 	}
 	if err := json.Unmarshal(answer, &out); err != nil {
-		return out, fmt.Errorf("relay client: unusable answer: %w", err)
+		return out, unusable(err)
 	}
 	return out, nil
+}
+
+// unusable is the error for a 200 whose body the client cannot use.
+func unusable(err error) error {
+	return fmt.Errorf("relay client: unusable answer: %w", err)
 }
 
 // permanent reports whether an error from call says not to try again.
@@ -362,25 +379,16 @@ func (c *Client) postAppend(ctx context.Context, topic string, body []byte, firs
 		return wire.Ack{}, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := c.http.Do(req)
+	answer, err := c.do(req, wire.MaxErrorBody)
 	if err != nil {
 		return wire.Ack{}, err
-	}
-	defer resp.Body.Close()
-	c.id.learn(resp)
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxErrorBody+1))
-	if err != nil {
-		return wire.Ack{}, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return wire.Ack{}, c.statusError(resp, answer)
 	}
 	ack, err := wire.DecodeAck(answer)
 	if err == nil && (ack.Accepted+ack.Duplicates != uint64(n) || ack.HWM < first+uint64(n)-1) {
 		err = fmt.Errorf("the ack %+v does not cover sequences %d to %d", ack, first, first+uint64(n)-1)
 	}
 	if err != nil {
-		return wire.Ack{}, fmt.Errorf("relay client: unusable answer: %w", err)
+		return wire.Ack{}, unusable(err)
 	}
 	return ack, nil
 }

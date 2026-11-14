@@ -204,7 +204,7 @@ func Rotate(ctx context.Context, path string) error {
 		}
 		secret, err := keys.ParseSecret(r.Secret)
 		if err != nil {
-			return fmt.Errorf("relay client: unusable answer: %w", err)
+			return unusable(err)
 		}
 		if _, err := redeem(ctx, with, secret); err != nil {
 			return err
