@@ -381,16 +381,26 @@ func (c *call) json(v any) error {
 	return nil
 }
 
-// control reads a JSON request body, bounded and strict.
-func control[T any](c *call) (T, error) {
-	var zero T
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, wire.MaxControlBody))
+// readBody reads the request body, bounded by limit: 413 when it is over, 400
+// when it cannot be read.
+func (c *call) readBody(limit int64) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, limit))
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			return zero, refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "the body is over the limit of %d bytes", wire.MaxControlBody)
+			return nil, refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "the body is over the limit of %d bytes", limit)
 		}
-		return zero, refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
+		return nil, refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
+	}
+	return body, nil
+}
+
+// control reads a JSON request body, bounded and strict.
+func control[T any](c *call) (T, error) {
+	var zero T
+	body, err := c.readBody(wire.MaxControlBody)
+	if err != nil {
+		return zero, err
 	}
 	v, err := wire.DecodeControl[T](body)
 	if err != nil {
@@ -440,13 +450,9 @@ func (s *Server) handleAppend(c *call) error {
 		return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "a body of %d bytes is over the limit of %d", c.r.ContentLength, lim.BodyBytes)
 	}
 	// The buffer grows with what arrives, never from Content-Length.
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, lim.BodyBytes))
+	body, err := c.readBody(lim.BodyBytes)
 	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "the body is over the limit of %d bytes", lim.BodyBytes)
-		}
-		return refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
+		return err
 	}
 	req, err := wire.DecodeAppendRequest(body)
 	if err != nil {
