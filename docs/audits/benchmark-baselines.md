@@ -36,8 +36,8 @@ about 2,900 records a second, because each waits two fsyncs. A producer that wan
 
 **How to read the latencies.** One sender alone waits one fsync. With several, a request usually arrives
 while a flush is in progress, waits for it to end, and is carried by the next: two fsyncs, 26 ms. At 100
-senders of 100 records the requests are also queueing for the relay's 64 request slots and for the topic's
-lock, which is where the rest of the 86 ms goes.
+senders of 100 records the requests also contend for the topic's lock, which is where the rest of the 86 ms
+goes. (The benchmark lifts the relay's request bound to 256; a full bound refuses with 503, it does not queue.)
 
 ## Decision 7's claim, and decision 75
 
