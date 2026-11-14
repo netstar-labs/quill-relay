@@ -253,7 +253,7 @@ consumer is leased.
 | 409 `lease_lost` | A request under a token that is not the live lease's: it ended, the relay restarted, or the token is another principal's or another consumer's |
 | 409 `consumer_ahead` | Taking a consumer whose offset is above the head, without `rewind` |
 | 404 `unknown_consumer` | Deleting a consumer that does not exist |
-| 400 `malformed` | A name that is not a name; a commit outside the first retained sequence to head + 1; both or neither of `next` and `time` |
+| 400 `malformed` | A name that is not a name; a commit outside the first retained sequence to head + 1; both or neither of `next` and `time`; a lease release without the `Relay-Lease` header |
 | 429 `principal_busy` | More than 64 leases for one principal on one topic |
 | 403 `forbidden` | The principal may not use that consumer name, or may not change protection |
 

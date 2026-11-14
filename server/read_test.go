@@ -453,6 +453,11 @@ func TestLeases(t *testing.T) {
 	refused(t, ts, "POST", leasePath("Billing"), "alice", "", wire.LeaseRequest{}, 400, wire.CodeMalformed)
 	refused(t, ts, "POST", leasePath("_archive"), "alice", "", wire.LeaseRequest{}, 400, wire.CodeMalformed)
 	refused(t, ts, "POST", leasePath("x"), "alice", "", wire.LeaseRequest{Protect: "maybe"}, 400, wire.CodeMalformed)
+	// A release without the token is malformed: it must not fall through to taking a lease.
+	refused(t, ts, "POST", leasePath("ghost"), "alice", "", wire.LeaseRequest{Release: true}, 400, wire.CodeMalformed)
+	if err := localConsumer(cfg.Root, "ghost"); err != nil {
+		t.Fatalf("a release without the token took the consumer: %v", err)
+	}
 
 	// A failed log takes its leases with it: the holder is told, and takes again.
 	s.topics[testTopic].fail(s.topics[testTopic].log, errInjected)

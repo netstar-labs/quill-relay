@@ -157,6 +157,9 @@ func (s *Server) handleLease(c *call) error {
 	default:
 		return refuse(http.StatusBadRequest, wire.CodeMalformed, "protect is %q or %q", wire.ProtectOn, wire.ProtectOff)
 	}
+	if req.Release && c.r.Header.Get(wire.LeaseHeader) == "" {
+		return refuse(http.StatusBadRequest, wire.CodeMalformed, "release needs the %s header", wire.LeaseHeader)
+	}
 	if err := c.allow(OpConsume, name, req.Protect != ""); err != nil {
 		return err
 	}
