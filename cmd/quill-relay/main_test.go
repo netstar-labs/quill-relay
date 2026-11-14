@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -528,5 +530,88 @@ func TestTheReferenceIsCurrent(t *testing.T) {
 	}
 	if strings.Contains(got, "reference`") && strings.Contains(got, "#### `reference`") {
 		t.Error("the hidden verb is in the reference")
+	}
+}
+
+// helperEnv makes the test binary run main with the arguments in it, split on
+// spaces, instead of the tests: a built program for the signal test.
+const helperEnv = "QUILL_RELAY_TEST_MAIN_ARGS"
+
+func TestMain(m *testing.M) {
+	if args := os.Getenv(helperEnv); args != "" {
+		os.Args = append([]string{"quill-relay"}, strings.Fields(args)...)
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// The first SIGINT or SIGTERM cancels the context, and a verb that is not
+// waiting on the context goes on: stat is in a request to a relay that does
+// not answer. The signal is not swallowed after that: a second one ends the
+// program, as it would a program that never asked for signals.
+func TestASecondSignalEndsAVerbThatIgnoresTheFirst(t *testing.T) {
+	// A relay that accepts and says nothing, so the request waits for its timeout.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan struct{}, 1)
+	var held []net.Conn
+	heldDone := make(chan struct{})
+	go func() {
+		defer close(heldDone)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			held = append(held, c)
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		<-heldDone
+		for _, c := range held {
+			c.Close()
+		}
+	})
+	identity := filepath.Join(t.TempDir(), "id.key")
+	ok(t, "", "keygen", "-out", identity, "-relay", "https://"+ln.Addr().String(), "-pin", strings.Repeat("ab", 32))
+
+	child := exec.Command(os.Args[0])
+	child.Env = append(os.Environ(), helperEnv+"=stat -identity "+identity+" -topic events")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	t.Cleanup(func() { child.Process.Kill() })
+
+	select {
+	case <-accepted: // main has installed its handler by now: it ran before the request.
+	case err := <-exited:
+		t.Fatalf("the program ended before it made its request: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the program never made its request")
+	}
+	if err := child.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	// The second signal is sent until the program ends: one that arrives before
+	// the first has been handled is only swallowed with the first.
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-exited:
+			return
+		case <-deadline:
+			t.Fatal("the program is still running 5s after SIGINT and repeated SIGTERM")
+		case <-time.After(50 * time.Millisecond):
+			child.Process.Signal(syscall.SIGTERM)
+		}
 	}
 }

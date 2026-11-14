@@ -38,6 +38,9 @@ const (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first signal ends ctx and gives the signals back: a second one ends the
+	// program, even while it is closing or in a request that ignores ctx.
+	go func() { <-ctx.Done(); stop() }()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
 }
 
