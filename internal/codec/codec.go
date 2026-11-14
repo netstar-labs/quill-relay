@@ -5,6 +5,7 @@ package codec
 import (
 	"encoding/binary"
 	"math/bits"
+	"strconv"
 )
 
 // Uvarint decodes the varint binary.AppendUvarint writes and nothing else: a
@@ -76,6 +77,11 @@ func (r *Reader) Bytes(n uint64) []byte {
 
 // MaxName is the longest name.
 const MaxName = 200
+
+// NameRule is the name rule in words, for the message that refuses a name.
+func NameRule() string {
+	return "1 to " + strconv.Itoa(MaxName) + " characters of [a-z0-9_-], no leading underscore"
+}
 
 // ValidName reports whether s is a legal principal, topic or consumer name:
 // 1 to 200 characters of [a-z0-9_-] with no leading underscore. It is quill's

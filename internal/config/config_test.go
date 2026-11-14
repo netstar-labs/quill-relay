@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/codec"
 )
 
 const full = `{
@@ -124,6 +127,24 @@ func TestEveryFieldIsDocumented(t *testing.T) {
 		if !strings.Contains(full, `"`+last+`"`) {
 			t.Errorf("the test's full example lacks %s", f.Name)
 		}
+	}
+}
+
+// The name rule is told in the topics field's documentation and in the protocol, as literals
+// that cannot call codec; a change to codec.MaxName must change them too.
+func TestTheNameRuleInTheDocsFollowsMaxName(t *testing.T) {
+	n := strconv.Itoa(codec.MaxName)
+	for _, f := range Fields() {
+		if f.Name == "topics" && !strings.Contains(f.Doc, "1 to "+n+" characters of [a-z0-9_-]") {
+			t.Errorf("the topics documentation does not state a name of 1 to %s characters: %q", n, f.Doc)
+		}
+	}
+	b, err := os.ReadFile("../../docs/protocol.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "1 to " + n + " bytes of `[a-z0-9_-]`"; !strings.Contains(string(b), want) {
+		t.Errorf("docs/protocol.md does not say %q", want)
 	}
 }
 

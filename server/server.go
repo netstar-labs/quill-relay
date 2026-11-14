@@ -206,7 +206,7 @@ func validTopics(topics []Topic) error {
 	for _, t := range topics {
 		switch {
 		case !codec.ValidName(t.Name):
-			return badConfig("topic name %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", t.Name)
+			return badConfig("topic name %q: %s", t.Name, codec.NameRule())
 		case seen[t.Name]:
 			return badConfig("topic %q is declared twice", t.Name)
 		case t.Log.Dir != "":

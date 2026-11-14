@@ -78,20 +78,27 @@ func (r *Rules) Reload() error {
 	if file.Version != accessVersion {
 		return bad("version %d, want %d", file.Version, accessVersion)
 	}
+	// A topic grant is a topic name or "*".
+	topicGrant := func(principal, topic string) error {
+		if topic != "*" && !codec.ValidName(topic) {
+			return bad("principal %s: %q is not a topic name or \"*\"", principal, topic)
+		}
+		return nil
+	}
 	for principal, e := range file.Principals {
 		if !codec.ValidName(principal) {
-			return bad("principal %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", principal)
+			return bad("principal %q: %s", principal, codec.NameRule())
 		}
 		for _, topics := range [][]string{e.Append, e.Read, e.Reset} {
 			for _, topic := range topics {
-				if topic != "*" && !codec.ValidName(topic) {
-					return bad("principal %s: %q is not a topic name or \"*\"", principal, topic)
+				if err := topicGrant(principal, topic); err != nil {
+					return err
 				}
 			}
 		}
 		for topic, consumers := range e.Consume {
-			if topic != "*" && !codec.ValidName(topic) {
-				return bad("principal %s: %q is not a topic name or \"*\"", principal, topic)
+			if err := topicGrant(principal, topic); err != nil {
+				return err
 			}
 			for _, c := range consumers {
 				if prefix := strings.TrimSuffix(c, "*"); c == "" || (prefix != "" && !codec.ValidName(prefix)) {

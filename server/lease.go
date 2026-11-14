@@ -132,7 +132,7 @@ func (t *topic) roomForLocked(name string) error {
 func consumerName(c *call) (string, error) {
 	name := c.r.PathValue("name")
 	if !codec.ValidName(name) {
-		return "", refuse(http.StatusBadRequest, wire.CodeMalformed, "consumer name: 1 to 200 characters of [a-z0-9_-], no leading underscore")
+		return "", refuse(http.StatusBadRequest, wire.CodeMalformed, "consumer name: %s", codec.NameRule())
 	}
 	return name, nil
 }

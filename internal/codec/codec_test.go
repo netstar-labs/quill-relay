@@ -60,6 +60,14 @@ func TestReaderFailsOnceAndStaysFailed(t *testing.T) {
 	}
 }
 
+// The refusal text is the rule, with the limit from MaxName.
+func TestNameRule(t *testing.T) {
+	const want = "1 to 200 characters of [a-z0-9_-], no leading underscore"
+	if got := NameRule(); got != want || MaxName != 200 {
+		t.Errorf("NameRule() = %q with MaxName %d, want %q", got, MaxName, want)
+	}
+}
+
 func TestValidName(t *testing.T) {
 	for _, ok := range []string{"a", "edge-07", "0", "a_b", "x-", strings.Repeat("z", MaxName)} {
 		if !ValidName(ok) {

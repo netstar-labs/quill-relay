@@ -311,7 +311,7 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 // any rotation token the principal already has.
 func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Secret, error) {
 	if !codec.ValidName(principal) {
-		return Secret{}, fmt.Errorf("principal %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", principal)
+		return Secret{}, fmt.Errorf("principal %q: %s", principal, codec.NameRule())
 	}
 	if ttl < time.Second {
 		return Secret{}, errors.New("a token must last at least a second")
@@ -383,7 +383,7 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 // operator who was handed the public key.
 func (s *Store) Bind(key ID, principal, by string) error {
 	if !codec.ValidName(principal) {
-		return fmt.Errorf("principal %q: 1 to 200 characters of [a-z0-9_-], no leading underscore", principal)
+		return fmt.Errorf("principal %q: %s", principal, codec.NameRule())
 	}
 	return s.change(func(d *stored, now time.Time) error {
 		for _, b := range d.Bindings {
