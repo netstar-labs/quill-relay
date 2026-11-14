@@ -621,3 +621,81 @@ func TestCloseDrainsRequestsInFlight(t *testing.T) {
 		t.Fatal("the listener is still open after Close")
 	}
 }
+
+// panicAuth is an Authorizer that panics with v: the relay calls a public
+// interface first in every handler, and its panic must not reach the client as
+// a reset stream.
+type panicAuth struct{ v any }
+
+func (p panicAuth) Authorize(Access) bool { panic(p.v) }
+
+// A handler that panics is answered 500 `storage` with a JSON body that does
+// not carry the panic value, is counted as a refusal, and is logged at Error
+// with the stack; the request slot is given back (docs/protocol.md, Errors).
+func TestAHandlerPanicIsAnswered500(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Authorizer = panicAuth{"authorizer boom"}
+	var logged lockedBuffer
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	s := start(t, cfg)
+	addr, clientTLS := serve(t, s)
+	// More requests than a principal may have in flight: a slot left held by the
+	// panic would turn one of them into a 429.
+	n := s.limits().PerPrincipal + 2
+	for i := range n {
+		req, _ := http.NewRequest("POST", "https://"+addr+appendPath(testTopic), bytes.NewReader(encoded(sid(1), 1, 1)))
+		req.Header.Set("Test-Principal", "edge")
+		resp, err := clientFor(clientTLS).Do(req)
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError || resp.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("request %d: %d %q %s", i, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+		}
+		eb, err := wire.DecodeError(body)
+		if err != nil || eb.Code != wire.CodeStorage {
+			t.Fatalf("request %d: body %s: %+v, %v", i, body, eb, err)
+		}
+		if strings.Contains(string(body), "boom") {
+			t.Fatalf("the answer carries the panic value: %s", body)
+		}
+	}
+	out := logged.String()
+	for _, want := range []string{"level=ERROR", "principal=edge", appendPath(testTopic), "authorizer boom", "goroutine"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the Error log lacks %q:\n%s", want, out)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.refusals[wire.CodeStorage]; got != uint64(n) {
+		t.Fatalf("refusals[storage] = %d, want %d", got, n)
+	}
+}
+
+// http.ErrAbortHandler is the handler's own way to abort a response: it is not
+// answered and not logged, as net/http treats it.
+func TestAnAbortedHandlerIsNotAnswered(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Authorizer = panicAuth{http.ErrAbortHandler}
+	var logged lockedBuffer
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	s := start(t, cfg)
+	addr, clientTLS := serve(t, s)
+	req, _ := http.NewRequest("POST", "https://"+addr+appendPath(testTopic), bytes.NewReader(encoded(sid(1), 1, 1)))
+	req.Header.Set("Test-Principal", "edge")
+	if resp, err := clientFor(clientTLS).Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatalf("an aborted handler was answered %d", resp.StatusCode)
+	}
+	if out := logged.String(); out != "" {
+		t.Fatalf("an aborted handler was logged:\n%s", out)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.refusals) != 0 {
+		t.Fatalf("refusals = %v", s.refusals)
+	}
+}

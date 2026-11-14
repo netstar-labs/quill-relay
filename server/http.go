@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -241,6 +242,27 @@ func (s *Server) send(w http.ResponseWriter, principal string, r *refusal) {
 	w.Write(wire.EncodeError(r.body))
 }
 
+// panicked answers a request whose handler panicked, with the value v that
+// recover returned: the Authenticator and the Authorizer are the caller's code,
+// and net/http would reset the stream, with a log line at Debug only. The
+// request is a 500 `storage` like any failure that is the relay's own, counted
+// as a refusal; the panic value and the stack go to the log at Error, never to
+// the client. http.ErrAbortHandler is the handler's own way to abort, so it
+// goes on to net/http, which suppresses its log.
+//
+// Every handler writes its answer in one step after all it can fail at, so a
+// request that panics has written nothing: there is no half an answer to
+// continue.
+func (s *Server) panicked(w http.ResponseWriter, r *http.Request, principal string, v any) {
+	if v == http.ErrAbortHandler {
+		panic(v)
+	}
+	s.log.Error("request handler panicked", "principal", principal, "path", r.URL.Path, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+	ref := refuse(http.StatusInternalServerError, wire.CodeStorage, "the relay could not store the request")
+	ref.cause = fmt.Errorf("handler panic: %v", v)
+	s.send(w, principal, ref)
+}
+
 // Handler returns the relay's HTTP API. It serves nothing to a request that
 // did not arrive over TLS 1.3: Serve is the way to run it.
 func (s *Server) Handler() http.Handler {
@@ -261,6 +283,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/v1/keys/rotate", s.route(routes{http.MethodPost: s.handleRotate}))
 	enrol := s.route(routes{http.MethodPost: s.handleEnrol})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var principal string
+		defer func() {
+			if v := recover(); v != nil {
+				s.panicked(w, r, principal, v)
+			}
+		}()
 		// Identity first: a caller without one learns nothing, not even which routes exist.
 		principal, err := s.authenticate(r)
 		switch {
