@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netstar-labs/quill"
@@ -18,6 +19,17 @@ import (
 // envelopeOverhead bounds what an envelope adds to a payload, beside the
 // principal: the version, the principal's length, the stream ID and two varints.
 const envelopeOverhead = 1 + 2 + 16 + 10 + 10
+
+// syncLinger is the longest a request waits, after it has appended, for the
+// requests queued behind it to append too, before it asks for the flush.
+const syncLinger = time.Millisecond
+
+// relayFlushBytes is the topic logs' FlushBytes unless the topic sets one.
+// quill flushes inline, fsync included, when its buffer reaches FlushBytes,
+// and the relay would be holding the topic's lock: every request flushes by
+// asking (Sync), so the inline flush is set out of the way of a request of
+// the largest size.
+const relayFlushBytes = 2 * DefaultBodyBytes
 
 // quillBatchOverhead is what quill's MaxBatchBytes check charges per record.
 const quillBatchOverhead = 34
@@ -34,14 +46,15 @@ type topic struct {
 
 	// mu covers compare, append and advance (decision 7). The durable wait,
 	// Sync, runs outside it, so concurrent requests share one fsync.
-	mu      sync.Mutex
-	log     topicLog       // nil while the log is being reopened, and after close
-	logID   [16]byte       // the log's quill ID
-	table   *streams.Table // rebuilt from the log whenever log is replaced
-	tail    uint64         // the last central sequence assigned
-	dirty   bool           // the table changed since the last checkpoint
-	reopens uint64
-	closed  bool // close was called: a reopen in progress must not put a log back
+	mu       sync.Mutex
+	arriving atomic.Int32   // requests waiting for mu, to append
+	log      topicLog       // nil while the log is being reopened, and after close
+	logID    [16]byte       // the log's quill ID
+	table    *streams.Table // rebuilt from the log whenever log is replaced
+	tail     uint64         // the last central sequence assigned
+	dirty    bool           // the table changed since the last checkpoint
+	reopens  uint64
+	closed   bool // close was called: a reopen in progress must not put a log back
 
 	lmu    sync.Mutex // the lease table and every use of a lease's consumer
 	leases map[string]*lease
@@ -54,6 +67,12 @@ func newTopic(s *Server, tc Topic) *topic {
 	t := &topic{s: s, name: tc.Name, declared: tc.Log, cfg: tc.Log}
 	t.cfg.Dir = filepath.Join(s.cfg.Root, tc.Name)
 	t.ckPath = filepath.Join(s.cfg.Root, stateDir, tc.Name+".checkpoint")
+	if t.cfg.FlushBytes == 0 {
+		t.cfg.FlushBytes = relayFlushBytes
+		if t.cfg.MaxBufferBytes == 0 {
+			t.cfg.MaxBufferBytes = relayFlushBytes
+		}
+	}
 	t.maxPayload, t.maxBatch = t.cfg.MaxPayloadBytes, t.cfg.MaxBatchBytes
 	if t.maxPayload == 0 {
 		t.maxPayload = quill.MaxPayloadBytes
@@ -76,7 +95,9 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 	now := t.s.cfg.now().Unix()
 	last := req.First + uint64(req.Count) - 1
 
+	t.arriving.Add(1)
 	t.mu.Lock()
+	t.arriving.Add(-1)
 	log := t.log
 	if log == nil {
 		t.mu.Unlock()
@@ -125,6 +146,14 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 			t.fail(log, appendErr)
 		}
 		return wire.Ack{}, appendErr
+	}
+	// One fsync should carry every request that is here. quill starts a flush
+	// the moment the first Sync asks, and holds its lock through the fsync, so
+	// that a request a few microseconds behind would miss this flush and wait
+	// out the next. So a request lets those already queued behind it append
+	// first, for at most syncLinger, and they all ask for the same flush.
+	for waited := time.Duration(0); t.arriving.Load() > 0 && waited < syncLinger; waited += syncLinger / 10 {
+		time.Sleep(syncLinger / 10)
 	}
 	// Sync is called on the log the records were appended to, never on a log
 	// opened since: a sequence means something only on the log that assigned it.

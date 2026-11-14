@@ -1,0 +1,360 @@
+# quill-relay — user guide
+
+*How to run a relay, enrol clients, send and read records, and recover from the things that go wrong. Every
+flag and configuration field is in the generated [reference](reference.md); the byte formats are in
+[protocol.md](protocol.md); why it is built this way is in [architecture.md](architecture.md).*
+
+## The parts
+
+| Program | Runs on | Does |
+|---|---|---|
+| `quill-relayd` | The relay host | Serves the topics, each an ordinary [quill](https://github.com/netstar-labs/quill) log under one root directory |
+| `quill-ship` | An edge host that writes a quill log | Delivers that log to a relay topic, once, in order |
+| `quill-relay` | Anywhere | Appends, reads and follows topics; makes, enrols, rotates and revokes keys |
+
+A program that wants to send or read without a command uses the library: `client` for the network, `ship` for
+an edge log, and `envelope` to decode records read straight from a topic's log on the relay host.
+
+## Setting up a relay
+
+1. **Make the relay's key.** It prints the key's public half, 64 hex digits: what clients will pin.
+
+   ```sh
+   quill-relay keygen -out /etc/quill-relay/relay.key
+   ```
+
+2. **Write the access file**: what each principal may do. A principal that is not in it can do nothing.
+
+   ```json
+   {
+     "version": 1,
+     "principals": {
+       "edge-07": {"append": ["events"], "reset": ["events"]},
+       "billing": {"read": ["events"], "consume": {"events": ["billing", "billing-*"]}, "protect": true}
+     }
+   }
+   ```
+
+   | To | The principal needs |
+   |---|---|
+   | Append, and list its own streams | `append` on the topic |
+   | Read, follow, stat | `read` on the topic |
+   | Use a named consumer | `read` on the topic, and the consumer's name or prefix under `consume` |
+   | Make a consumer protected | all of that, and `protect` |
+   | Run `quill-ship reset` | `append` and `reset` on the topic |
+
+   A topic may be `*`. A consumer may be a name, a prefix ending in `*`, or `*`. Only the file's owner may be
+   able to write it.
+
+3. **Write the configuration.** Only the first four fields are required; the [reference](reference.md) lists
+   the rest.
+
+   ```json
+   {
+     "listen": "0.0.0.0:7443",
+     "root": "/var/lib/quill-relay",
+     "key": "/etc/quill-relay/relay.key",
+     "access": "/etc/quill-relay/access.json",
+     "topics": {
+       "events": {"retention": "168h", "max_bytes": 107374182400}
+     }
+   }
+   ```
+
+4. **Check it, then start it**, as the user that will own the root directory.
+
+   ```sh
+   quill-relayd -config /etc/quill-relay/relay.json -check
+   quill-relayd -config /etc/quill-relay/relay.json
+   ```
+
+The relay writes its log to standard error. `SIGTERM` stops it cleanly: requests in flight finish, each
+topic's checkpoint is written and the logs are closed.
+
+## Enrolling a client
+
+Every client, whether it sends, ships or reads, is a key bound to a principal. What it may do is the access
+file's business, not the key's.
+
+**By token (the usual way).** On the relay host, as the relay's user:
+
+```sh
+quill-relay enrol issue -root /var/lib/quill-relay -key /etc/quill-relay/relay.key \
+    -addr relay.example:7443 -principal edge-07
+```
+
+It prints a token, good once and for an hour (`-ttl`). Hand it to the client, which runs:
+
+```sh
+quill-relay enrol -out /etc/quill/edge.key TOKEN
+```
+
+That makes the client's key, writes its key file, and has the relay bind the key to `edge-07`. The token
+carries the relay's key, so the client checks the relay before it sends anything, and nothing is trusted on
+first use in either direction. Whoever redeems a token first gets the principal: send it over a channel you
+trust, and keep its life short.
+
+**By hand**, when you would rather not have a token in transit. The client makes its key, knowing the relay's:
+
+```sh
+quill-relay keygen -out /etc/quill/edge.key -relay https://relay.example:7443 -pin RELAY_KEY
+```
+
+It prints the new key's public half. On the relay host:
+
+```sh
+quill-relay enrol bind -root /var/lib/quill-relay -principal edge-07 CLIENT_KEY
+```
+
+**The key file** holds the client's private key, the relay's address and the relay's key. Rules that follow
+from that:
+
+- Only its owner may be able to read it (mode 0600). A file that is missing or readable by others is an
+  error. Nothing ever makes a key because a path was wrong: a new key would be a new identity.
+- Its **directory must be writable by the client**, because the client rewrites the file when the relay's key
+  changes and when it rotates its own.
+- Several programs on one host may share a key file. They are then one principal.
+
+## Sending records
+
+**From a command or a script:**
+
+```sh
+some-producer | quill-relay append -identity /etc/quill/edge.key -topic events
+```
+
+Each line is one record. The command returns when the relay has made every record durable.
+
+**From a program**, with the library:
+
+```go
+c, err := client.Dial(client.Options{Identity: "/etc/quill/edge.key"})
+p := c.Topic("events")
+seq, err := p.Append(payload)          // buffered; sent in batches
+err = p.Sync(ctx, seq)                 // returns when the relay has made it durable
+```
+
+What to know:
+
+- **An acknowledgement means durable** on the relay's disk. `Sync` returning an error means *unknown*, not
+  lost: the producer keeps retrying, and a retry is never stored twice.
+- **A producer's buffer is in memory.** Records in a program that dies before they are acknowledged are gone.
+  A producer that must not lose records writes a local quill log and ships it.
+- When the relay is unreachable and the buffer (16 MiB) is full, `Append` returns `ErrBackpressure` and
+  buffers nothing: the caller decides what to drop or when to try again.
+- Each `Producer` is one **stream**. Within a stream the relay stores records in the order they were
+  appended, each once.
+
+## Shipping an edge log
+
+An edge host that already writes a quill log runs:
+
+```sh
+quill-ship run -dir /var/lib/app/log -identity /etc/quill/edge.key -topic events
+```
+
+It reads the log as a **protected consumer** named `relay`, sends each batch, and moves its offset only when
+the relay has acknowledged. So a crash, of either end or of the link, costs nothing: what was not
+acknowledged is sent again, and the relay skips what it already has.
+
+- **List `relay` in the edge writer's `ProtectedConsumers`**, so that the consumer exists, protected, before
+  the shipper first runs. Otherwise retention may delete records before the first run.
+- **A relay outage longer than the edge's retention is safe**, as far as protection goes: retention by age
+  waits for a protected consumer. quill's caps do not wait: `MaxBytes`, `MaxRecords`, `MinFreeBytes` and
+  `ConsumerTTL` delete what the shipper has not shipped. When that happens the shipper logs the lost range,
+  and the relay records the same range as a gap in the stream once the next record arrives.
+- One shipper per log. A second gets quill's `ErrLocked`.
+
+### When an edge log is restored from a backup
+
+A log restored to an older state has sequences the relay has already seen, now naming different records. The
+relay would skip them as duplicates. The shipper detects this, when it starts and on every acknowledgement,
+and **stops, shipping nothing** (`quill-ship run` exits 3). Recovery is a decision:
+
+```sh
+quill-ship reset -dir /var/lib/app/log -identity /etc/quill/edge.key -topic events -reason "restored from 02:00 backup"
+```
+
+The reset lowers the relay's mark to the last record the restored log's own consumer says was shipped. The
+relay logs it with the reason and counts it on the stream. Records shipped between the backup and the restore
+may then be in the central log twice; none is skipped.
+
+- **Stop the shipper before restoring**: a restore replaces the directory the shipper has open.
+- **A wiped log is not a restored one.** A new log has a new ID, so it is a new stream and nothing is skipped.
+
+## Reading
+
+```sh
+quill-relay read -identity reader.key -topic events -from 1 -limit 100
+quill-relay tail -identity reader.key -topic events -json
+```
+
+Records are read by **central sequence**, the topic log's own. A range the relay no longer has, deleted by
+retention or missing, is reported as a gap with its first and last sequence, never skipped silently; in the
+library it is quill's `*GapError`, and `Follow` can resume from `To + 1`.
+
+**Named consumers** keep a position on the relay:
+
+```sh
+quill-relay tail -identity reader.key -topic events -consumer billing
+quill-relay consumers -identity reader.key -topic events
+quill-relay commit -identity reader.key -topic events -consumer billing -next 5000
+```
+
+```go
+cons, err := c.Reader("events").Consumer("billing", quill.ConsumerOptions{Protect: quill.ProtectOn})
+for rec, err := range cons.Follow(ctx) {
+    handle(rec)
+    cons.Commit(rec.Seq + 1)
+}
+```
+
+- One client at a time holds a consumer, through a **lease** of 30 seconds that the client renews in the
+  background. A second client gets `ErrLeaseHeld`, with the time the lease ends. A client that vanishes loses
+  the lease when it runs out.
+- **Consumers are at-least-once.** A commit survives the relay being killed; after the relay's host loses
+  power it may roll back, never forward.
+- A consumer is an ordinary quill consumer file in the topic's log. A **protected** consumer holds retention
+  by age back, exactly as in quill, and the same caps override it.
+
+**On the relay host**, a process may read a topic directly and skip the network:
+
+```go
+r, _ := quill.OpenReader("/var/lib/quill-relay/events", quill.ReaderOptions{})
+recs, _ := r.Read(1, 100)
+e, _ := envelope.Decode(recs[0].Payload)   // e.Principal, e.StreamID, e.StreamSeq, e.SourceAt, e.Payload
+```
+
+## Operating the relay
+
+### Changing things without a restart
+
+`SIGHUP` makes the relay read its configuration, its access file and its key files again.
+
+| Changes at once | Changes only at a restart |
+|---|---|
+| Topics added and removed | `listen`, `root` and the path of `access` |
+| Access rules | The four timeouts |
+| Limits other than the timeouts | The log configuration of a topic that is already open |
+| The relay's key and next key | `stream_ttl`, `stream_idle`, `streams_per_principal`, `checkpoint_interval`, `key_grace` |
+| `log_level` | |
+
+Each part stands alone: one that cannot be applied is logged as an error and left as it was, and the rest is
+applied. A removed topic stops being served and its files stay on disk; declaring it again brings back its
+records, its consumers and what the relay knew of its streams.
+
+Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.
+
+### Looking at it
+
+- `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
+- `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
+- **Refusals** are logged once per principal and kind per minute, with the number held back, so a client
+  cannot fill the log. Keys that are not enrolled share one line a minute.
+- Any quill tool works on a topic's directory: it is an ordinary log.
+
+### Sizing
+
+- **Throughput is bound by the disk's fsync**, because every acknowledgement waits for one. Requests that are
+  in flight together share an fsync, so throughput grows with the number of concurrent senders and with the
+  records per request, not with requests per second from one sender. The measured figures are in
+  [benchmark-baselines.md](audits/benchmark-baselines.md).
+- **Memory**: at the defaults, 64 requests of 4 MiB each can be held at once, 256 MiB in the worst case, plus
+  up to 8 MiB of unflushed records per topic. Lower `limits.body_bytes` or `limits.concurrent` on a small host.
+- **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
+  them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
+- **File descriptors**: the connection limit defaults to 1024, or half the process's limit if that is lower.
+
+### What the relay remembers about a stream
+
+For each stream the relay keeps a high-water mark, so that a retry is recognised. It keeps them in memory,
+checkpoints them every ten seconds, and after a crash rebuilds them from the checkpoint and the log.
+
+- A stream unused for `stream_ttl` (7 days) is forgotten. A retry that arrives later than that is stored again.
+- If a rebuild meets records that retention has already deleted, some streams may be missing. The topic's
+  stat then says **dedup incomplete**, until `stream_ttl` has passed: a retry of records older than the gap
+  may be stored twice.
+- A principal's table holds 1024 streams per topic. A client that starts a new stream at every restart is the
+  usual way to fill it; then the least recently used stream that has been idle for an hour makes room, and if
+  none has, the new stream is refused with 503 until one is.
+
+### Backing up and restoring a relay
+
+- **Restore the root directory as a whole**, the topic logs and `.relay/` together. Records acknowledged after
+  the backup are gone; their senders' next records show as stream gaps.
+- If you restore **only a topic's log**, delete `.relay/<topic>.checkpoint` with it. (The relay ignores a
+  checkpoint that is ahead of its log, so this is a precaution, not a requirement.)
+- A consumer whose offset is ahead of a restored log is refused until it is set back:
+  `quill-relay commit -consumer NAME -next N` does that.
+
+## Keys
+
+### Rotating a client's key
+
+```sh
+quill-relay rotate -identity /etc/quill/edge.key
+```
+
+The client makes a new key, the relay binds it to the same principal, and the old key keeps working for the
+grace period (`key_grace`, 24 hours). **Programs still running with the old key must be restarted within the
+grace period.** If the command is interrupted, run it again: it finishes what it began.
+
+### Changing the relay's key
+
+In two steps, far enough apart for every client to have made at least one request in between:
+
+1. Make the new key, set `next_key` to it, and send `SIGHUP`. The relay announces the new key to every
+   authenticated client, and each client adds it to its key file.
+2. Set `key` to the new key file, remove `next_key`, and send `SIGHUP`. Clients accept the new key, and drop
+   the old one on their first request.
+
+A client that made no request between the two steps no longer accepts the relay. Give it the new key by hand
+(make its key file again with `keygen -pin`, and bind it) or enrol it again.
+
+### Revoking
+
+```sh
+quill-relay enrol list   -root /var/lib/quill-relay
+quill-relay enrol revoke -root /var/lib/quill-relay edge-07      # every key and token of a principal
+quill-relay enrol revoke -root /var/lib/quill-relay CLIENT_KEY   # one key
+```
+
+- It takes effect on the key's next request. A request already waiting, and a lease already held, end on
+  their own within 30 seconds.
+- **Revoking a key also revokes every key it was rotated to.** Someone who stole a key and rotated it keeps
+  nothing. It also means: do not revoke a key that a rotation retired, unless you mean to cut off its
+  successor. Retired keys expire by themselves and are not listed once they have.
+- To take away what a principal may do without touching its keys, edit the access file and send `SIGHUP`.
+
+### A lost key
+
+A key cannot be recovered. Revoke it, or the principal, and enrol the client again.
+
+## When something is refused
+
+The status alone says whether to try again. The library does this for you; the table is for reading logs.
+
+| Status | Means | Do |
+|---|---|---|
+| 400 | The request is malformed | Fix the caller |
+| 401 | The key is not enrolled, was revoked, or has expired | Enrol |
+| 403 | The access file does not allow it. A topic that does not exist answers the same | Edit the access file, `SIGHUP` |
+| 403 `enrol_refused` | The token was never issued, has expired or was already used | Issue another |
+| 404 | No such topic, consumer or route, for a principal allowed to know | |
+| 409 `lease_held` | Another client holds the consumer | Wait until the time given |
+| 409 `lease_lost` | The lease ran out, or the relay restarted | Take the consumer again |
+| 409 `consumer_ahead` | The consumer's offset is beyond the log, after a restore | `commit` it back |
+| 413 | The request, or one record, is too large | The library halves its batches; a single record over the limit is permanent |
+| 416 | The records asked for are gone | Resume after the range given |
+| 429 | Too many requests, waiting reads, leases or keys for this principal; or too many enrolment attempts | Retry |
+| 500 | The relay could not store or read | Retry; look at the relay's log |
+| 503 | The relay is at a limit, reopening a log, unable to read its key bindings, or stopping | Retry after `Retry-After` |
+
+A connection closed with no answer at all is the connection limit, or 20 seconds without an authenticated
+request.
+
+## What it does not do
+
+One relay: no replication, no failover, no relay forwarding to another relay. No consumer groups, no
+partitions. No topics created by clients. No exactly-once for consumers, and none across the crash of a
+producer that has no local log. See [scope.md](design/scope.md), "Non-goals".

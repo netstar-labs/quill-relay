@@ -147,7 +147,7 @@ func TestEveryTokenThatCannotBeRedeemedGetsTheSameAnswer(t *testing.T) {
 		"not a secret":         "open sesame",
 		"empty":                "",
 		"a secret and a half":  spent + spent[:32],
-		"another's, mistyped":  other[:63] + "0",
+		"another's, mistyped":  other[:63] + string("0123456789abcdef"[(strings.IndexByte("0123456789abcdef", other[63])+1)%16]),
 		"the right one, upper": strings.ToUpper(spent),
 	} {
 		if got := probe(secret); got != want {

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# The release build: refuses a dirty or untagged tree, cross-compiles the three commands with
+# the version stamped in, and writes release archives, checksums and an SBOM into
+# build/install/ (wiped each run, not tracked).
+#
+#   build/quill-relay          a release build of the tag the tree sits on
+#   build/quill-relay --dev    a development build of the working tree (version "dev-<sha>")
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export GOWORK=off CGO_ENABLED=0
+# Under GOTOOLCHAIN=auto go.mod's toolchain line is only a minimum, and the binaries and the
+# SBOM depend on the compiler. Pin it exactly, as hack/gate.sh does (keep the two in step).
+toolchain=$(sed -n 's/^toolchain //p' go.mod)
+[ -n "$toolchain" ] || toolchain="go$(sed -n 's/^go //p' go.mod)"
+case "$toolchain" in go[0-9]*.[0-9]*.[0-9]*) ;; go[0-9]*.[0-9]*) toolchain="$toolchain.0" ;; esac
+export GOTOOLCHAIN="$toolchain"
+# The architecture level is part of the binary: pin the toolchain's own baselines, so that a
+# builder's GOAMD64=v3 cannot ship instructions an older CPU dies on.
+export GOAMD64=v1 GOARM64=v8.0
+# Nothing in the output depends on the clock or the builder: every time stamp is the commit's,
+# archive entries are sorted and owned by root with no names, and gzip writes no time.
+umask 022
+export TZ=UTC
+
+dev=0
+[ "${1:-}" = "--dev" ] && dev=1
+if [ "$dev" = 0 ]; then
+	if [ -n "$(git status --porcelain)" ]; then
+		echo "build/quill-relay: the tree is dirty; commit or stash, or use --dev" >&2
+		exit 1
+	fi
+	version=$(git describe --tags --exact-match 2>/dev/null) || {
+		echo "build/quill-relay: HEAD is not tagged; tag it (v0.y.z) or use --dev" >&2
+		exit 1
+	}
+else
+	dirty=""
+	[ -z "$(git status --porcelain)" ] || dirty=-dirty
+	version="dev-$(git rev-parse --short HEAD)$dirty"
+fi
+
+out=build/install
+rm -rf "$out"
+mkdir -p "$out"
+module=$(sed -n 's/^module //p' go.mod)
+gover=$(go version | awk '{print $3}')
+built=$(git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+stamp=$(git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S HEAD)
+commit=$(git rev-parse HEAD)
+# The one dependency, as go.mod pins it and go.sum checks it.
+quill=$(go list -m -f '{{.Path}}@{{.Version}}' github.com/netstar-labs/quill)
+quillsum=$(awk '$1 == "github.com/netstar-labs/quill" && $2 !~ /go.mod$/ {print $3}' go.sum)
+
+case "$(tar --version 2>&1)" in
+*"GNU tar"*) owner=(--owner=0 --group=0 --numeric-owner) ;;
+*) owner=(--uid 0 --gid 0 --uname '' --gname '') ;;   # bsdtar
+esac
+
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+	os=${target%/*}; arch=${target#*/}
+	name="quill-relay_${version}_${os}_${arch}"
+	dir="$out/$name"
+	mkdir -p "$dir"
+	echo "==> $target"
+	for cmd in quill-relayd quill-ship quill-relay; do
+		GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$dir/$cmd" "./cmd/$cmd"
+	done
+	cp README.md "$dir/"
+	for f in LICENSE CHANGELOG.md SECURITY.md THIRD-PARTY-NOTICES; do
+		[ ! -f "$f" ] || cp "$f" "$dir/"
+	done
+	find "$dir" -exec touch -t "$stamp" {} +
+	(cd "$out" && find "$name" | LC_ALL=C sort |
+		tar --no-recursion --format=ustar "${owner[@]}" -cf - -T - | gzip -n > "$name.tar.gz")
+	rm -r "$dir"
+done
+
+# The SBOM: CycloneDX 1.5 JSON. Two components reach the binaries: quill and the Go standard
+# library.
+cat > "$out/quill-relay_${version}.cdx.json" <<JSON
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "$built",
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:golang/$module@$version",
+      "name": "quill-relay",
+      "version": "$version",
+      "purl": "pkg:golang/$module@$version",
+      "properties": [
+        {"name": "vcs.commit", "value": "$commit"},
+        {"name": "go.version", "value": "$gover"}
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/$quill",
+      "name": "quill",
+      "version": "${quill#*@}",
+      "purl": "pkg:golang/$quill",
+      "properties": [{"name": "go.sum", "value": "$quillsum"}]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/stdlib@${gover#go}",
+      "name": "go (standard library)",
+      "version": "$gover",
+      "purl": "pkg:golang/stdlib@${gover#go}"
+    }
+  ],
+  "dependencies": [
+    {"ref": "pkg:golang/$module@$version", "dependsOn": ["pkg:golang/$quill", "pkg:golang/stdlib@${gover#go}"]},
+    {"ref": "pkg:golang/$quill", "dependsOn": ["pkg:golang/stdlib@${gover#go}"]}
+  ]
+}
+JSON
+
+(cd "$out" && shasum -a 256 -- *.tar.gz *.cdx.json > SHA256SUMS)
+echo "==> $out"
+ls -1 "$out"

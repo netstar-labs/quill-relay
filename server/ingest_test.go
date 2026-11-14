@@ -185,6 +185,10 @@ func TestAFailedLogIsReopenedAndRetriesAreStoredOnce(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.open = f.open
 		s := start(t, cfg)
+		// Registered after start's, so it runs first: a failed test must not
+		// leave the reopen held, and the relay's Close waiting for it.
+		release := sync.OnceFunc(func() { close(f.gate) })
+		t.Cleanup(release)
 		const streams = 8
 		for i := range streams {
 			mustAppend(t, s, "edge", sid(byte(i)), 1, 5)
@@ -198,12 +202,23 @@ func TestAFailedLogIsReopenedAndRetriesAreStoredOnce(t *testing.T) {
 			})
 		}
 		wg.Wait()
+		failed, acked := 0, 0
 		for i, err := range errs {
-			// One request met the failure; the others were waiting on the same log,
-			// or arrived after it was taken out of service.
-			if !errors.Is(err, errStorage) && !errors.Is(err, errReopening) {
+			// One request met the failure; the others were waiting on the same
+			// log, or arrived after it was taken out of service. A request is
+			// acknowledged only if its records did reach the disk, which they can
+			// have done in the flush that failed the log.
+			switch {
+			case errors.Is(err, errStorage), errors.Is(err, errReopening):
+				failed++
+			case err == nil && fault == syncFailKeep:
+				acked++
+			default:
 				t.Fatalf("fault %d, stream %d: in-flight request returned %v", fault, i, err)
 			}
+		}
+		if failed == 0 {
+			t.Fatalf("fault %d: no request met the failure (%d acknowledged)", fault, acked)
 		}
 		// The reopen is held at the gate: the topic says so, to Stat and to senders.
 		if st := s.Stat().Topics[testTopic]; !st.Reopening || st.Reopens != 1 {
@@ -212,7 +227,7 @@ func TestAFailedLogIsReopenedAndRetriesAreStoredOnce(t *testing.T) {
 		if _, err := s.append(context.Background(), "edge", testTopic, request(t, sid(0), 6, 5)); !errors.Is(err, errReopening) {
 			t.Fatalf("fault %d: an append during the reopen returned %v", fault, err)
 		}
-		close(f.gate)
+		release()
 		waitFor(t, "the reopen", func() bool { return !s.Stat().Topics[testTopic].Reopening })
 		// The table was rebuilt from what is on disk: lost records are unknown
 		// again, kept ones are known.
