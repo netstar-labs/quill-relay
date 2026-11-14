@@ -332,7 +332,12 @@ func (t *topic) close() error {
 	if err := log.Close(); err != nil {
 		return err
 	}
-	if err := writeCheckpoint(t.ckPath, &ck); err != nil {
+	// ckmu, not mu: a checkpoint write in flight finishes first, and the lock
+	// order is ckmu then mu.
+	t.ckmu.Lock()
+	err := writeCheckpoint(t.ckPath, &ck)
+	t.ckmu.Unlock()
+	if err != nil {
 		t.s.log.Warn("checkpoint not written", "topic", t.name, "err", err)
 	}
 	return nil

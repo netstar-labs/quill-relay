@@ -125,7 +125,7 @@ func writeCheckpoint(path string, ck *wire.Checkpoint) error {
 	if err != nil {
 		return err
 	}
-	// One goroutine writes a topic's checkpoint, so one temporary name is enough,
-	// and a crash leaves at most that one file behind.
+	// The topic's ckmu lets one writer at a time in, so one temporary name is
+	// enough, and a crash leaves at most that one file behind.
 	return atomicfile.WriteFile(path, b, path+".tmp")
 }

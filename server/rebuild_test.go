@@ -2,14 +2,17 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -262,5 +265,53 @@ func TestACheckpointThatCannotBeWrittenIsOnlyAWarning(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(cfg.Root, stateDir))
 	if len(entries) != 1 || entries[0].Name() != testTopic+".checkpoint" {
 		t.Fatalf("state directory holds %v", entries)
+	}
+}
+
+// close writes the topic's final checkpoint while the checkpointer, or a reset
+// request, may still be writing one: Reload closes a removed topic with both
+// possible. The two writers share one temporary name, so the final write has to
+// wait its turn, or it renames a file the other writer has already renamed.
+func TestCloseWritesItsCheckpointOnlyWhenTheCheckpointerIsDone(t *testing.T) {
+	for i := range 40 {
+		logged := new(lockedBuffer)
+		cfg := testConfig(t)
+		cfg.Logger = slog.New(slog.NewTextHandler(logged, nil))
+		s := start(t, cfg)
+		mustAppend(t, s, "edge", sid(1), 1, 1)
+		tp := s.topics[testTopic]
+		// A table big enough that the checkpoint write takes a moment.
+		tp.mu.Lock()
+		for n := range 3000 {
+			tp.table.Advance("edge", envelope.StreamID{byte(n), byte(n >> 8), 0xdd}, 1, 1, 1, 1700000000)
+		}
+		tp.dirty = true
+		tp.mu.Unlock()
+
+		var wg sync.WaitGroup
+		var ckErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := tp.checkpointNow(); err != nil && !errors.Is(err, errReopening) {
+				ckErr = err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := tp.close(); err != nil {
+				t.Errorf("run %d: close: %v", i, err)
+			}
+		}()
+		wg.Wait()
+		if ckErr != nil {
+			t.Fatalf("run %d: checkpointNow: %v", i, ckErr)
+		}
+		if strings.Contains(logged.String(), "checkpoint not written") {
+			t.Fatalf("run %d: close lost its checkpoint to a concurrent writer:\n%s", i, logged.String())
+		}
+		if _, err := readCheckpoint(checkpointPath(cfg)); err != nil {
+			t.Fatalf("run %d: the checkpoint left behind: %v", i, err)
+		}
 	}
 }
