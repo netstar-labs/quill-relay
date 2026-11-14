@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"hash/crc32"
+	"strconv"
 )
 
 // The JSON bodies of the routes that carry no records (docs/protocol.md,
@@ -125,6 +126,23 @@ func RecordSum(sourceAt int64, payload []byte) uint32 {
 	var at [8]byte
 	binary.BigEndian.PutUint64(at[:], uint64(sourceAt))
 	return crc32.Update(crc32.Checksum(at[:], castagnoli), castagnoli, payload)
+}
+
+// FormatSum is RecordSum as StreamInfo.LastSum carries it: eight lowercase hex
+// digits.
+func FormatSum(sum uint32) string { return fmt.Sprintf("%08x", sum) }
+
+// ParseSum is the inverse of FormatSum. It reports false, and returns zero, for
+// anything that is not exactly eight hex digits, a sign or a prefix included.
+func ParseSum(s string) (uint32, bool) {
+	if len(s) != 8 {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(v), true
 }
 
 // ResetRequest is the body of POST …/streams/{id}/reset.

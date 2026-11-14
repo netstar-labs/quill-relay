@@ -263,7 +263,7 @@ func lastSum(log topicLog, principal string, st *wire.Stream) string {
 	if err != nil || e.Principal != principal || e.StreamID != st.ID || e.StreamSeq != st.HWM {
 		return ""
 	}
-	return fmt.Sprintf("%08x", wire.RecordSum(e.SourceAt, e.Payload))
+	return wire.FormatSum(wire.RecordSum(e.SourceAt, e.Payload))
 }
 
 // handleReset serves POST …/streams/{id}/reset: lower the mark of one of the

@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+// FormatSum and ParseSum are the one encoding of StreamInfo.LastSum: exactly
+// eight hex digits, nothing else accepted.
+func TestSumEncoding(t *testing.T) {
+	for _, sum := range []uint32{0, 1, 0xdeadbeef, 0x0000abcd, 0xffffffff} {
+		s := FormatSum(sum)
+		if len(s) != 8 {
+			t.Errorf("FormatSum(%#x) = %q, want eight digits", sum, s)
+		}
+		if got, ok := ParseSum(s); !ok || got != sum {
+			t.Errorf("ParseSum(%q) = %#x, %v; want %#x, true", s, got, ok, sum)
+		}
+	}
+	if got := FormatSum(0xabcd); got != "0000abcd" {
+		t.Errorf("FormatSum(0xabcd) = %q, want 0000abcd", got)
+	}
+	for _, s := range []string{"", "abcdef0", "abcdef012", "+0000001", "-0000001", "0x000001", "0000000g", "0000 001", "0000_001", "ｆ0000000"} {
+		if got, ok := ParseSum(s); ok || got != 0 {
+			t.Errorf("ParseSum(%q) = %#x, %v; want 0, false", s, got, ok)
+		}
+	}
+}
+
 // The JSON control bodies, as bytes: what docs/protocol.md shows for each.
 func TestControlBodies(t *testing.T) {
 	at := int64(1700000000)

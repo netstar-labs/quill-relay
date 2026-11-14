@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/netstar-labs/quill-relay/envelope"
@@ -134,9 +133,7 @@ func (s *Stream) State(ctx context.Context) (StreamState, error) {
 		return StreamState{}, err
 	}
 	st := StreamState{Known: true, HWM: resp.Streams[0].HWM}
-	if sum, err := strconv.ParseUint(resp.Streams[0].LastSum, 16, 32); err == nil && len(resp.Streams[0].LastSum) == 8 {
-		st.LastSum, st.HasSum = uint32(sum), true
-	}
+	st.LastSum, st.HasSum = wire.ParseSum(resp.Streams[0].LastSum)
 	return st, nil
 }
 
