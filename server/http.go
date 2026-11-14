@@ -168,6 +168,7 @@ type refusal struct {
 	body   wire.ErrorBody
 	retry  int   // Retry-After, seconds; 0 for none
 	cause  error // for the relay's log only; never sent
+	gone   bool  // the client gave up: counted under refusedGone, not its code, and logged at Debug
 }
 
 // A refusal is also an error, so that a function deep in a route can return
@@ -197,6 +198,11 @@ func classify(err error) *refusal {
 	case errors.Is(err, errReopening):
 		r = refuse(http.StatusServiceUnavailable, wire.CodeReopening, "%v", err)
 		r.retry = retryReopening
+	case errors.Is(err, errAbandoned):
+		// Nobody is left to read the answer, so the row is only the relay's own record
+		// of it; it stays a 500 so that nothing on the wire changes.
+		r = refuse(http.StatusInternalServerError, wire.CodeStorage, "the client gave up before the request was durable")
+		r.cause, r.gone = err, true
 	case errors.Is(err, errStorage):
 		// A storage failure is a 500 whatever it wraps: never a 4xx.
 		r = refuse(http.StatusInternalServerError, wire.CodeStorage, "the relay could not store the request")

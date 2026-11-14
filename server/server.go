@@ -111,6 +111,7 @@ var (
 	errStreamsFull  = errors.New("relay: the principal's stream table is full and no stream is idle")
 	errReopening    = errors.New("relay: the topic's log is being reopened")
 	errStorage      = errors.New("relay: storage failure")
+	errAbandoned    = errors.New("relay: the client gave up while the request waited")
 	errLeaseLost    = errors.New("relay: no live lease for that token")
 	errNotRewound   = errors.New("relay: the stream has no mark above that sequence")
 )

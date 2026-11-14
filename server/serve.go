@@ -159,10 +159,23 @@ func (s *Server) notice(principal, kind, msg string, args ...any) {
 	}
 }
 
+// refusedGone is the key under which Stat counts a request whose client gave
+// up while it waited. It is not an error code: nothing is ever sent under it.
+const refusedGone = "client_gone"
+
 // refused counts a refusal and logs it under the budget.
 func (s *Server) refused(principal string, r *refusal) {
+	code := r.body.Code
+	if r.gone {
+		code = refusedGone
+	}
 	s.mu.Lock()
-	s.refusals[r.body.Code]++
+	s.refusals[code]++
 	s.mu.Unlock()
+	if r.gone {
+		// A client that gives up is not the relay's fault: not a warning.
+		s.log.Debug("request abandoned", "principal", principal, "status", r.status, "cause", r.cause)
+		return
+	}
 	s.notice(principal, r.body.Code, "request refused", "status", r.status, "cause", r.cause)
 }

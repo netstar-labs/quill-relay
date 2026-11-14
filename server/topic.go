@@ -161,6 +161,11 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 		if failed(log, err) {
 			t.fail(log, err)
 		}
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			// The client is gone, not the disk. The records stay in the log and the
+			// retry is deduplicated.
+			return wire.Ack{}, fmt.Errorf("%w: sync: %w", errAbandoned, err)
+		}
 		return wire.Ack{}, fmt.Errorf("%w: sync: %w", errStorage, err)
 	}
 	return ack, nil

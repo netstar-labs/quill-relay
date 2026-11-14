@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -257,12 +259,51 @@ func TestACancelledWaitIsNotAnAcknowledgement(t *testing.T) {
 	s := start(t, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.append(ctx, "edge", testTopic, request(t, sid(1), 1, 4)); !errors.Is(err, errStorage) || !errors.Is(err, context.Canceled) {
+	if _, err := s.append(ctx, "edge", testTopic, request(t, sid(1), 1, 4)); !errors.Is(err, errAbandoned) || errors.Is(err, errStorage) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("a cancelled append returned %v", err)
 	}
 	if ack := mustAppend(t, s, "edge", sid(1), 1, 4); ack.Duplicates != 4 {
 		t.Fatalf("the retry: %+v", ack)
 	}
+}
+
+// A client that gives up while its request waits for durability is not a
+// storage failure: it is counted on its own, and the storage count is for the
+// relay's own faults.
+func TestAClientThatGivesUpIsNotAStorageFailure(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := (&faults{}).open(c)
+		return &stallOnSync{topicLog: l}, err
+	}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+appendPath(testTopic), bytes.NewReader(encoded(sid(1), 1, 3)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Test-Principal", "edge")
+	if resp, err := ts.Client().Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatalf("the stalled request was answered: %d", resp.StatusCode)
+	}
+	waitFor(t, "the abandoned request to be counted", func() bool {
+		r := s.Stat().Refusals
+		return r["storage"]+r[refusedGone] > 0
+	})
+	if r := s.Stat().Refusals; r["storage"] != 0 || r[refusedGone] != 1 {
+		t.Fatalf("refusals %v, want one client_gone and no storage", r)
+	}
+}
+
+// stallOnSync holds every Sync until its context ends, as quill does while a flush stalls.
+type stallOnSync struct{ topicLog }
+
+func (l *stallOnSync) Sync(ctx context.Context, seq uint64) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // cancelOnSync makes Sync honour a cancelled context before anything else, as quill does.
