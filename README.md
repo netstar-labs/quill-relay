@@ -4,9 +4,11 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: built, not yet audited or tagged.** All seven phases of the
-> [build prompt](docs/design/build-prompt.md) are done and every gate is green. What remains before `v0.1.0` is
-> the adversarial audit, which runs in a fresh session. Until then, treat it as unreviewed software.
+> **Status: `v0.1.0`, built and audited.** All seven phases of the
+> [build prompt](docs/design/build-prompt.md) are done, every gate is green, and the adversarial audit has run:
+> 48 findings fixed, 2 deferred, 12 refuted ([the ledger](docs/audits/audit-findings.md), and what was left
+> open in [the followups](docs/audits/audit-followups.md)). The benchmark figures are from the build machine;
+> the first run on a relay's own host is recorded beside them as it is made (decision 82).
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
