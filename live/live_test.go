@@ -850,11 +850,14 @@ func TestLive(t *testing.T) {
 			return len(got) > 0 && got[len(got)-1].StreamSeq >= head && strings.Contains(string(got[len(got)-1].Payload), " b ")
 		})
 		want := h.edgeRecords(e, backedUp+1, head)
+		// The relay holds a sequence once for each time the shipper sent it: the
+		// last copy is the restored log's. The backup was copied from a log whose
+		// writer was killed, so its files can hold records past the head quill
+		// reports, and reopening adopts them as the old generation's: the first
+		// records after backedUp need not be the new generation's.
 		have := map[uint64]string{}
 		for _, r := range h.stored(e) {
-			if strings.HasPrefix(string(r.Payload), h.run+" "+e.name+" b ") {
-				have[r.StreamSeq] = string(r.Payload)
-			}
+			have[r.StreamSeq] = string(r.Payload)
 		}
 		for seq := backedUp + 1; seq <= head; seq++ {
 			if have[seq] != want[seq] {
