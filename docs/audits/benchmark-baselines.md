@@ -116,6 +116,34 @@ The fleet is decision 19's: 100 principals, about 30,000 records a second in all
 
 **What the tail is** (the refusals are verified in the relay's log; the cause is inferred). The relay refused those requests with 503 `busy` because more than 64 were in flight at once, which a 100-sender fleet reaches when one `fsync` stalls for a moment. The relay answers `busy` with `Retry-After: 1` (`retryBusy`, `server/http.go`), the same for every refused request, and the client waits at least that long, so the client's own jittered backoff does not spread them: the refused senders retry together a second later and meet the limit again. In S1 the eight slowest requests took 3.3 to 4.3 s with 3 or 4 retries each (a second per round, from the code and the numbers), and five of them finished within 2.4 ms of one another (verified in the result file); that the same herd was refused each round is inferred. With `limits.concurrent: 256` there were no refusals in S1c, S3 or S10. **At about 100 principals the default of 64 is too low**; the user guide now says so. Memory is not the reason to keep it low on this host class: 256 requests of 4 MiB is 1 GiB worst case on a 3.9 GB host, and the relay's peak resident size, read in every run but S9 and S11, was under 50 MB.
 
+### Is the tail the herd, or the number of refusals? Same-day A/B (2026-11-15)
+
+Run after the table above, on the same two hosts, with the same fleet, `v0.1.0`'s relay as the baseline ("fixed 1 s"), and a relay with one change: a request refused at the limit of requests in flight is told `Retry-After` 1 or 2 s at random ("jittered", branch `busy-retry-jitter`, `c4b5291`, not merged: decision 87). Each row is one run; all passed the loss check (every acknowledged record present once, in order, byte for byte). Runs alternated base, jittered, base, jittered on a fresh root. The synchronized rows are the evidence; the staggered row is one run each and the fixed-1 s relay's own S1 differs a lot between days (p99 185 ms in the table above, 47 ms here), so it shows only that the jittered relay was not better.
+
+| Scenario | Relay | Limit | Records/s | p99 (ms) | p99.9 | max | Over 2 s | Retries |
+|---|---|---|---|---|---|---|---|---|
+| synchronized, 100 × 30 every 100 ms, 60 s | fixed 1 s | 64 | 29,381 | **1,033** | 3,026 | 5,720 | 389 (0.65%) | 1,851 |
+| synchronized | fixed 1 s | 64 | 29,445 | **1,028** | 3,026 | 5,702 | 318 (0.53%) | 1,852 |
+| synchronized | jittered 1 or 2 s | 64 | 28,976 | **2,010** | 4,019 | 9,019 | 612 (1.03%) | 1,270 |
+| synchronized | jittered 1 or 2 s | 64 | 28,879 | **2,011** | 4,026 | 6,058 | 611 (1.03%) | 1,295 |
+| synchronized | fixed 1 s | **256** | 29,935 | **221** | 495 | 864 | 0 | 0 |
+| synchronized | fixed 1 s | **256** | 29,931 | **196** | 422 | 531 | 0 | 0 |
+| saturation, 100 × 100 closed loop, 30 s | fixed 1 s | 64 | 147,115 | 1,042 | 3,076 | 14,393 | 180 (0.35%) | 1,064 |
+| saturation | fixed 1 s | 64 | 172,121 | 1,045 | 3,071 | 5,756 | 214 (0.40%) | 1,046 |
+| saturation | jittered 1 or 2 s | 64 | 122,672 | 736 | 4,163 | 28,923 | 297 (0.59%) | 717 |
+| saturation | jittered 1 or 2 s | 64 | 168,366 | 450 | 4,048 | 11,888 | 312 (0.58%) | 722 |
+| saturation | fixed 1 s | **256** | 192,174 | **160** | 480 | 540 | 0 | 0 |
+| staggered, 100 × 30 every 100 ms, 60 s | fixed 1 s | 64 | 29,197 | 47 | 220 | 2,059 | 8 | 44 |
+| staggered | jittered 1 or 2 s | 64 | 29,902 | 218 | 2,116 | 5,161 | 112 | 234 |
+
+What this shows (verified from the result files unless marked):
+
+- **Jittering the `Retry-After` made the tail worse, and with every sender sending at once it took p99 over the owner's 2 s threshold** (2,010 and 2,011 ms in both runs, 1.03% of requests over 2 s; the fixed relay had 0.53% and 0.65%). The run count is two per cell; the two runs of each relay agree closely, and the difference between the relays is far larger than the difference within either.
+- **The herd did break up** (retries fell by about a third) **but the number of refusals did not fall**, and each refusal cost 1.5 s on average instead of 1 s. That reading of the mechanism is inferred from the counts; the refusal counts themselves were not read per run.
+- **At saturation the median-to-p99 figures improved** (p99 450 to 736 ms against about 1,040) **but the worst request did not** (28.9 s in one run, against 14.4 s and 5.8 s). With two runs and a throughput that varied by 17% between the two fixed-1 s runs (and by 45% against the 118,000 of the day before), that is not a result in either direction.
+- **`concurrent: 256` removed every refusal and retry in all three runs** (p99 160 to 221 ms, longest request 864 ms). The memory cost is unmeasured here beyond the relay's peak resident size, 48 MB at saturation; the 1 GiB figure is the worst case at 256 requests of the 4 MiB body bound.
+- **The earlier reading in "What the tail is" needs one correction**: the tail is not caused by the herd's synchrony as such, since breaking it up did not shorten it; it follows the number of refusals and what each costs.
+
 ### Faults
 
 Under a fault only the loss threshold applies: the client backs off by design (decision 50), so a request in flight through an outage waits for it. Each fault is injected 20 s into a 60 s run (15 s into 40 s for the reboot), with `concurrent: 256`. Every run: **zero loss, PASS**.
