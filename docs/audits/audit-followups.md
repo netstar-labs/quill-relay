@@ -59,7 +59,11 @@ One failure in about 50 runs: `read_test.go:194`, "the woken read returned 0 rec
 
 **Cause (verified by experiment):** F48 (`e7ba68d`) makes a read that was woken from its wait take a request slot again, and `take` does not wait: "the relay being busy is the answer if none is free" (`server/read.go`). The test sets `PerPrincipal: 1`, and the append that wakes the read is made by the same principal, which holds its one slot until its handler returns. If the woken read reaches `take` before the append's handler has released, the read is refused. In a scratch copy of `main` with the append's slot release delayed by 30 ms, `TestReadBounds` failed 3 times in 3 with exactly this message.
 
-So the flake is a race between F48's behaviour and a test written before it, not a loss. It also means the behaviour is real outside the test: a client that long-polls and appends as one principal under a small `PerPrincipal` can have a woken read refused, and retries after the refusal's `Retry-After`. Whether that is acceptable is the owner's decision. Options: (a) the test gives the append another principal or `PerPrincipal: 2`, keeping F48's semantics (test-only change); (b) the retake waits a short time for a slot (a behaviour change to F48). Neither is applied here: (a) is the smaller and I recommend it, but it should be gated like any change, and it needs the owner's word on (b).
+So the flake is a race between F48's behaviour and a test written before it, not a loss. It also means the behaviour is real outside the test: a client that long-polls and appends as one principal under a small `PerPrincipal` can have a woken read refused as principal-busy (429), and retries after the refusal's `Retry-After`.
+
+**Fixed in `dd9f745` (test only):** `TestReadBounds` accepts that refusal from the woken read, as F48's own test `TestAWokenReadHoldsARequestSlot` already holds it to account. Verified: with the append's slot release delayed by 30 ms in a scratch copy, the old test failed 3 of 3 and the new one passed 5 of 5 (`-race`); the gate and the live tier passed on the commit. It came after the `v0.1.0` tag (on `9a4b4e8`).
+
+**Still open, for the owner:** whether a refusal is what a client should get, or the retake should wait briefly for a slot (a behaviour change to F48). The followups issue list carries it.
 
 ## Defects in the audit process
 
