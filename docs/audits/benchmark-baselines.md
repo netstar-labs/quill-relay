@@ -1,5 +1,7 @@
 # quill-relay — benchmark baselines
 
+*The Linux figures are in the section after these; they are not comparable with the macOS ones below.*
+
 *Measured 2026-11-13 at commit `7262962` plus the benchmark file, on the build machine: Apple M2 Pro, macOS,
 APFS on the internal SSD, go1.27.4. Each figure is the median of 5 runs of 3 seconds, with the lowest and
 highest run beside it. To repeat:*
@@ -70,11 +72,79 @@ the two happen within microseconds of each other, and the follower is sometimes 
 record that is not yet durable: quill serves reads up to its durable head. Across a network the figure is the
 network's.
 
+## Linux: two 2-vCPU Linode hosts
+
+*Measured 2026-11-15 on the tag `v0.1.0` (`9a4b4e8`): two Linodes in one data centre, each 2 vCPU (AMD EPYC), 3.9 GB, Ubuntu 24.04, kernel 6.8, ext4 on a virtual disk, go1.27.4, the host class the owner runs in production. One is the relay host; the other is the driver, on the same private VLAN and, for the public-path runs, over its public address. The relay was `quill-relayd` on port 443 (`setcap cap_net_bind_service`), each sender its own enrolled key (by `quill-relay enrol bind`; one by token, to check that path), one topic with retention off. Records are 256 bytes. The loopback benchmarks are the same command as above, medians of 5 runs of 3 seconds, with the lowest and highest beside them; every network run is one run.*
+
+**The disk.** A probe of 3,000 `fsync`s of a small file on the relay host (3 runs): median 0.46 to 0.50 ms, 99th percentile 1.7 to 2.4 ms, maximum 12 to 16 ms. That is the unit the figures below are made of, against about 13 ms for `F_FULLFSYNC` on the build machine. It is a virtual disk: `fsync` returning is not proof that the data reached a medium behind the hypervisor, and nothing here tests a power loss.
+
+**Tests.** `go test -race -count=1 ./...` on the tag: every package ok, exit 0 (the live tier needs containers and is not run on Linux, so `live` passes in about one second by skipping).
+
+### Loopback benchmarks (client package, relay and clients on one host)
+
+| Streams | Records per request | Records per second | Ack, median (ms) | Ack, 99th percentile (ms) | Before the audit (`f235ae5`), records per second |
+|---|---|---|---|---|---|
+| 1 | 1 | 532 (302–562) | 1.6 (1.6–1.8) | 4.8 (4.2–38.1) | 572 (319–627) |
+| 1 | 100 | 37,900 (36,200–39,600) | 2.4 (2.3–2.5) | 7.3 (6.5–8.2) | 39,300 (36,500–41,100) |
+| 10 | 1 | 1,990 (1,850–2,510) | 4.6 (3.6–5.1) | 12.3 (10.6–12.4) | 2,340 (2,180–2,430) |
+| 10 | 100 | 79,200 (76,900–85,200) | 12.0 (11.3–12.6) | 24.9 (24.6–28.8) | 84,800 (82,900–102,500) |
+| 100 | 1 | 4,380 (3,220–4,580) | 20.5 (19.8–21.4) | 52.3 (48.6–123.9) | 4,200 (2,110–4,950) |
+| 100 | 100 | 171,000 (81,700–184,000) | 53.9 (50.8–76.1) | 200 (149–703) | 163,000 (119,000–178,000) |
+
+Read, 1,000 records per request, one reader: 271,000 records per second (239,000–281,000); before the audit, 302,000 (273,000–325,000). Follow: median 0.01 ms, 99th percentile 0.6 ms (0.4–0.7).
+
+The audit's fixes do not move ingest by more than the spread between runs. Read is about 10% lower in the median with the ranges nearly touching; that is the one figure to watch, and I have not looked for a cause (the read path changed in F34, F40 and F48). The Linux figures are below the build machine's for reading (a 2-vCPU host runs the relay, the TLS and the client on the same two cores) and, at one sender, above it for latency, because the fsync is 0.5 ms and not 13.
+
+### Across the network (driver on one host, relay on the other)
+
+The load is `qrdrive` ([source](linux-run/qrdrive.go.txt)): each sender is a principal with one stream, sends a request of records and waits for the acknowledgement, which means durable. A retry after a refusal or a lost connection is part of the request's latency. After each run a reader reads the whole topic and checks that every acknowledged record is there, **exactly once, in order, byte for byte** (stream sequences 1, 2, 3 …, payloads recomputed).
+
+The fleet is decision 19's: 100 principals, about 30,000 records a second in all (100 senders, 30 records every 100 ms, spread over the interval). Under faults the load is the same.
+
+| Run | Path | Relay limit | Load | Records/s | Ack p50 | p99 | p99.9 | max (ms) | Requests over 2 s | Retries | Loss check |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| S1 | VLAN | default (64 requests at once) | steady, spread | 29,900 | 5.5 | **185** | 1,216 | 4,284 | 45 of 59,900 | 213 | **PASS** (1,797,000 of 1,797,000) |
+| S1b | VLAN | default | steady, all senders at the same instant (a burst every 100 ms) | 29,400 | 18.5 | **1,037** | 3,027 | 5,516 | 371 of 59,631 | 1,895 | **PASS** (1,788,930) |
+| S1c | VLAN | `concurrent: 256` | steady, all senders at the same instant | 29,900 | 25.3 | **48.6** | 96 | 159 | 0 | 0 | **PASS** |
+| S5 | public address | default | steady, spread | 29,600 | 5.7 | **40.7** | 1,016 | 1,114 | 0 | 126 | **PASS** |
+| S10 | public + 40±10 ms delay, 1% loss from the driver | `concurrent: 256` | steady, spread | 29,700 | 59.7 | **339** | 1,346 | 1,531 | 0 | 0 | **PASS** |
+| S4 | VLAN | default | 10 senders, 1 record, closed loop | 2,250 | 3.7 | **21.0** | 55 | 103 | 0 | 0 | **PASS** |
+| S2 | VLAN | default | 100 senders × 100 records, closed loop (saturation) | 118,000 | 39.0 | **1,060** | 4,112 | 14,714 | 234 of 40,919 | 1,049 | **PASS** (4,091,900) |
+| S3 | VLAN | `concurrent: 256` | the same | 159,000 | 55.9 | **204** | 314 | 371 | 0 | 0 | **PASS** (4,793,900) |
+
+**Against the owner's thresholds** (p99 acknowledgement at most 2 s, zero loss): every run above is a **PASS** on both. The p99 is the figure that counts under a steady load; the tail is not: with the default of 64 requests in flight, 45 of 59,900 requests (0.08%) took over 2 s in S1 and 0.6% in S2, and the slowest took 4.3 s and 14.7 s.
+
+**What the tail is** (the refusals are verified in the relay's log; the cause is inferred). The relay refused those requests with 503 `busy` because more than 64 were in flight at once, which a 100-sender fleet reaches when one `fsync` stalls for a moment. The relay answers `busy` with `Retry-After: 1` (`retryBusy`, `server/http.go`), the same for every refused request, and the client waits at least that long, so the client's own jittered backoff does not spread them: the refused senders retry together a second later and meet the limit again. In S1 the eight slowest requests took 3.3 to 4.3 s with 3 or 4 retries each (a second per round, from the code and the numbers), and five of them finished within 2.4 ms of one another (verified in the result file); that the same herd was refused each round is inferred. With `limits.concurrent: 256` there were no refusals in S1c, S3 or S10. **At about 100 principals the default of 64 is too low**; the user guide now says so. Memory is not the reason to keep it low on this host class: 256 requests of 4 MiB is 1 GiB worst case on a 3.9 GB host, and the relay's peak resident size, read in every run but S9 and S11, was under 50 MB.
+
+### Faults
+
+Under a fault only the loss threshold applies: the client backs off by design (decision 50), so a request in flight through an outage waits for it. Each fault is injected 20 s into a 60 s run (15 s into 40 s for the reboot), with `concurrent: 256`. Every run: **zero loss, PASS**.
+
+| Run | Fault | Outage (relay unreachable) | Longest time with no acknowledgement from anyone | Requests over 2 s |
+|---|---|---|---|---|
+| S6 | `kill -9` of the relay, restarted 8 s later | about 8 s | 10.1 s | 100 (one per sender, the one in flight) |
+| S7 | `SIGTERM` of the relay (a clean stop), restarted 6 s later | about 6 s | 5.0 s | 100 |
+| S8 | the driver's packets to port 443 dropped for 12 s | 12 s | 13.4 s | 100 |
+| S9 | a clean reboot of the relay host | 74 s | 70.8 s | 100 |
+
+After each, the relay recovered from its own files with no operator step (the reboot run: the relay was started by hand after the host was up, because no service unit was installed), and the check read every acknowledged record back, once and in order: 1,797,000 records in S6 to S8 and 519,870 in S9. The longest silence is the outage plus the client's backoff (S6: 10.1 s for an outage of about 8 s; S8: 13.4 s for 12 s). The outage figures are my timings of the commands, not measured at the relay, and in S9 the relay was unreachable from part-way through the shutdown, so the silence cannot be subtracted from them.
+
+**The shipper path.** Three edge logs on the driver host, each written at about 1,000 records a second by `edgewriter`, delivered by `quill-ship`, with `kill -9` of each shipper and writer in turn and of the relay in the middle (S11). Every killed program was restarted by a supervisor loop; after the writers were stopped, each edge log's durable head was compared with the relay's records of that edge: 71,510, 71,558 and 71,706 records, each present once, in order, with the edge's payloads. **PASS.**
+
+### What these runs do and do not show
+
+- **One run per network scenario.** The spread between runs is known only for the loopback benchmarks. S1's tail and the saturation figures in particular would move from run to run.
+- **Not a WAN.** Both hosts are in one data centre; the "public" path measured 0.5 ms round trip. S10 adds delay and loss on the driver's outgoing packets only, so the return path is clean.
+- **The driver is a 2-vCPU host too.** At saturation (S2, S3) it may be the limit, not the relay; the relay used about 1.5 of its 2 cores in S3 (43.7 s of CPU in 30 s).
+- **A clean reboot is not a power loss.** `kill -9` and a reboot test what survives a process and a kernel, not whether the virtual disk honours `fsync`. Nothing here tests that.
+- **Synthetic load**: one topic, one stream per principal, equal payloads. Decision 19's "tens of thousands of records a second" is taken as 30,000.
+- **A host this size does what is shown and no more**: 160,000 records a second at saturation, 30,000 a second with p99 at 40 to 340 ms, one topic.
+
 ## What is not measured here
 
-- **A Linux host.** The live tier runs Linux in containers on this Mac, over a shared file system, and is not
-  a place to measure a disk. `v0.1.0` is tagged without one (decision 82); the first run on a relay's own
-  host belongs here.
+- **A Linux host, on the macOS figures above.** The live tier runs Linux in containers on this Mac, over a shared
+  file system, and is not a place to measure a disk. `v0.1.0` was tagged without a Linux run (decision 82); the
+  first, on 2-vCPU Linodes, is the section above.
 - **Slow links.** No traffic shaping is available on this machine ([untestable-without-x.md](untestable-without-x.md)).
 - **Many topics.** Every figure is one topic. Topics do not share a lock or a flush, so they should add up
   until the disk does not; that is an inference, not a measurement.

@@ -1,0 +1,391 @@
+// qrdrive is the load driver and verifier of the Linux runs in docs/audits/benchmark-baselines.md. It is kept
+// here as text so that the repository's gate does not build it: to use it, copy it to cmd/qrdrive/main.go in a
+// checkout of v0.1.0 and build it with the relay's programs. It uses only the client library and quill.
+//
+//	qrdrive load -dir KEYS -n SENDERS -batch RECORDS -pace INTERVAL -dur TIME -run LABEL -relay URL -out FILE
+//	qrdrive verify -identity OBSERVER.key -relay URL -acked FILE
+//	qrdrive verify-edge -dir EDGELOG -identity OBSERVER.key -relay URL -principal NAME
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/envelope"
+)
+
+type slow struct {
+	AtMs, LatMs float64
+	Retries     int
+}
+
+type result struct {
+	Run                       string
+	Senders, Batch, Payload   int
+	PaceMs                    float64
+	DurationS                 float64
+	Requests, Records, Errors int64
+	RecordsPerSec             float64
+	P50ms, P90ms, P99ms       float64
+	P999ms, MaxMs             float64
+	Over2s                    int
+	Retries                   int64
+	LongestAckGapMs           float64
+	Acked                     []uint64 // per sender: last acknowledged stream sequence
+	Slowest                   []slow
+	FirstError                string
+}
+
+func pct(s []time.Duration, p float64) float64 {
+	if len(s) == 0 {
+		return 0
+	}
+	return float64(s[min(len(s)-1, int(float64(len(s))*p))].Microseconds()) / 1000
+}
+
+func sid(run string, i int) envelope.StreamID {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s/%d", run, i)))
+	return envelope.StreamID(h[:16])
+}
+
+func payload(run string, i int, seq uint64, size int) []byte {
+	p := []byte(fmt.Sprintf("%s|%d|%d|", run, i, seq))
+	for len(p) < size {
+		p = append(p, 'x')
+	}
+	return p
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: qrdrive load|verify ...")
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "load":
+		load(os.Args[2:])
+	case "verify":
+		verify(os.Args[2:])
+	case "verify-edge":
+		verifyEdge(os.Args[2:])
+	default:
+		os.Exit(2)
+	}
+}
+
+func load(args []string) {
+	fs := flag.NewFlagSet("load", flag.ExitOnError)
+	dir := fs.String("dir", "", "directory of s-N.key identity files")
+	n := fs.Int("n", 10, "senders")
+	batch := fs.Int("batch", 100, "records per request")
+	size := fs.Int("payload", 256, "payload bytes")
+	dur := fs.Duration("dur", 20*time.Second, "how long to send")
+	pace := fs.Duration("pace", 0, "per-sender interval between requests; 0 is closed loop")
+	topic := fs.String("topic", "events", "topic")
+	relay := fs.String("relay", "", "relay endpoint override, https://host:port")
+	run := fs.String("run", "", "run label")
+	out := fs.String("out", "", "result file")
+	timeout := fs.Duration("timeout", 5*time.Minute, "longest one append may retry")
+	sync_ := fs.Bool("sync", false, "paced senders tick together (a burst) instead of spread over the interval")
+	fs.Parse(args)
+
+	type sample struct {
+		at, lat time.Duration
+		retries int
+	}
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		samples []sample
+		acked   = make([]uint64, *n)
+		retries atomic.Int64
+		errs    atomic.Int64
+		firstEr atomic.Value
+	)
+	begun := time.Now()
+	deadline := begun.Add(*dur)
+	for i := 0; i < *n; i++ {
+		c, err := client.Dial(client.Options{Identity: filepath.Join(*dir, fmt.Sprintf("s-%d.key", i)), Endpoint: *relay})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "dial:", err)
+			os.Exit(1)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer c.Close()
+			st := c.Stream(*topic, sid(*run, i))
+			var myRetries int
+			st.OnRetry = func(error, time.Duration) { myRetries++; retries.Add(1) }
+			var mine []sample
+			seq := uint64(1)
+			next := begun
+			if *pace > 0 && !*sync_ {
+				next = next.Add(*pace * time.Duration(i) / time.Duration(*n)) // spread the senders over the interval
+			}
+			for time.Now().Before(deadline) {
+				if *pace > 0 {
+					next = next.Add(*pace)
+					if d := time.Until(next); d > 0 {
+						time.Sleep(d)
+					}
+					if !time.Now().Before(deadline) {
+						break
+					}
+				}
+				recs := make([]client.StreamRecord, *batch)
+				for j := range recs {
+					recs[j] = client.StreamRecord{SourceAt: time.Now().Unix(), Payload: payload(*run, i, seq+uint64(j), *size)}
+				}
+				myRetries = 0
+				at := time.Now()
+				ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+				_, err := st.Append(ctx, seq, recs)
+				cancel()
+				if err != nil {
+					errs.Add(1)
+					firstEr.CompareAndSwap(nil, err.Error())
+					break
+				}
+				seq += uint64(*batch)
+				acked[i] = seq - 1
+				mine = append(mine, sample{time.Since(begun), time.Since(at), myRetries})
+			}
+			mu.Lock()
+			samples = append(samples, mine...)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	took := time.Since(begun)
+	r := result{Run: *run, Senders: *n, Batch: *batch, Payload: *size, PaceMs: float64(pace.Microseconds()) / 1000, DurationS: took.Seconds(), Acked: acked, Errors: errs.Load(), Retries: retries.Load()}
+	if v := firstEr.Load(); v != nil {
+		r.FirstError = v.(string)
+	}
+	lats := make([]time.Duration, 0, len(samples))
+	for _, s := range samples {
+		lats = append(lats, s.lat)
+		if s.lat > 2*time.Second {
+			r.Over2s++
+		}
+	}
+	r.Requests = int64(len(samples))
+	r.Records = r.Requests * int64(*batch)
+	r.RecordsPerSec = float64(r.Records) / took.Seconds()
+	slices.Sort(lats)
+	r.P50ms, r.P90ms, r.P99ms, r.P999ms = pct(lats, .5), pct(lats, .9), pct(lats, .99), pct(lats, .999)
+	if len(lats) > 0 {
+		r.MaxMs = float64(lats[len(lats)-1].Microseconds()) / 1000
+	}
+	slices.SortFunc(samples, func(a, b sample) int { return int(a.at - b.at) })
+	var last time.Duration
+	for _, s := range samples { // the gaps between completions, across all senders: a stall of the whole relay shows here
+		if g := s.at - last; float64(g.Microseconds())/1000 > r.LongestAckGapMs {
+			r.LongestAckGapMs = float64(g.Microseconds()) / 1000
+		}
+		last = s.at
+	}
+	slices.SortFunc(samples, func(a, b sample) int { return int(b.lat - a.lat) })
+	for _, s := range samples[:min(8, len(samples))] {
+		r.Slowest = append(r.Slowest, slow{AtMs: float64(s.at.Microseconds()) / 1000, LatMs: float64(s.lat.Microseconds()) / 1000, Retries: s.retries})
+	}
+	b, _ := json.MarshalIndent(r, "", " ")
+	if *out != "" {
+		os.WriteFile(*out, b, 0o644)
+	}
+	fmt.Println(string(b))
+	if r.Errors > 0 {
+		os.Exit(1)
+	}
+}
+
+type verdict struct {
+	Verdict             string
+	Run                 string
+	Streams             int
+	Stored, Acked       uint64
+	Extra               uint64 // stored beyond what was acknowledged: sent, unacknowledged when the run ended
+	Missing             uint64
+	Violations          []string
+	TopicRecordsScanned uint64
+}
+
+func verify(args []string) {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	identity := fs.String("identity", "", "a key with read on the topic")
+	topic := fs.String("topic", "events", "topic")
+	relay := fs.String("relay", "", "relay endpoint override")
+	acked := fs.String("acked", "", "the load result file(s), comma separated")
+	from := fs.Uint64("from", 1, "first central sequence to read")
+	fs.Parse(args)
+
+	type res struct {
+		Run   string
+		Acked []uint64
+	}
+	var results []res
+	for _, f := range strings.Split(*acked, ",") {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		var r res
+		if err := json.Unmarshal(b, &r); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		results = append(results, r)
+	}
+	c, err := client.Dial(client.Options{Identity: *identity, Endpoint: *relay, RequestTimeout: 60 * time.Second})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	defer c.Close()
+	type key struct{ id envelope.StreamID }
+	next := map[envelope.StreamID]uint64{}
+	count := map[envelope.StreamID]uint64{}
+	owner := map[envelope.StreamID][2]any{} // run, sender index
+	for _, r := range results {
+		for i := range r.Acked {
+			id := sid(r.Run, i)
+			next[id] = 1
+			owner[id] = [2]any{r.Run, i}
+		}
+	}
+	v := verdict{Run: results[0].Run}
+	add := func(s string) {
+		if len(v.Violations) < 20 {
+			v.Violations = append(v.Violations, s)
+		}
+	}
+	var scanned uint64
+	for rec, err := range c.Reader(*topic).Records(context.Background(), *from) {
+		if err != nil {
+			add("read error: " + err.Error())
+			break
+		}
+		scanned++
+		exp, ok := next[rec.StreamID]
+		if !ok {
+			continue // another run's stream
+		}
+		o := owner[rec.StreamID]
+		if rec.StreamSeq != exp {
+			add(fmt.Sprintf("%s/%d: stream seq %d where %d was expected (central %d)", o[0], o[1], rec.StreamSeq, exp, rec.Seq))
+			if rec.StreamSeq > exp {
+				next[rec.StreamID] = rec.StreamSeq + 1
+			}
+			continue
+		}
+		want := payload(o[0].(string), o[1].(int), rec.StreamSeq, len(rec.Payload))
+		if string(rec.Payload) != string(want) {
+			add(fmt.Sprintf("%s/%d: payload of stream seq %d differs (central %d)", o[0], o[1], rec.StreamSeq, rec.Seq))
+		}
+		next[rec.StreamID] = exp + 1
+		count[rec.StreamID]++
+		v.Stored++
+	}
+	v.TopicRecordsScanned = scanned
+	for _, r := range results {
+		for i, a := range r.Acked {
+			v.Acked += a
+			v.Streams++
+			got := count[sid(r.Run, i)]
+			if got < a {
+				v.Missing += a - got
+				add(fmt.Sprintf("%s/%d: %d acknowledged, %d stored", r.Run, i, a, got))
+			} else {
+				v.Extra += got - a
+			}
+		}
+	}
+	v.Verdict = "PASS"
+	if len(v.Violations) > 0 || v.Missing > 0 {
+		v.Verdict = "FAIL"
+	}
+	b, _ := json.MarshalIndent(v, "", " ")
+	fmt.Println(string(b))
+	if v.Verdict != "PASS" {
+		os.Exit(1)
+	}
+}
+
+// verifyEdge compares an edge log, read from its files with nothing running, with the relay's records of the
+// principal that shipped it: stream sequences 1, 2, 3 … each once and in order, each payload the edge's.
+func verifyEdge(args []string) {
+	fs := flag.NewFlagSet("verify-edge", flag.ExitOnError)
+	dir := fs.String("dir", "", "the edge log's directory")
+	identity := fs.String("identity", "", "a key with read on the topic")
+	topic := fs.String("topic", "events", "topic")
+	relay := fs.String("relay", "", "relay endpoint override")
+	principal := fs.String("principal", "", "the principal that ships this log")
+	fs.Parse(args)
+	r, err := quill.OpenReader(*dir, quill.ReaderOptions{})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	head, _ := r.Head()
+	edge := make(map[uint64]string, head)
+	r.Scan(1, int(head), func(rec quill.Record) bool { edge[rec.Seq] = string(rec.Payload); return true })
+	r.Close()
+	c, err := client.Dial(client.Options{Identity: *identity, Endpoint: *relay, RequestTimeout: 60 * time.Second})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	defer c.Close()
+	var viol []string
+	add := func(s string) {
+		if len(viol) < 10 {
+			viol = append(viol, s)
+		}
+	}
+	expect, got := uint64(1), uint64(0)
+	streams := map[envelope.StreamID]bool{}
+	for rec, err := range c.Reader(*topic).Records(context.Background(), 1) {
+		if err != nil {
+			add("read error: " + err.Error())
+			break
+		}
+		if rec.Principal != *principal {
+			continue
+		}
+		streams[rec.StreamID] = true
+		if rec.StreamSeq != expect {
+			add(fmt.Sprintf("stream seq %d where %d was expected (central %d)", rec.StreamSeq, expect, rec.Seq))
+			if rec.StreamSeq > expect {
+				expect = rec.StreamSeq + 1
+			}
+			continue
+		}
+		if want, ok := edge[rec.StreamSeq]; ok && want != string(rec.Payload) {
+			add(fmt.Sprintf("payload of stream seq %d differs (central %d)", rec.StreamSeq, rec.Seq))
+		}
+		expect++
+		got++
+	}
+	v := "PASS"
+	if len(viol) > 0 || got < head {
+		v = "FAIL"
+	}
+	b, _ := json.Marshal(map[string]any{"Verdict": v, "Principal": *principal, "EdgeHead": head, "RelayRecords": got, "Streams": len(streams), "Violations": viol})
+	fmt.Println(string(b))
+	if v != "PASS" {
+		os.Exit(1)
+	}
+}

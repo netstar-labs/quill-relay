@@ -169,6 +169,7 @@ Per the handbook (`issues.md`): each finding not fixed in this pass becomes its 
 - **F25** (`type:audit`, `sev:low`): removing an ahead-of-log checkpoint is not durable. PLAUSIBLE; no fault injection was run.
 - **Live-tier flakes** (`type:audit`, `sev:medium`): see the followups. The tier fails about half the time on an unmodified tree when the machine is loaded.
 - **F48 and the woken read** (`type:audit`, `sev:low`): a read woken by its own principal's append can be refused as principal-busy if the append still holds the principal's one slot (reproduced by delaying the release). The flaky `TestReadBounds` is fixed by `dd9f745` (the test accepts the refusal); whether the refusal is the behaviour the owner wants, or the retake should wait briefly for a slot, is open.
+- **`limits.concurrent` default at 100 senders** (`type:audit`, `sev:medium`; decision 86, Open): found by the Linux run, not by an auditor. The default of 64 refuses bursts with 503 `busy` and the refused senders retry together.
 - **Umbrella issue** (`type:chore`, 'audit cleanup sweep'): the 22 fixed findings that are behaviour-preserving simplifications, dedups and documentation fixes: F01, F03, F05, F06, F10, F11, F12, F14, F16, F20, F21, F22, F23, F51, F53, F54, F55, F56, F57, F59, F60, F61.
 - Every fixing change would close its issue (`Fixes #N`); the commits above carry no issue number because none was opened.
 
