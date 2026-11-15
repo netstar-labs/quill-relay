@@ -190,8 +190,15 @@ func TestReadBounds(t *testing.T) {
 	if a := post(t, ts, "edge", encoded(sid(1), 21, 1)); a.status != 200 {
 		t.Fatalf("an append while the principal's read waits: %d", a.status)
 	}
-	if fs, err := wire.DecodeFrames(<-got); err != nil || fs.Count != 1 {
-		t.Fatalf("the woken read returned %d records, %v", fs.Count, err)
+	// The woken read takes a request slot again (F48), and the append that woke
+	// it may not have given back the principal's only one: the principal being
+	// busy is then the answer, and it only comes from a read that was woken.
+	// TestAWokenReadHoldsARequestSlot holds the refusal to account.
+	woken := <-got
+	if fs, err := wire.DecodeFrames(woken); err != nil || fs.Count != 1 {
+		if e, derr := wire.DecodeError(woken); derr != nil || e.Code != wire.CodePrincipalBusy {
+			t.Fatalf("the woken read returned %d records, %v: neither one record nor %s", fs.Count, err, wire.CodePrincipalBusy)
+		}
 	}
 
 	// The bounds on waiting: one per principal, two overall.
