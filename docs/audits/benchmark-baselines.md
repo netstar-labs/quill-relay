@@ -183,7 +183,7 @@ Run on the same two hosts after both were rebooted, with keys, bindings and conf
 | S2, 100 x 100 records closed loop (saturation), 30 s | 114,789 / 162,873 / 174,549 | 377 / 244 / 330 | 607 / 437 / 798 | 0 / 0 / 0 |
 | S5, the public address | 29,905 / 29,903 / 29,903 | 215 / 129 / 91 | 683 / 427 / 210 | 0 / 0 / 0 |
 
-Every p99 is far under the 2 s threshold and there was no retry in any of them. Two things not to over-read: S1's p99 here (236 to 258 ms) is higher than its two earlier runs on the `v0.1.0` relay (185 ms and, on another day, 47 ms), which I cannot explain (a different day, a rebuilt setup); and saturation throughput varied by 52% between runs (115,000 to 175,000 records/s), as it did before.
+Every p99 is far under the 2 s threshold and there was no retry in any of them. Two things not to over-read: S1's p99 here (236 to 258 ms) is higher than its two earlier runs on the `v0.1.0` relay (185 ms and, on another day, 47 ms), which I did not at first explain. Three more S1 runs later the same day, on a freshly rebuilt setup, gave 205, 224 and 218 ms (all passed the loss check), so the figure is reproducible on this tree at about 200 to 260 ms. The Mac that started and stopped the runs was loaded (the owner heard its fans) but was not on the measurement path: the relay and the driver both ran on the two hosts. The two lower earlier figures came from the `v0.1.0` relay at the old limit of 64; whether the 256 limit and the bounded wait account for the difference was not tested; and saturation throughput varied by 52% between runs (115,000 to 175,000 records/s), as it did before.
 
 | Fault (20 s into a 60 s run, one run each) | Longest time with no acknowledgement | Requests over 2 s | Loss |
 |---|---|---|---|
