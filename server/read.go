@@ -12,6 +12,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -268,11 +269,8 @@ func (s *Server) handleStreams(c *call) error {
 
 // streamID parses a stream ID as it appears in a path or a query.
 func streamID(v string) (id envelope.StreamID, err error) {
-	// The length first: hex.Decode panics on a source longer than its room.
-	if len(v) == hex.EncodedLen(len(id)) {
-		if _, err := hex.Decode(id[:], []byte(v)); err == nil {
-			return id, nil
-		}
+	if codec.DecodeHex(id[:], v) {
+		return id, nil
 	}
 	return envelope.StreamID{}, refuse(http.StatusBadRequest, wire.CodeMalformed, "a stream ID is 32 hex digits")
 }

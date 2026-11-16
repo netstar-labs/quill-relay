@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +10,7 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/internal/atomicfile"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/streams"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
@@ -54,11 +54,7 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		return nil, id, 0, err
 	}
 	head = st.Head
-	// The length first: hex.Decode panics on a source longer than its room.
-	if len(log.ID()) != hex.EncodedLen(len(id)) {
-		return nil, id, 0, fmt.Errorf("log id %q is not 32 hex digits", log.ID())
-	}
-	if _, err := hex.Decode(id[:], []byte(log.ID())); err != nil {
+	if !codec.DecodeHex(id[:], log.ID()) {
 		return nil, id, 0, fmt.Errorf("log id %q is not 32 hex digits", log.ID())
 	}
 	table = streams.New(t.s.cfg.StreamsPerPrincipal, int64(t.s.cfg.StreamIdle.Seconds()))

@@ -26,6 +26,7 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/config"
 	"github.com/netstar-labs/quill-relay/internal/keys"
 )
@@ -562,11 +563,11 @@ func reset(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, st
 	stream := fs.String("stream", "", "required: the stream's `id`, 32 hex digits")
 	to := fs.Int64("to", -1, "required: the stream's new mark, a `sequence` below the present one")
 	reason := fs.String("reason", "", "required: why, as `text`; it is logged on the relay")
-	if err := parse(fs, args, 0); err != nil || *topic == "" || *reason == "" || *to < 0 || len(*stream) != hex.EncodedLen(len(envelope.StreamID{})) {
+	if err := parse(fs, args, 0); err != nil || *topic == "" || *reason == "" || *to < 0 {
 		return errUsage
 	}
 	var id envelope.StreamID
-	if _, err := hex.Decode(id[:], []byte(*stream)); err != nil {
+	if !codec.DecodeHex(id[:], *stream) {
 		return errUsage
 	}
 	c, err := dial()

@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"math/big"
 	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/codec"
 )
 
 // ErrBadKey reports something that is not a usable Ed25519 public key.
@@ -45,11 +47,7 @@ func (id *ID) UnmarshalText(b []byte) error {
 // ParseID reads an ID from 64 hex digits and refuses a key of small order.
 func ParseID(s string) (ID, error) {
 	var id ID
-	// The length first: hex.Decode panics on a source longer than its room.
-	if len(s) != hex.EncodedLen(len(id)) {
-		return ID{}, fmt.Errorf("%w: want 64 hex digits", ErrBadKey)
-	}
-	if _, err := hex.Decode(id[:], []byte(s)); err != nil {
+	if !codec.DecodeHex(id[:], s) {
 		return ID{}, fmt.Errorf("%w: want 64 hex digits", ErrBadKey)
 	}
 	if smallOrder(id) {

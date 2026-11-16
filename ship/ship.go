@@ -18,6 +18,7 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/logbudget"
 )
 
@@ -129,12 +130,7 @@ func Open(cfg Config) (*Shipper, error) {
 		return nil, err
 	}
 	s := &Shipper{cfg: cfg, log: cfg.Logger, reader: reader}
-	// The length first: hex.Decode panics on a source longer than its room.
-	err = hex.ErrLength
-	if len(reader.ID()) == hex.EncodedLen(len(s.stat.StreamID)) {
-		_, err = hex.Decode(s.stat.StreamID[:], []byte(reader.ID()))
-	}
-	if err != nil {
+	if !codec.DecodeHex(s.stat.StreamID[:], reader.ID()) {
 		reader.Close()
 		return nil, fmt.Errorf("ship: log id %q is not 32 hex digits", reader.ID())
 	}

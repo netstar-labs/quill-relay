@@ -195,11 +195,7 @@ func (s Secret) String() string { return hex.EncodeToString(s[:]) }
 
 // ParseSecret reads a secret from 64 hex digits.
 func ParseSecret(v string) (s Secret, err error) {
-	// The length first: hex.Decode panics on a source longer than its room.
-	if len(v) != hex.EncodedLen(len(s)) {
-		return Secret{}, errors.New("a secret is 64 hex digits")
-	}
-	if _, err := hex.Decode(s[:], []byte(v)); err != nil {
+	if !codec.DecodeHex(s[:], v) {
 		return Secret{}, errors.New("a secret is 64 hex digits")
 	}
 	return s, nil

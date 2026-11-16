@@ -80,3 +80,34 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+// DecodeHex takes exactly 2*len(dst) hex digits, of either case, and nothing
+// else: a longer source must not reach hex.Decode, which would panic.
+func TestDecodeHex(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		n    int
+		in   string
+		ok   bool
+		want string
+	}{
+		{"exact", 4, "00ff10ab", true, "\x00\xff\x10\xab"},
+		{"upper case", 4, "00FF10AB", true, "\x00\xff\x10\xab"},
+		{"mixed", 2, "aB09", true, "\xab\x09"},
+		{"nothing for nothing", 0, "", true, ""},
+		{"too short", 4, "00ff10a", false, ""},
+		{"one digit short of a byte", 4, "00ff10", false, ""},
+		{"too long", 4, "00ff10ab00", false, ""},
+		{"far too long", 4, strings.Repeat("a", 1<<16), false, ""},
+		{"empty for a byte", 1, "", false, ""},
+		{"not hex", 4, "00ff10zz", false, ""},
+		{"a sign", 4, "+0ff10ab", false, ""},
+		{"a space", 4, "00ff 0ab", false, ""},
+		{"multibyte", 4, "00ff10é", false, ""},
+	} {
+		dst := make([]byte, c.n)
+		if got := DecodeHex(dst, c.in); got != c.ok || (c.ok && string(dst) != c.want) {
+			t.Errorf("%s: DecodeHex(%d bytes, %q) = %v, %x; want %v, %x", c.name, c.n, c.in, got, dst, c.ok, c.want)
+		}
+	}
+}

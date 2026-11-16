@@ -1,9 +1,10 @@
 // Package codec holds what every encoding in the module shares: the canonical
-// varints, a bounds-checked reader, and the name rule.
+// varints, a bounds-checked reader, the name rule, and fixed-size hex.
 package codec
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"math/bits"
 	"strconv"
 )
@@ -97,4 +98,15 @@ func ValidName(s string) bool {
 		}
 	}
 	return true
+}
+
+// DecodeHex fills dst from s, which must be exactly 2*len(dst) hex digits. It
+// reports whether it did; on false dst is unspecified. The length is checked
+// first because hex.Decode panics on a source longer than its room.
+func DecodeHex(dst []byte, s string) bool {
+	if len(s) != hex.EncodedLen(len(dst)) {
+		return false
+	}
+	_, err := hex.Decode(dst, []byte(s))
+	return err == nil
 }
