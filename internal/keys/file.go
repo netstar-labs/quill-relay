@@ -89,6 +89,13 @@ func Load(path string) (File, error) {
 	case len(j.Pins) > MaxPins:
 		return File{}, fmt.Errorf("key file %s: %d pins, at most %d", path, len(j.Pins), MaxPins)
 	}
+	for _, p := range j.Pins {
+		// A pin that is null is the zero ID, not an error: ID.UnmarshalText is not asked
+		// about a null, so the refusal of a key of small order (ParseID) is made here too.
+		if smallOrder(p) {
+			return File{}, fmt.Errorf("key file %s: a pin that is null or a key of small order", path)
+		}
+	}
 	return File{Key: ed25519.NewKeyFromSeed(seed), Relay: j.Relay, Pins: j.Pins}, nil
 }
 
