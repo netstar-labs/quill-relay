@@ -50,12 +50,16 @@ Each is enrolled with a one-time token. The token tells the client the relay's k
 client's new key to a name, its **principal**.
 
 ```sh
-../bin/quill-relay enrol -out edge.key \
-    "$(../bin/quill-relay enrol issue -root root -key relay.key -addr 127.0.0.1:7443 -principal edge)"
+../bin/quill-relay enrol issue -root root -key relay.key -addr 127.0.0.1:7443 -principal edge \
+    | ../bin/quill-relay enrol -out edge.key -
 
-../bin/quill-relay enrol -out reader.key \
-    "$(../bin/quill-relay enrol issue -root root -key relay.key -addr 127.0.0.1:7443 -principal reader)"
+../bin/quill-relay enrol issue -root root -key relay.key -addr 127.0.0.1:7443 -principal reader \
+    | ../bin/quill-relay enrol -out reader.key -
 ```
+
+The token goes through a pipe, into `enrol` on its standard input (the `-`). Putting it in the command line
+instead, as `enrol -out FILE "$(...)"`, would show it to every user of the machine in `ps` and keep it in the
+shell's history.
 
 ## Send, and read
 

@@ -90,11 +90,24 @@ quill-relay enrol issue -root /var/lib/quill-relay -key /etc/quill-relay/relay.k
 `bind`, `list` and `revoke` refuse a directory that has no `.relay` (a mistyped `-root` would otherwise get
 bindings that no relay reads), so start the relay first.
 
-It prints a token, good once and for an hour (`-ttl`). Hand it to the client, which runs:
+It prints a token, good once and for an hour (`-ttl`). Hand it to the client, which gives it to `enrol` on
+standard input (the `-` at the end):
 
 ```sh
-quill-relay enrol -out /etc/quill/edge.key TOKEN
+quill-relay enrol -out /etc/quill/edge.key -        # paste the token, then Enter
 ```
+
+or, where the client can ssh to the relay's host as the relay's user (here `quill`), with the token never
+shown or written down:
+
+```sh
+ssh quill@relay.example quill-relay enrol issue -root /var/lib/quill-relay -key /etc/quill-relay/relay.key \
+    -addr relay.example:7443 -principal edge-07 | quill-relay enrol -out /etc/quill/edge.key -
+```
+
+Prefer standard input to `enrol -out FILE TOKEN`: a token in the command line is visible to every user of the
+host in the process list (`ps`) and stays in the shell's history, and until it is redeemed or expires it is
+the right to be `edge-07`. The argument form still works, for a host that nobody else can log in to.
 
 That makes the client's key, writes its key file, and has the relay bind the key to `edge-07`. The token
 carries the relay's key, so the client checks the relay before it sends anything, and nothing is trusted on
@@ -130,7 +143,18 @@ from that:
 some-producer | quill-relay append -identity /etc/quill/edge.key -topic events
 ```
 
-Each line is one record. The command returns when the relay has made every record durable.
+Each line is one record. The command returns when the relay has made every record durable. Reading a line
+works as Go's `bufio.ScanLines` does: a trailing carriage return is removed from each line, so a file with
+CRLF line ends is stored without the CRs, and a blank line is stored as an empty record. A line may be up to
+4 MiB. If the command stops on an error after it has appended some records, it still waits for them and says
+in the error how many are stored and on which stream, so that a retry of the whole input does not store them
+twice.
+
+**Every invocation of `append` is a new stream**, and a principal's table holds 1024 streams per topic (see
+[What the relay remembers about a stream](#what-the-relay-remembers-about-a-stream)). A script that runs it many times an hour, from cron for example,
+fills that table; then a new stream is refused with 503 until the least recently used one has been idle for an
+hour. Batch what a script has to send into fewer invocations, or give the program the library and keep one
+`Producer`, or write a local quill log and ship it with `quill-ship`.
 
 **From a program**, with the library:
 

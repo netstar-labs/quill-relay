@@ -62,7 +62,7 @@ const (
 func verbs() []verb {
 	return []verb{
 		{"topics", "", onClient, "List the topics this key may append to or read.", topics},
-		{"append", "[FILE]", onClient, "Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable.", appendLines},
+		{"append", "[FILE]", onClient, "Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable. A trailing carriage return is removed from each line, and a blank line is an empty record. Every invocation is a new stream: run from cron many times an hour, it fills the principal's table of 1024 streams per topic (the user guide says what then).", appendLines},
 		{"read", "", onClient, "Print records from a central sequence. A range the relay no longer has is an error that names it.", read},
 		{"tail", "", onClient, "Print records as they arrive, until interrupted. With -consumer, read as that consumer and commit each record once it is printed.", tail},
 		{"stat", "", onClient, "Print a topic's head, first retained sequence, size and holes.", stat},

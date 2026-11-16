@@ -26,7 +26,7 @@ quill-relay topics -identity FILE [-relay URL]
 
 #### `append`
 
-Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable.
+Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable. A trailing carriage return is removed from each line, and a blank line is an empty record. Every invocation is a new stream: run from cron many times an hour, it fills the principal's table of 1024 streams per topic (the user guide says what then).
 
 ```
 quill-relay append -identity FILE -topic TOPIC [-relay URL] [FILE]
