@@ -243,13 +243,31 @@ func (s *Shipper) Run(ctx context.Context) error {
 		return err
 	}
 	lastLine := s.cfg.now()
+	progress := func(now time.Time) {
+		lastLine = now
+		st := s.Stat()
+		lag, _ := s.consumer.Lag()
+		s.log.Info("shipping", "offset", st.Offset, "lag", lag, "shipped", st.Shipped, "duplicates", st.Duplicates, "gaps", st.Gaps, "retries", st.Retries)
+	}
 	var batch []client.StreamRecord
 	for {
-		recs, err := s.consumer.ReadWait(ctx, 0)
+		// An idle shipper has no acknowledgement to write its progress line after, so
+		// the wait for records ends when the line is due (decision 60). The least wait
+		// is a millisecond, so that a line that is late cannot make this a loop.
+		wait := max(s.cfg.progress-s.cfg.now().Sub(lastLine), time.Millisecond)
+		wctx, stop := context.WithTimeout(ctx, wait)
+		recs, err := s.consumer.ReadWait(wctx, 0)
+		stop()
 		var gap *quill.GapError
 		switch {
 		case ctx.Err() != nil:
 			return nil
+		case errors.Is(err, context.DeadlineExceeded):
+			// ctx is live, so this is wctx: nothing came for a progress interval.
+			if now := s.cfg.now(); now.Sub(lastLine) >= s.cfg.progress {
+				progress(now)
+			}
+			continue
 		case errors.As(err, &gap):
 			// The edge deleted records before they were shipped: its caps, or
 			// ConsumerTTL, overrode the consumer's protection (G5). It is said
@@ -304,12 +322,9 @@ func (s *Shipper) Run(ctx context.Context) error {
 		s.stat.Shipped += ack.Accepted
 		s.stat.Duplicates += ack.Duplicates
 		s.stat.Offset = last + 1
-		st := s.stat
 		s.mu.Unlock()
 		if now := s.cfg.now(); now.Sub(lastLine) >= s.cfg.progress {
-			lastLine = now
-			lag, _ := s.consumer.Lag()
-			s.log.Info("shipping", "offset", st.Offset, "lag", lag, "shipped", st.Shipped, "duplicates", st.Duplicates, "gaps", st.Gaps, "retries", st.Retries)
+			progress(now)
 		}
 	}
 }
