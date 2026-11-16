@@ -316,7 +316,11 @@ checkpoints them every ten seconds, and after a crash rebuilds them from the che
 ### Backing up and restoring a relay
 
 - **Restore the root directory as a whole**, the topic logs and `.relay/` together. Records acknowledged after
-  the backup are gone; their senders' next records show as stream gaps.
+  the backup are gone from the relay. A shipper that finds the relay's mark below its own offset ships the
+  records again from the mark, as long as the edge log still holds them (what the edge has deleted since is a
+  gap, reported at both ends). A direct producer has nothing to resend: its next records show as stream gaps.
+  A stream the relay has forgotten altogether (the backup is older than the stream) is not resent, because
+  shipping it all again could store records twice; reset it (`quill-ship reset`) if you want that.
 - If you restore **only a topic's log**, delete `.relay/<topic>.checkpoint` with it. (The relay ignores a
   checkpoint that is ahead of its log, so this is a precaution, not a requirement.)
 - A consumer whose offset is ahead of a restored log is refused until it is set back:

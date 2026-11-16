@@ -108,6 +108,11 @@ type Shipper struct {
 	consumer *quill.Consumer
 	stream   *client.Stream
 
+	// resendFrom is where rewound found the relay's mark to be below this
+	// shipper's offset (the relay was restored from an older backup): the first
+	// sequence the relay lacks. Zero when it did not. Run applies it; Reset ignores it.
+	resendFrom uint64
+
 	mu   sync.Mutex
 	stat Stat
 	warn logbudget.Budget // a retry is logged once a minute
@@ -184,6 +189,7 @@ func (s *Shipper) Close() error {
 // head, or if the log has a record at the mark that is not the one the relay
 // stored there. It returns nil when neither holds, or neither can be told.
 func (s *Shipper) rewound(ctx context.Context) error {
+	s.resendFrom = 0
 	st, err := s.stream.State(ctx)
 	if err != nil {
 		return err
@@ -199,10 +205,15 @@ func (s *Shipper) rewound(ctx context.Context) error {
 		return &RewoundError{RelayHWM: st.HWM, EdgeHead: head}
 	}
 	if offset := s.consumer.Offset(); offset > st.HWM+1 {
-		// The other way round: the relay has forgotten records this log had
-		// acknowledged. Nothing is resent, and the relay will record the gap.
-		s.log.Warn("the relay's mark is below this shipper's offset: the relay lost records it had acknowledged, or forgot the stream",
+		// The other way round: the relay holds less than this log shipped, as a
+		// relay restored from an older backup does (decision 93). The edge may
+		// still hold what the relay lost, and the relay stores by its mark, so Run
+		// ships again from the mark. What the edge has since deleted is a gap, as
+		// ever. A stream the relay does not know (above) is a different case and
+		// is left alone: shipping it all again could store records twice.
+		s.log.Warn("the relay's mark is below this shipper's offset: the relay lost records it had acknowledged; they are shipped again from the mark if the edge still holds them",
 			"relay_hwm", st.HWM, "offset", offset)
+		s.resendFrom = st.HWM + 1
 	}
 	if st.HasSum && st.HWM > 0 {
 		if recs, err := s.reader.Read(st.HWM, 1); err == nil && len(recs) == 1 && recs[0].Seq == st.HWM &&
@@ -258,6 +269,16 @@ func (s *Shipper) Run(ctx context.Context) error {
 		return &edgeError{err}
 	} else if off := s.consumer.Offset(); off > head+1 {
 		return fmt.Errorf("ship: consumer %s is at %d and the edge log's head is %d; reset it first: %w", s.cfg.Consumer, off, head, quill.ErrAhead)
+	}
+	if from := s.resendFrom; from > 0 && from < s.consumer.Offset() {
+		off := s.consumer.Offset()
+		if err := s.consumer.Commit(from); err != nil {
+			return fmt.Errorf("ship: take the consumer back to %d to ship again what the relay lost: %w", from, err)
+		}
+		s.mu.Lock()
+		s.stat.Offset = from
+		s.mu.Unlock()
+		s.log.Warn("shipping again from the relay's mark", "from", from, "was", off, "records", off-from)
 	}
 	lastLine := s.cfg.now()
 	progress := func(now time.Time) {
