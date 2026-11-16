@@ -180,7 +180,7 @@ func (s *Shipper) rewound(ctx context.Context) error {
 	}
 	head, err := s.reader.Head()
 	if err != nil {
-		return err
+		return &edgeError{err}
 	}
 	if !st.Known {
 		return nil
@@ -203,12 +203,20 @@ func (s *Shipper) rewound(ctx context.Context) error {
 	return nil
 }
 
+// edgeError is a failure to read the edge log. Nothing the relay does changes
+// it, so check does not retry it.
+type edgeError struct{ err error }
+
+func (e *edgeError) Error() string { return "ship: read the edge log: " + e.err.Error() }
+func (e *edgeError) Unwrap() error { return e.err }
+
 // check is rewound, retried while the relay cannot be asked.
 func (s *Shipper) check(ctx context.Context) error {
 	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 30*time.Second) {
 		err := s.rewound(ctx)
 		var se *client.StatusError
-		if err == nil || errors.Is(err, ErrRewound) || ctx.Err() != nil || (errors.As(err, &se) && se.Permanent()) {
+		var edge *edgeError
+		if err == nil || errors.Is(err, ErrRewound) || ctx.Err() != nil || errors.As(err, &edge) || (errors.As(err, &se) && se.Permanent()) {
 			return err
 		}
 		s.retrying(err, wait)
