@@ -2,7 +2,10 @@ package client
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -46,5 +49,37 @@ func TestStreamAppendNamesARecordTooLargeForOneRequest(t *testing.T) {
 		if r.first > 3 {
 			t.Fatalf("a record after the one that is too large was sent: %+v", s.seen())
 		}
+	}
+}
+
+// State asks for one stream by id and must not act on the state of another.
+func TestStreamStateRefusesAnAnswerForAnotherStream(t *testing.T) {
+	var answer string
+	ts := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, answer)
+	}))
+	c := dial(t, ts, nil)
+	id11, id12 := envelope.StreamID{11}, envelope.StreamID{12}
+	st := c.Stream(testTopic, id11)
+	mine, other := hex.EncodeToString(id11[:]), hex.EncodeToString(id12[:])
+
+	answer = `{"streams":[{"id":"` + mine + `","hwm":7,"last_central":9,"last_seen":1}]}`
+	if got, err := st.State(context.Background()); err != nil || !got.Known || got.HWM != 7 {
+		t.Fatalf("the answer for the stream asked about: %+v, %v", got, err)
+	}
+	for name, body := range map[string]string{
+		"another stream":          `{"streams":[{"id":"` + other + `","hwm":7,"last_central":9,"last_seen":1}]}`,
+		"two streams":             `{"streams":[{"id":"` + mine + `","hwm":7},{"id":"` + other + `","hwm":8}]}`,
+		"an id that is not a hex": `{"streams":[{"id":"nope","hwm":7}]}`,
+	} {
+		answer = body
+		if got, err := st.State(context.Background()); err == nil || got.Known {
+			t.Errorf("%s: State = %+v, %v; want an error and no state", name, got, err)
+		}
+	}
+	answer = `{"streams":[]}`
+	if got, err := st.State(context.Background()); err != nil || got.Known {
+		t.Errorf("no streams: %+v, %v; want unknown and no error", got, err)
 	}
 }

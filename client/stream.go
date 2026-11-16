@@ -147,6 +147,12 @@ func (s *Stream) State(ctx context.Context) (StreamState, error) {
 	if err != nil || len(resp.Streams) == 0 {
 		return StreamState{}, err
 	}
+	// The relay was asked for one stream by id: what it answers for another is
+	// not this stream's state, and acting on it (the shipper compares the mark with
+	// its offset) could skip or resend records.
+	if want := hex.EncodeToString(s.id[:]); len(resp.Streams) != 1 || resp.Streams[0].ID != want {
+		return StreamState{}, fmt.Errorf("relay: asked for stream %s, answered with %d streams, the first %q", want, len(resp.Streams), resp.Streams[0].ID)
+	}
 	st := StreamState{Known: true, HWM: resp.Streams[0].HWM}
 	st.LastSum, st.HasSum = wire.ParseSum(resp.Streams[0].LastSum)
 	return st, nil
