@@ -109,6 +109,7 @@ type Producer struct {
 	closing bool          // Close was called
 	limit   int           // records per request after a 413 halved it; 0 is no limit
 	slow    slowLimit     // records per request after a timeout halved it; it grows back
+	gaps    uint64        // acknowledgements that reported a gap
 	changed chan struct{} // closed and replaced whenever acked, err or failing change
 }
 
@@ -166,6 +167,17 @@ func (c *Client) retire(p *Producer) {
 			c.dropped++
 		}
 	}
+}
+
+// Gaps returns how many acknowledgements have reported a gap: stream sequences the
+// relay never received before the first record it stored from a request. A Producer
+// sends each record only after every one before it was acknowledged, so a gap says
+// the relay lost records it had acknowledged as durable. The Producer has logged
+// each at Error through the client's Logger; delivery goes on as it did.
+func (p *Producer) Gaps() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.gaps
 }
 
 // StreamID returns the producer's stream ID.
@@ -437,7 +449,7 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 	}
 	p.mu.Unlock()
 
-	_, err = p.c.postAppend(p.ctx, p.topic, body, first, n)
+	ack, err := p.c.postAppend(p.ctx, p.topic, body, first, n)
 	var se *StatusError
 	if errors.As(err, &se) {
 		if se.Status == http.StatusRequestEntityTooLarge && n > 1 {
@@ -462,7 +474,17 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 	if err != nil {
 		return 0, false, err
 	}
+	if ack.Gap > 0 {
+		// The records are stored, but the relay never received the sequences just before
+		// them, which this Producer had been told were durable. Said before the
+		// acknowledgement is applied, so that a Sync that returns has it in the log.
+		p.c.opt.Logger.Error("the relay reports a gap before records of a producer's stream: records it acknowledged earlier are missing",
+			"topic", p.topic, "stream", fmt.Sprintf("%x", p.id), "gap", ack.Gap, "before", first+ack.Duplicates, "hwm", ack.HWM)
+	}
 	p.mu.Lock()
+	if ack.Gap > 0 {
+		p.gaps++
+	}
 	p.slow.answered(n, p.c.opt.MaxBatchBytes)
 	for i := range p.recs[:n] {
 		p.bytes -= len(p.recs[i].payload) + recordOverhead

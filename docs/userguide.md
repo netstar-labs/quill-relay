@@ -175,6 +175,11 @@ What to know:
   buffers nothing: the caller decides what to drop or when to try again.
 - Each `Producer` is one **stream**. Within a stream the relay stores records in the order they were
   appended, each once. `Client.Topic` returns the same `Producer` for a topic until it stops for good (below).
+- **An acknowledgement that reports a gap is an error to look at.** A producer sends a record only after every
+  one before it was acknowledged, so a gap in an acknowledgement (sequences the relay says it never received)
+  means the relay lost records it had acknowledged as durable, for instance a log restored from a backup. The
+  producer logs it at `Error` through the client's `Logger`, and `Producer.Gaps()` counts them. Delivery goes on
+  as before.
 - **A record must fit one request.** `Append` refuses a record whose payload, with 16 bytes of framing, is
   more than `MaxBatchBytes` (1 MiB by default) with `ErrTooLarge`, naming the size and the limit. Nothing is
   buffered, the record takes no sequence, and the producer carries on. Raise `MaxBatchBytes`, or split the

@@ -42,7 +42,8 @@ type Options struct {
 	// one in the key file. Any other scheme is refused: there is no plaintext
 	// mode.
 	Endpoint string
-	// Logger is told when the relay's keys change. Nil discards.
+	// Logger is told when the relay's keys change, and, at Error, when a
+	// Producer's acknowledgement reports a gap (see Producer.Gaps). Nil discards.
 	Logger *slog.Logger
 	// MaxBufferBytes bounds the records a Producer holds that the relay has
 	// not acknowledged (16 MiB). They are in memory only: a process that dies
