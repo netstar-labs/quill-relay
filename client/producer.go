@@ -38,7 +38,7 @@ func batchLen(count, limit, maxBytes int, payload func(i int) int) int {
 
 // slowLimit is the batch size a request that timed out teaches. A link too slow
 // to carry a full batch in RequestTimeout never answers it, however often it is
-// sent again, so the batch is halved and sent again at once. The relay stores
+// sent again (a timeout before the connection was made is not that: see timedOut), so the batch is halved and sent again at once. The relay stores
 // each sequence once, so a halved batch whose records the timed-out request had
 // stored is acknowledged as duplicates. It is kept apart from the limit a 413
 // sets, which is the relay's refusal and sticks: this is a spell of the link and
@@ -406,7 +406,7 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 		}
 		return se.RetryAfter, false, se
 	}
-	if errors.Is(err, context.DeadlineExceeded) && n > 1 {
+	if timedOut(err) && n > 1 {
 		// The request's own timeout (p.ctx has no deadline): the link did not carry
 		// n records in RequestTimeout. Halve the batch, as for a 413. The records
 		// are still unacknowledged, so the Producer is failing until one is.

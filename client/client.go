@@ -17,9 +17,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
@@ -358,6 +360,22 @@ func (c *Client) Topics() ([]string, error) {
 	return resp.Topics, err
 }
 
+// notConnected is the error of a request that failed before it had a connection: in
+// the dial, the TLS handshake or the wait for one. That says the relay is not
+// reachable, and nothing of what the link carries.
+type notConnected struct{ error }
+
+func (e notConnected) Unwrap() error { return e.error }
+
+// timedOut reports whether err is a request that timed out on a connection it had
+// made: the link did not carry the request and its answer in RequestTimeout. A
+// dial that times out is a context.DeadlineExceeded to errors.Is as well, but a
+// smaller request would not have been connected any sooner.
+func timedOut(err error) bool {
+	var nc notConnected
+	return errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &nc)
+}
+
 // postAppend sends one append request, already encoded, carrying n records
 // from stream sequence first, and returns its ack. A refusal is a *StatusError.
 // A 200 whose body is not an ack of exactly this request acknowledges nothing,
@@ -365,6 +383,8 @@ func (c *Client) Topics() ([]string, error) {
 func (c *Client) postAppend(ctx context.Context, topic string, body []byte, first uint64, n int) (wire.Ack, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.opt.RequestTimeout)
 	defer cancel()
+	var connected atomic.Bool // the hook runs on the transport's goroutine
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/topics/"+url.PathEscape(topic)+"/append", bytes.NewReader(body))
 	if err != nil {
 		return wire.Ack{}, err
@@ -372,6 +392,9 @@ func (c *Client) postAppend(ctx context.Context, topic string, body []byte, firs
 	req.Header.Set("Content-Type", "application/octet-stream")
 	answer, err := c.do(req, wire.MaxErrorBody)
 	if err != nil {
+		if !connected.Load() {
+			err = notConnected{err}
+		}
 		return wire.Ack{}, err
 	}
 	ack, err := wire.DecodeAck(answer)

@@ -92,7 +92,7 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 		if ctx.Err() != nil {
 			return total, ctx.Err()
 		}
-		if errors.Is(err, context.DeadlineExceeded) && n > 1 {
+		if timedOut(err) && n > 1 {
 			// The caller's context is live, so this is the request's own timeout:
 			// the link did not carry n records in RequestTimeout, and sending them
 			// again would take as long. The request may have been stored; the
