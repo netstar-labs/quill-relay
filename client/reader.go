@@ -151,6 +151,7 @@ func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *
 
 // follow yields records from *cursor on, advancing it. With wait it never ends
 // by itself; without, it ends at the head as it was when the call began.
+// A record below *cursor, which the relay was not asked for, ends it with an error.
 func (r *Reader) follow(ctx context.Context, cursor *uint64, wait bool, lease *Consumer) iter.Seq2[Record, error] {
 	return func(yield func(Record, error) bool) {
 		var head uint64
@@ -180,6 +181,13 @@ func (r *Reader) follow(ctx context.Context, cursor *uint64, wait bool, lease *C
 				return // retention took the rest since Head was read
 			}
 			for _, rec := range recs {
+				if rec.Seq < *cursor {
+					// The relay was asked for records from *cursor on. Passing this one on
+					// would move the cursor back, and a relay that kept on answering so
+					// would keep the sequence going for ever.
+					yield(Record{}, unusable(fmt.Errorf("record %d, below the position %d asked for", rec.Seq, *cursor)))
+					return
+				}
 				if !wait && rec.Seq > head {
 					return
 				}
