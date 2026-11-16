@@ -51,6 +51,44 @@ Not read by anyone in either pass, as far as the reports say: `client/producer.g
 - **S8: leave** (decision 69 is the rule). **F48: leave and document** (a woken read can be refused as principal-busy; the client retries). **R2: no change.**
 - **E1** done (`State` refuses an answer for another stream). **E2, E3, E5, E6: leave.** **E4** done (`GOMEMLIMIT` in the user guide). **C5** done (a reload names every setting that changes only at a restart). **C4** done.
 
+## The third pass (2026-11-16): the enrolment command and the producer
+
+Two more report-only auditors, on what neither earlier pass read: `cmd/quill-relay` with the enrolment and rotation client functions and the key-file handling; `client/producer.go`, `client.go`, `reader.go`, `consumer.go` and `envelope/`. Each candidate was reproduced by its auditor with a failing test, and again by the fixer before anything changed (no skeptic pass this time: a fixer that cannot reproduce a candidate changes nothing). Both reports found no key material in an output, no way for a missing or wrongly-moded key to become a new identity, and, for the producer, exactly-once and in-order delivery, the `Close` count and goroutine lifetime sound under late answers, stored-but-unanswered requests and `-race`.
+
+| Id | Area | Claim | Status |
+|---|---|---|---|
+| CLI-F1 | `enrol` | A `-root` that exists but is not a relay's root gets a phantom bindings store; `bind` and `issue` report success | **Fixed**: all four verbs refuse a root with no `.relay` (the quickstart now waits for it) |
+| CLI-F2 | `append` | A failed `append` stores the records before the failure and does not say how many | **Fixed**: it syncs what it buffered and names the count and the stream |
+| CLI-F3 | `append` | A trailing CR is stripped from each line; blank lines are stored as empty records | Documented, not changed |
+| CLI-F4 | keys | A principal named by 64 hex digits can be issued tokens but not revoked by name | **Fixed**: issue and bind refuse such a name |
+| CLI-F5 | `rotate` | On a symlinked key file the link is replaced and the target keeps the old key | **Fixed**: the target is changed and the link survives |
+| CLI-F8 | `enrol` | A failure inside the TLS handshake keeps the key file and says the relay may hold the key | **Fixed** conservatively (only when the handshake failed and nothing of the request was written) |
+| CLI-F9 | `enrol issue` | `-key` accepts a client's key file | **Fixed** |
+| CLI-F10 | the command | A key file that cannot be saved when the relay announces its next key is reported nowhere, and the client is locked out later | **Fixed**: client warnings go to stderr (`verb.run` gained a stderr parameter) |
+| | docs | The one-time token is shown in argv; `append` is one stream per invocation | **Fixed** in the docs |
+| | | `-by` defaults to `$USER`; some verbs are not interruptible for 30 s; `read` and `tail` differ on Ctrl-C | Not changed |
+| P-F1 | producer | `Close` does not wake a sleeping backoff, so a relay that came back is not tried before `CloseTimeout` and the buffered records are lost | **Fixed** (the data-loss one of the pass) |
+| P-F2 | server and client | A slow upload cut by the relay's `ReadTimeout` is answered 400, which the client treats as permanent and the Producer stops for good | **Open, for the owner** (below) |
+| P-F3 | producer | One record over the relay's body limit stops the Producer for good and `Topic` keeps returning it | **Fixed in part**: `Topic` replaces a stopped Producer by a new one on a new stream. A refusal of any record over `MaxBatchBytes` at `Append` was also made and **taken back**: the default batch is 1 MiB and the relay takes 4 MiB, so it would have refused records the relay accepts |
+| P-F4 | producer | An ack's `Gap` is discarded | **Fixed**: logged at Error, counted in `Producer.Gaps()` |
+| P-F5 | client | `Client.Close` closes producers one after another | **Fixed**: together |
+| P-F6, P-F7 | producer, stream | After a timeout the halved batch waited out the backoff; a dial timeout counted as a slow link | **Fixed** (decision 92 as written) |
+| P-F8 | producer | `Append` can block up to `RequestTimeout` against a relay that never answers | Documented |
+| P-F9, P-F10, P-F11 | consumer, client | `Consumer.Close` waits for a renewal; a huge `Retry-After` is taken as none; `Close` after a permanent error omits the undelivered count | **Fixed** |
+| P-H1 to H4 | client | An ack whose counts wrap; a lease TTL of 0 or overflow makes a 1 ms renew loop; a relay answering a sequence below the cursor loops `Records`; an empty answer to a long poll is polled again at once | **Fixed** (the TTL is bounded by a default and a cap, not the 1 s floor first asked for: the existing lease tests use 300 ms) |
+
+**P-F2 needs your decision.** The relay's `readBody` answers a body that could not be read (its own `ReadTimeout` firing on a slow upload) with 400 `malformed`, which is a 4xx and so permanent to every client. Decision 20 says a transient condition is never a 4xx. The fix changes the status table: a new answer (408, or a 503 with `Retry-After`) and a client that retries it. It is outside what you accepted, and it is a change to a frozen table, so I have not made it. It needs the client's `RequestTimeout` raised above the relay's `ReadTimeout` (default 2 minutes against 30 s) or the relay's lowered to show, so at the defaults it does not occur. Recommendation: a 408 `request_timeout`, retried by the client.
+
+## The ten-minute fuzz run
+
+`hack/fuzz.sh` with `FUZZTIME=10m` over the eight targets (the gate runs 20 s each): seven ran their ten minutes clean (`envelope` `FuzzDecode`, `keys` `FuzzParseToken`, and the wire `FuzzDecodeControl`, `FuzzDecodeAppendRequest`, `FuzzDecodeAck`, `FuzzDecodeFrames`, `FuzzDecodeCheckpoint`; the script keeps a passing target's output only when it fails, so their execution counts were not kept). **`FuzzDecodeError` failed after 241 s**: a body whose `code` was 650 bytes of `&` decoded, but its re-encoding (every `&` is escaped to six bytes) was over `MaxErrorBody`, so what `DecodeError` accepted did not re-encode to something that decodes, against the rule at the top of `protocol.md`. It is not reachable from the relay (its codes are fixed short tokens) but it is the decoder accepting what it should refuse. Fixed: a code is at most 64 bytes (decoder refuses more, encoder cuts, `protocol.md` says so); the failing input is kept as a regression file and a unit test. The target was then fuzzed again for ten minutes: it passed, 154,100,550 executions in 10 minutes.
+
+## The live tier's flakes, resolved as far as they can be
+
+- **The restore scenario (`quill-ship reset … has no quill.tail`).** My first explanation, a rename over `quill.tail` that the bind mount does not make atomic, is **wrong**: a writer renaming over a file in a loop in a container, with one reader inside it and one on the host, saw it missing 0 times in 20,000 and in 2.7 million checks. What the failed run's own logs did show is a real harness race: the edge writer, held down for the restore, had been started during it (`open …/quill.lock: no such file`), because a supervisor that has just looked at its hold flag can start the program after the kill found nothing. `down` now looks again and kills what was started, and a failed reset prints the directory. After that, **20 consecutive full live-tier runs passed.** That is evidence, not proof: at the earlier rate (one in ten) the chance of 20 clean runs is about 12%.
+- **The other two messages** (the probe that could not see a running program, and the dial that was not refused in 20 s) did not recur in those 20 runs or in the 10 before them; the probe now fails loudly on a probe error and looks for five seconds, so a recurrence will say what it was. Decision 84 stays as it is.
+- **`TestGapsOverTheWire`** (`quill: corrupt log` under load, once) is **not resolved**: about 120 further runs in isolation and under artificial CPU load (load average 8 and more) did not repeat it. The test now prints the segments and the tail before it removes one, so a recurrence is explained.
+
 ## Evidence for the tree that was tagged
 
 - Full gate (`FUZZTIME=20s hack/gate.sh`): green on the final commit, and on each batch before it was merged. It failed once on the last batch (the client test noted under Open) and passed twice on the same tree afterwards.
