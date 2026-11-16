@@ -113,12 +113,19 @@ type Producer struct {
 }
 
 // Topic returns the Producer for a topic, creating it on the first call. A
-// Client has one Producer, and so one stream, per topic.
+// Client has one Producer, and so one stream, per topic, until that Producer
+// stops with an error no retry can change (the relay refused it for good): Topic
+// then returns a new Producer, on a new stream, and the old one stays as it was,
+// unusable, with the error that stopped it. Close of the Client reports that error
+// too.
 func (c *Client) Topic(name string) *Producer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if p := c.producers[name]; p != nil {
-		return p
+		if !p.stopped() {
+			return p
+		}
+		c.retire(p)
 	}
 	p := &Producer{c: c, topic: name, next: 1, wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
@@ -138,6 +145,29 @@ func (c *Client) Topic(name string) *Producer {
 	return p
 }
 
+// stopped reports whether the Producer has stopped with an error that no retry
+// can change. Only a Producer that was made to run can be in that state: one made
+// closed or with a bad name is never handed out twice.
+func (p *Producer) stopped() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err != nil
+}
+
+// retire closes a Producer that has stopped, and keeps the error that Close of it
+// gives, for Close of the Client. The caller holds c.mu. The sender has stopped or
+// is about to, so Close does not wait for long, and the old Producer is left
+// closed: Append and Sync on it return the error that stopped it, as before.
+func (c *Client) retire(p *Producer) {
+	if err := p.Close(); err != nil {
+		if len(c.retired) < maxRetired {
+			c.retired = append(c.retired, fmt.Errorf("topic %s: %w", p.topic, err))
+		} else {
+			c.dropped++
+		}
+	}
+}
+
 // StreamID returns the producer's stream ID.
 func (p *Producer) StreamID() envelope.StreamID { return p.id }
 
@@ -154,10 +184,17 @@ func (p *Producer) Append(payload []byte) (uint64, error) {
 func (p *Producer) AppendBatch(payloads [][]byte) (uint64, error) {
 	size := 0
 	for _, pl := range payloads {
-		size += len(pl) + recordOverhead
+		n := len(pl) + recordOverhead
+		if n > p.c.opt.MaxBatchBytes {
+			// A request carries at least one record, however large, and the relay
+			// refuses one it cannot take for good: that would stop the stream.
+			return 0, fmt.Errorf("%w: a record of %d bytes, %d bytes with its framing, is more than one request can carry: MaxBatchBytes is %d",
+				ErrTooLarge, len(pl), n, p.c.opt.MaxBatchBytes)
+		}
+		size += n
 	}
 	if size > p.c.opt.MaxBufferBytes {
-		return 0, fmt.Errorf("%w: %d bytes", ErrTooLarge, size)
+		return 0, fmt.Errorf("%w: %d bytes of records, and MaxBufferBytes is %d", ErrTooLarge, size, p.c.opt.MaxBufferBytes)
 	}
 	p.mu.Lock()
 	for {

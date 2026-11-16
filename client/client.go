@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -53,8 +54,10 @@ type Options struct {
 	// FlushInterval is the longest a buffered record waits to be sent (250 ms).
 	FlushInterval time.Duration
 	// MaxBatchBytes bounds one request's records (1 MiB), well under a relay's
-	// default body limit of 4 MiB. A relay that answers 413 makes the Producer
-	// halve its batches, whatever this says.
+	// default body limit of 4 MiB, and so the largest record a Producer takes: a
+	// payload and its 16 bytes of framing over it are refused by Append with
+	// ErrTooLarge. A relay that answers 413 makes the Producer halve its batches,
+	// whatever this says.
 	MaxBatchBytes int
 	// RequestTimeout bounds one request, from sending it to reading the answer (30 s).
 	RequestTimeout time.Duration
@@ -91,8 +94,10 @@ var (
 	// ErrBackpressure reports a full buffer while the relay is not taking
 	// records. Nothing was buffered; the caller decides what to drop or when to try again.
 	ErrBackpressure = errors.New("relay client: buffer full and the relay is not acknowledging")
-	// ErrTooLarge reports a record or batch that can never fit the buffer.
-	ErrTooLarge = errors.New("relay client: larger than MaxBufferBytes")
+	// ErrTooLarge reports what a Producer can never take: a batch that cannot fit
+	// the buffer (MaxBufferBytes), or a record that cannot go in one request
+	// (MaxBatchBytes). It is refused where it is appended, and the Producer goes on.
+	ErrTooLarge = errors.New("relay client: too large")
 	// ErrClosed reports a call on a closed Producer or Client.
 	ErrClosed = errors.New("relay client: closed")
 	// ErrNotAppended reports a Sync of a sequence Append has not returned.
@@ -152,7 +157,12 @@ type Client struct {
 	mu        sync.Mutex
 	producers map[string]*Producer
 	closed    bool
+	retired   []error // how the Producers Topic replaced had stopped, for Close
+	dropped   int     // retired Producers beyond maxRetired, whose errors are not kept
 }
+
+// maxRetired bounds what a Client keeps of the Producers Topic replaced.
+const maxRetired = 16
 
 // Dial reads the key file, checks the options and returns a Client. It does
 // not connect: the first request does.
@@ -227,8 +237,11 @@ func (c *Client) Close() error {
 	c.closed = true
 	producers := c.producers
 	c.producers = nil
+	errs := slices.Clone(c.retired)
+	if c.dropped > 0 {
+		errs = append(errs, fmt.Errorf("%d more producers had stopped with an error no retry can change", c.dropped))
+	}
 	c.mu.Unlock()
-	var errs []error
 	for _, p := range producers {
 		if err := p.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("topic %s: %w", p.topic, err))
