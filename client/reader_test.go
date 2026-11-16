@@ -178,23 +178,36 @@ func TestGapsOverTheWire(t *testing.T) {
 	}
 
 	// A hole: a sealed segment in the middle goes missing while the relay is down.
+	// The segment that goes is one holding records with another holding records on
+	// each side of it: the size cap deletes the oldest segments as it goes, so how many
+	// are left varies, and the newest file is empty when a segment has just rolled. A
+	// gate run met 'the last valid sequence is 1900 but quill.tail says 2000 is
+	// durable' when the file at len/2 was the last one with records: that loses the
+	// tail, which quill rightly calls a corrupt log, not a hole.
 	r.stop(t)
 	segments, err := filepath.Glob(filepath.Join(r.root, testTopic, "*.log"))
-	if err != nil || len(segments) < 4 {
-		t.Fatalf("segments: %v, %v", segments, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	slices.Sort(segments)
-	// What was on disk when the middle segment went, for the message of a failure:
-	// one gate run, under load, met "the last valid sequence is 1900 but quill.tail
-	// says 2000 is durable" here and could not be repeated (90 runs since).
+	var full []string // the segments that hold records
 	var onDisk []string
 	for _, sg := range segments {
-		fi, _ := os.Stat(sg)
+		fi, err := os.Stat(sg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		onDisk = append(onDisk, fmt.Sprintf("%s %d", filepath.Base(sg), fi.Size()))
+		if fi.Size() > 0 {
+			full = append(full, sg)
+		}
 	}
 	tail, _ := os.ReadFile(filepath.Join(r.root, testTopic, "quill.tail"))
-	t.Logf("segments before the removal of #%d: %v; quill.tail %s", len(segments)/2, onDisk, tail)
-	if err := os.Remove(segments[len(segments)/2]); err != nil {
+	t.Logf("segments before the removal: %v; quill.tail %s", onDisk, tail)
+	if len(full) < 3 {
+		t.Fatalf("%d segments hold records, want at least 3 to take one from the middle of: %v", len(full), onDisk)
+	}
+	if err := os.Remove(full[len(full)/2]); err != nil {
 		t.Fatal(err)
 	}
 	r.start(t)
