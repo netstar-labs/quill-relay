@@ -8,9 +8,8 @@ package streams
 
 import (
 	"bytes"
-	"cmp"
+	"maps"
 	"slices"
-	"strings"
 
 	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/internal/wire"
@@ -128,8 +127,13 @@ func (t *Table) Advance(principal string, id envelope.StreamID, first uint64, n 
 // every stream unused for ttlSeconds at now. The checkpoint shares nothing
 // with the table.
 func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int64) wire.Checkpoint {
-	c := wire.Checkpoint{LogID: logID, CentralSeq: centralSeq, IncompleteAt: t.IncompleteAt}
-	for principal, of := range t.byPrincipal {
+	c := wire.Checkpoint{LogID: logID, CentralSeq: centralSeq, IncompleteAt: t.IncompleteAt, Streams: make([]wire.Stream, 0, t.n)}
+	// Principals in order and, within one, the streams in ID order, sorted as pointers: the
+	// checkpoint is in (principal, ID) order without one sort over every stream.
+	var live []*Stream
+	for _, principal := range slices.Sorted(maps.Keys(t.byPrincipal)) {
+		of := t.byPrincipal[principal]
+		live = live[:0]
 		for id, s := range of {
 			if now-s.used >= ttlSeconds {
 				delete(of, id)
@@ -137,6 +141,10 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 				t.Expired++
 				continue
 			}
+			live = append(live, s)
+		}
+		slices.SortFunc(live, func(a, b *Stream) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+		for _, s := range live {
 			cp := s.Stream
 			cp.Gaps = slices.Clone(s.Gaps)
 			c.Streams = append(c.Streams, cp)
@@ -145,9 +153,6 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 			delete(t.byPrincipal, principal)
 		}
 	}
-	slices.SortFunc(c.Streams, func(a, b wire.Stream) int {
-		return cmp.Or(strings.Compare(a.Principal, b.Principal), bytes.Compare(a.ID[:], b.ID[:]))
-	})
 	return c
 }
 
