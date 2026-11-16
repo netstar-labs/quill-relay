@@ -328,7 +328,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.enrol_attempts` | integer | Enrolment attempts a minute, in all (60). |
 | `limits.enrol_attempts_per_address` | integer | Enrolment attempts a minute from one source address (5). |
 | `limits.read_records` | integer | The most records in one read (10000). |
-| `limits.read_bytes` | integer | The size after which a read's answer stops (4 MiB). |
+| `limits.read_bytes` | integer | The size a read's answer stays within, except that its first record is always returned (4 MiB). |
 | `limits.wait` | duration | The longest a read waits for records (30s). |
 | `limits.waiting` | integer | Reads waiting for records at once (256). |
 | `limits.waiting_per_principal` | integer | Reads of one principal waiting at once (16). |

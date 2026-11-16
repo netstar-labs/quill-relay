@@ -166,7 +166,7 @@ Worked example: the two envelopes above at central 1000 (time 1700000001) and 10
 |---|---|
 | `from` | The first central sequence wanted, from 1. Required |
 | `limit` | The most records to return. Absent or 0: the relay's limit (10,000 by default) |
-| `max_bytes` | The answer stops once its frames reach this size, after at least one record. Absent: the relay's limit (4 MiB) |
+| `max_bytes` | The answer stops before the record that would take its frames past this size; the first record is always returned, whatever its size. Absent: the relay's limit (4 MiB) |
 | `wait` | Milliseconds to wait for a record at `from` if there is none. Absent or 0: do not wait |
 | `consumer` | The read is made under that consumer's lease, whose token is in the `Relay-Lease` header, and renews it |
 

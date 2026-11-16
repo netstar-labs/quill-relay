@@ -38,8 +38,8 @@ were replaced in phase 7 with quill-relay's own measurements, or removed (decisi
 - **Oracle tests with a positive control.** The test first rebuilds the vulnerable configuration and fails if it
   cannot reproduce the leak, so a probe that has gone blind cannot pass (verified). The same goes for
   golden-byte tests of every format and a fault seam under storage (verified; reported to have raised its handler's
-  coverage substantially). quill-relay was built on such a seam from phase 2: its `server` package is at 92% of
-  statements, and what is not covered is listed with the reason in `docs/audits/untestable-without-x.md`.
+  coverage substantially). quill-relay was built on such a seam from phase 2: its `server` package was at 92% of
+  statements (94.1% when measured again in the audit's second pass), and what is not covered is listed with the reason in `docs/audits/untestable-without-x.md`.
 - **The live topology tier**: one collector and 3 and 8 edges in containers, real kills, partitions and
   connection floods, every fault asserted in effect before recovery is claimed (reported). One sensor hides
   isolation bugs.

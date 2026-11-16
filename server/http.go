@@ -45,7 +45,7 @@ type Limits struct {
 	EnrolAttemptsPerAddress int
 
 	ReadRecords         int           // the most records in one read response (10,000); a larger limit is cut to it
-	ReadBytes           int           // the size after which a read response stops (4 MiB); a larger max_bytes is cut to it
+	ReadBytes           int           // the size a read response stays within, but for its first record (4 MiB); a larger max_bytes is cut to it
 	Wait                time.Duration // the longest a read waits for records (30 s); a longer wait is cut to it
 	Waiting             int           // reads waiting for records at once (256); over it is 503
 	WaitingPerPrincipal int           // reads of one principal waiting at once (16); over it is 429

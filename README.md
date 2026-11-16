@@ -6,8 +6,9 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
 
 > **Status: `v0.1.0`, built and audited.** All seven phases of the
 > [build prompt](docs/design/build-prompt.md) are done, every gate is green, and the adversarial audit has run:
-> 48 findings fixed, 2 deferred, 12 refuted ([the ledger](docs/audits/audit-findings.md), and what was left
-> open in [the followups](docs/audits/audit-followups.md)). The benchmark figures are from the build machine;
+> 48 findings fixed, 2 deferred (both fixed since), 12 refuted ([the ledger](docs/audits/audit-findings.md), and what was left
+> open in [the followups](docs/audits/audit-followups.md)); a second pass over the code the first did not read has
+> fixed six more and recorded the rest ([the second pass](docs/audits/audit-second-pass.md)). The benchmark figures are from the build machine;
 > the first run on a relay's own host is recorded beside them as it is made (decision 82).
 
 ```

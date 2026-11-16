@@ -265,7 +265,8 @@ Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on th
   records per request, not with requests per second from one sender. The measured figures are in
   [benchmark-baselines.md](audits/benchmark-baselines.md).
 - **Memory**: at the defaults, 256 requests of 4 MiB each can be held at once, 1 GiB in the worst case, plus
-  up to 8 MiB (a fixed figure, not tied to `body_bytes`) of unflushed records per topic. The relay's peak
+  up to 8 MiB (a fixed figure, not tied to `body_bytes`) of unflushed records per topic. A read's answer is
+  held to `limits.read_bytes` (4 MiB) in the same way. The relay's peak
   resident size in the measured runs was under 50 MB. Lower `limits.body_bytes` or `limits.concurrent` on a
   host that cannot spare 1 GiB.
 - **Concurrent requests**: each sender has one request in flight, so the relay refuses nothing while the senders

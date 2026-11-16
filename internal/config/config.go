@@ -73,7 +73,7 @@ type Limits struct {
 	EnrolAttempts           int      `json:"enrol_attempts" doc:"Enrolment attempts a minute, in all (60)."`
 	EnrolAttemptsPerAddress int      `json:"enrol_attempts_per_address" doc:"Enrolment attempts a minute from one source address (5)."`
 	ReadRecords             int      `json:"read_records" doc:"The most records in one read (10000)."`
-	ReadBytes               int      `json:"read_bytes" doc:"The size after which a read's answer stops (4 MiB)."`
+	ReadBytes               int      `json:"read_bytes" doc:"The size a read's answer stays within, except that its first record is always returned (4 MiB)."`
 	Wait                    Duration `json:"wait" doc:"The longest a read waits for records (30s)."`
 	Waiting                 int      `json:"waiting" doc:"Reads waiting for records at once (256)."`
 	WaitingPerPrincipal     int      `json:"waiting_per_principal" doc:"Reads of one principal waiting at once (16)."`
