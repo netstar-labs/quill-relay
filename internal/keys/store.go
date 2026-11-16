@@ -119,6 +119,11 @@ func OpenStore(dir string, grace time.Duration, now func() time.Time) (*Store, e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sn := s.load(); sn.err != nil {
+		// The store is not returned, so nobody will Close it: the file a refused
+		// read opened would stay open until the garbage collector found it.
+		if sn.file != nil {
+			sn.file.Close()
+		}
 		return nil, sn.err
 	}
 	return s, nil
