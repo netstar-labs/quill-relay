@@ -962,3 +962,37 @@ func TestATakeOnALogRetiredWhileItWaitedStoresNoLease(t *testing.T) {
 		t.Errorf("the take: %d %s, want 503 %s", a.status, a.body, wire.CodeReopening)
 	}
 }
+
+// register and delete of a consumer whose lease has passed its time, while its
+// timer has not run yet, end the lease first: the relay's own handle on the
+// consumer is closed, so they act on the consumer instead of meeting that handle.
+func TestRegisterAndDeleteEndALeasePastItsTimeBeforeItsTimerRuns(t *testing.T) {
+	for _, op := range []struct {
+		name, method, path string
+		body               any
+	}{
+		{"register", "POST", base + "/consumers/billing", wire.RegisterRequest{}},
+		{"delete", "DELETE", base + "/consumers/billing", nil},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			clock := newFakeClock()
+			cfg := testConfig(t)
+			cfg.now = clock.Now
+			cfg.Limits = Limits{Lease: time.Hour} // the real timer never fires in this test
+			s := start(t, cfg)
+			ts := serveHandler(t, s)
+			takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
+			clock.Advance(3600)
+			if status, _, out := rawCall(t, ts, op.method, op.path, "alice", "", op.body); status != 200 {
+				t.Fatalf("%s of a consumer whose lease ended a moment ago: %d %s", op.name, status, out)
+			}
+			tp := s.topic(testTopic)
+			tp.lmu.Lock()
+			left := tp.leases["billing"]
+			tp.lmu.Unlock()
+			if left != nil {
+				t.Fatal("the expired lease is still in the table")
+			}
+		})
+	}
+}

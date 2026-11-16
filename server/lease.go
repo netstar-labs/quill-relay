@@ -139,6 +139,7 @@ func consumerName(c *call) (string, error) {
 
 // handleLease serves POST …/consumers/{name}/lease: take, renew or release.
 func (s *Server) handleLease(c *call) error {
+	lim := s.limits() // one load: the lease's expiry and its timer come from the same value
 	name, err := consumerName(c)
 	if err != nil {
 		return err
@@ -207,8 +208,8 @@ func (s *Server) handleLease(c *call) error {
 			mine++
 		}
 	}
-	if mine >= s.limits().LeasesPerPrincipal {
-		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", s.limits().LeasesPerPrincipal)
+	if mine >= lim.LeasesPerPrincipal {
+		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", lim.LeasesPerPrincipal)
 	}
 	if err := t.roomForLocked(name); err != nil {
 		return err
@@ -219,8 +220,8 @@ func (s *Server) handleLease(c *call) error {
 	}
 	var raw [16]byte
 	rand.Read(raw[:])
-	l := &lease{principal: c.principal, token: hex.EncodeToString(raw[:]), expires: now.Add(s.limits().Lease), consumer: consumer}
-	l.timer = time.AfterFunc(s.limits().Lease, func() { t.expire(name, l) })
+	l := &lease{principal: c.principal, token: hex.EncodeToString(raw[:]), expires: now.Add(lim.Lease), consumer: consumer}
+	l.timer = time.AfterFunc(lim.Lease, func() { t.expire(name, l) })
 	if t.leases == nil {
 		t.leases = map[string]*lease{}
 	}
@@ -338,8 +339,11 @@ func (s *Server) unleased(c *call, body bool, do func(t *topic, log topicLog, na
 	}
 	t.lmu.Lock()
 	defer t.lmu.Unlock()
-	if l := t.leases[name]; l != nil && s.cfg.now().Before(l.expires) {
-		return leaseHeld(l)
+	if l := t.leases[name]; l != nil {
+		if s.cfg.now().Before(l.expires) {
+			return leaseHeld(l)
+		}
+		t.endLocked(name, l) // its time has come and the timer has not run yet
 	}
 	return do(t, log, name, req.Protect)
 }
