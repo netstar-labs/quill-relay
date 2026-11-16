@@ -251,6 +251,8 @@ func TestUsageAndErrors(t *testing.T) {
 		"issue with a bad principal":  {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "Edge"}, exitError, "principal"},
 		"issue with a missing key":    {[]string{"enrol", "issue", "-root", dir, "-key", filepath.Join(dir, "none.key"), "-addr", "relay.example:1", "-principal", "edge"}, exitError, "no such file"},
 		"issue with no time":          {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge", "-ttl", "0"}, exitError, "at least a second"},
+		"issue, a name like a key":    {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", strings.Repeat("ab", 32)}, exitError, "64 hex digits"},
+		"bind, a name like a key":     {[]string{"enrol", "bind", "-root", dir, "-principal", strings.Repeat("ab", 32), pin}, exitError, "64 hex digits"},
 		"bind with no key":            {[]string{"enrol", "bind", "-root", dir, "-principal", "edge"}, exitUsage, "usage:"},
 		"bind with a bad key":         {[]string{"enrol", "bind", "-root", dir, "-principal", "edge", "abcd"}, exitError, "64 hex digits"},
 		"bind with no principal":      {[]string{"enrol", "bind", "-root", dir, pin}, exitUsage, "usage:"},

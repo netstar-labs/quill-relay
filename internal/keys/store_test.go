@@ -330,6 +330,42 @@ func TestRotationRetiresTheOldKeyAfterTheGrace(t *testing.T) {
 	}
 }
 
+// A principal's name may be 64 characters of [a-f0-9], and Revoke takes 64 hex digits for a
+// key, so such a principal could be issued tokens and never revoked by name. Issue and Bind
+// refuse it; a principal that is already in a store under such a name is left alone, and
+// still rotates.
+func TestAPrincipalNamedLikeAKeyIsRefused(t *testing.T) {
+	s := openStore(t, t.TempDir(), newClock())
+	_, k := newKey(t)
+	like := strings.Repeat("ab", 32)
+	if _, err := s.Issue(like, "op", time.Hour, nil); err == nil || !strings.Contains(err.Error(), "64 hex digits") {
+		t.Errorf("Issue(%s) = %v", like, err)
+	}
+	if err := s.Bind(k, like, "op"); err == nil || !strings.Contains(err.Error(), "64 hex digits") {
+		t.Errorf("Bind(%s) = %v", like, err)
+	}
+	if b, tok, _ := s.List(); len(b)+len(tok) != 0 {
+		t.Errorf("a refused name left %v %v", b, tok)
+	}
+	// All zeros is 64 hex digits too, but not a key ParseID accepts, so Revoke reads it as a name.
+	zeros := strings.Repeat("0", 64)
+	issue(t, s, zeros, time.Hour)
+	if n, err := s.Revoke(zeros); err != nil || n != 1 {
+		t.Errorf("Revoke(%s) = %d, %v", zeros, n, err)
+	}
+	// A store from before: the principal is there, and its holder can still rotate.
+	err := s.change(func(d *stored, now time.Time) error {
+		d.Bindings = append(d.Bindings, Binding{Key: k, Principal: like, At: now.Unix(), By: "old"})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Issue(like, "rotation", time.Minute, &k); err != nil {
+		t.Errorf("a rotation of the principal that is already bound: %v", err)
+	}
+}
+
 // Revoking a key revokes what its holder made of it. A thief who rotates a
 // stolen key, and rotates again, holds nothing once the stolen key is
 // revoked: even when that key itself has long expired out of the file.

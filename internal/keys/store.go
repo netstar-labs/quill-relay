@@ -314,6 +314,12 @@ func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Sec
 	if !codec.ValidName(principal) {
 		return Secret{}, fmt.Errorf("principal %q: %s", principal, codec.NameRule())
 	}
+	// A rotation is for a principal that is already bound: whatever its name, it keeps it.
+	if retires == nil {
+		if err := notAKey(principal); err != nil {
+			return Secret{}, err
+		}
+	}
 	if ttl < time.Second {
 		return Secret{}, errors.New("a token must last at least a second")
 	}
@@ -387,6 +393,9 @@ func (s *Store) Bind(key ID, principal, by string) error {
 	if !codec.ValidName(principal) {
 		return fmt.Errorf("principal %q: %s", principal, codec.NameRule())
 	}
+	if err := notAKey(principal); err != nil {
+		return err
+	}
 	return s.change(func(d *stored, now time.Time) error {
 		for _, b := range d.Bindings {
 			if b.Key == key && !expired(b.Expires, now) {
@@ -400,6 +409,16 @@ func (s *Store) Bind(key ID, principal, by string) error {
 		d.Bindings = append(d.Bindings, Binding{Key: key, Principal: principal, At: now.Unix(), By: by})
 		return nil
 	})
+}
+
+// notAKey refuses a principal name that Revoke would read as a key: 64 hex digits
+// are a legal name, but revoke by name could never reach a principal called that.
+// Principals already in a store under such a name are left alone.
+func notAKey(principal string) error {
+	if _, err := ParseID(principal); err == nil {
+		return fmt.Errorf("principal %q: a name that is 64 hex digits is taken for a key, so the principal could not be revoked by name; choose another name", principal)
+	}
+	return nil
 }
 
 // Revoke removes what who names. A principal goes with every key and every
