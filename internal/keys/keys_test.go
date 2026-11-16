@@ -2,6 +2,7 @@ package keys
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newKey(t testing.TB) (ed25519.PrivateKey, ID) {
@@ -336,6 +338,42 @@ func TestUpdateChangesAKeyFileInOneStep(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 2 {
 		t.Errorf("left behind: %v", entries)
+	}
+}
+
+// A lock that is held does not hold UpdateContext past its context, and a lock
+// that is free is taken even by a context that is done.
+func TestUpdateContextStopsWaitingForTheLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client.key")
+	if _, err := Create(path, "https://relay.example:1", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, a := newKey(t)
+	set := func(f *File) (bool, error) { f.Pins = []ID{a}; return true, nil }
+	held, err := lockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := UpdateContext(ctx, path, set); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("under a held lock: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("waited %v for a lock with a 50ms deadline", d)
+	}
+	if got, _ := Load(path); len(got.Pins) != 0 {
+		t.Fatalf("the file changed without the lock: %v", got.Pins)
+	}
+	held.Close()
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	if err := UpdateContext(done, path, set); err != nil {
+		t.Fatalf("a free lock, a done context: %v", err)
+	}
+	if got, _ := Load(path); len(got.Pins) != 1 {
+		t.Fatalf("after the update: %v", got.Pins)
 	}
 }
 

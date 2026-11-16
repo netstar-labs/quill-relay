@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/wire"
@@ -34,8 +35,25 @@ type identity struct {
 	log  *slog.Logger
 
 	pins atomic.Pointer[[]keys.ID]
-	mu   sync.Mutex // one change to the pins at a time
+	mu   sync.Mutex // one change to the pins at a time; guards retryAt
+	// unsaved is set when the pins in memory are not yet in the key file, because
+	// the file's lock was held too long or the write failed. The next 200 saves
+	// them, once retryAt has passed.
+	unsaved atomic.Bool
+	retryAt time.Time
+	retry   time.Duration // how long after a failed save the next may be tried
 }
+
+const (
+	// saveWait is the longest a request waits for the key file's lock to save a
+	// change of pins: the holder may be another process, such as a Rotate that
+	// hung, and no request may wait on it for long. The pins are kept in memory
+	// meanwhile.
+	saveWait = 200 * time.Millisecond
+	// saveRetry is how long after a failed save the next is tried, so that a
+	// lock that stays held costs one request in saveRetry saveWait, not all.
+	saveRetry = 5 * time.Second
+)
 
 func newIdentity(f keys.File, path string, log *slog.Logger) (*identity, error) {
 	if len(f.Pins) == 0 {
@@ -45,7 +63,7 @@ func newIdentity(f keys.File, path string, log *slog.Logger) (*identity, error) 
 	if err != nil {
 		return nil, err
 	}
-	id := &identity{path: path, cert: cert, log: log}
+	id := &identity{path: path, cert: cert, log: log, retry: saveRetry}
 	id.pins.Store(&f.Pins)
 	return id, nil
 }
@@ -84,7 +102,9 @@ func (id *identity) verify(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 // an answer to an authenticated request the client accepts exactly two keys:
 // the one the relay proved on that connection, and the one it announced as its
 // next, if any. The change is written to the key file, so that a client
-// restarted after the relay moved to its next key still knows it.
+// restarted after the relay moved to its next key still knows it. The pins
+// take effect in memory at once; saving them waits at most saveWait for the key
+// file's lock, and a save that did not happen is tried again with a later answer.
 func (id *identity) learn(resp *http.Response) {
 	if resp.StatusCode != http.StatusOK {
 		return // an answer that may not have come from past authentication announces nothing
@@ -97,16 +117,25 @@ func (id *identity) learn(resp *http.Response) {
 	if next, err := keys.ParseID(resp.Header.Get(wire.NextPinHeader)); err == nil && next != used {
 		want = append(want, next)
 	}
-	if slices.Equal(*id.pins.Load(), want) {
+	if slices.Equal(*id.pins.Load(), want) && !id.unsaved.Load() {
 		return
 	}
 	id.mu.Lock()
 	defer id.mu.Unlock()
-	id.pins.Store(&want)
-	if id.path == "" {
+	if !slices.Equal(*id.pins.Load(), want) {
+		id.pins.Store(&want)
+		id.unsaved.Store(id.path != "")
+	}
+	if !id.unsaved.Load() || time.Now().Before(id.retryAt) {
 		return
 	}
-	err = keys.Update(id.path, func(f *keys.File) (bool, error) {
+	ctx := context.Background()
+	if resp.Request != nil {
+		ctx = resp.Request.Context() // a request that is over does not wait at all
+	}
+	ctx, cancel := context.WithTimeout(ctx, saveWait)
+	defer cancel()
+	err = keys.UpdateContext(ctx, id.path, func(f *keys.File) (bool, error) {
 		if slices.Equal(f.Pins, want) {
 			return false, nil
 		}
@@ -115,9 +144,11 @@ func (id *identity) learn(resp *http.Response) {
 	})
 	if err != nil {
 		// Not fatal now, but it will be after a restart once the relay has moved on.
+		id.retryAt = time.Now().Add(id.retry)
 		id.log.Error("the relay's keys changed and the key file could not be updated", "file", id.path, "pins", want, "err", err)
 		return
 	}
+	id.unsaved.Store(false)
 	id.log.Info("the relay's keys changed; the key file was updated", "file", id.path, "pins", want)
 }
 

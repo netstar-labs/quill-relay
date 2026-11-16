@@ -305,7 +305,9 @@ peer that sends none, or more than one, or a key that is not Ed25519, is refused
   header **`Relay-Next-Pin`** with a key: its next key, while it has one; or, on a connection that was made
   before the relay moved to its present key, the present key. After a **200**, the client's pins are exactly:
   the key the relay proved on that connection, and the key in `Relay-Next-Pin` if there is one. The client
-  writes a change of pins to its key file. An answer that is not a 200 changes nothing.
+  writes a change of pins to its key file. An answer that is not a 200 changes nothing. A client does not
+  hold a request for the file: if its lock is held by another process, the client keeps the pins in memory
+  and writes them with a later answer.
 
 So the relay's key is changed in two steps, far enough apart for every client to have made a request in
 between: announce the new key as the next one; then use it. A client whose connection outlives the second

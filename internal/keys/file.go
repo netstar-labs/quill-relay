@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 	"github.com/netstar-labs/quill-relay/internal/codec"
@@ -131,15 +133,43 @@ func Create(path, relay string, pins []ID) (File, error) {
 // lockFile takes an exclusive flock on the lock file beside path, creating it
 // if need be, and waits for it. Closing the returned file releases the lock.
 func lockFile(path string) (*os.File, error) {
+	return lockFileWithin(context.Background(), path)
+}
+
+// lockPoll is how often lockFileWithin retries a lock that is held.
+const lockPoll = 5 * time.Millisecond
+
+// lockFileWithin is lockFile that gives up when ctx is done, with ctx's error,
+// so that a holder that never lets go cannot hold the caller with it. With a
+// ctx that can end it tries the lock without blocking, and again every
+// lockPoll; it tries once before it looks at ctx, so a free lock is taken even
+// by a caller whose ctx is done. A ctx that cannot end waits as long as it
+// takes.
+func lockFileWithin(ctx context.Context, path string) (*os.File, error) {
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		lock.Close()
-		return nil, err
+	how := syscall.LOCK_EX
+	if ctx.Done() != nil {
+		how |= syscall.LOCK_NB
 	}
-	return lock, nil
+	for {
+		err := syscall.Flock(int(lock.Fd()), how)
+		if err == nil {
+			return lock, nil
+		}
+		if how == syscall.LOCK_EX || err != syscall.EWOULDBLOCK {
+			lock.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			lock.Close()
+			return nil, ctx.Err()
+		case <-time.After(lockPoll):
+		}
+	}
 }
 
 // Update changes the key file at path, which must exist: it reads the file,
@@ -149,7 +179,14 @@ func lockFile(path string) (*os.File, error) {
 // change. If fn returns an error, or changes nothing it reports by returning
 // false, the file is left alone.
 func Update(path string, fn func(f *File) (changed bool, err error)) error {
-	lock, err := lockFile(path)
+	return UpdateContext(context.Background(), path, fn)
+}
+
+// UpdateContext is Update, except that it stops waiting for the file's lock
+// when ctx is done, and returns ctx's error. Once it holds the lock it does
+// not look at ctx again: a change is made whole or not at all.
+func UpdateContext(ctx context.Context, path string, fn func(f *File) (changed bool, err error)) error {
+	lock, err := lockFileWithin(ctx, path)
 	if err != nil {
 		return fmt.Errorf("key file: %w", err)
 	}
