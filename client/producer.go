@@ -96,6 +96,7 @@ type Producer struct {
 	ctx    context.Context // cancelled when Close gives up
 	cancel context.CancelFunc
 	wake   chan struct{} // tells the sender there is work; buffered, never blocks
+	quit   chan struct{} // closed by the first Close, to wake a sender asleep in a backoff
 	done   chan struct{} // closed when the sender has stopped
 
 	mu      sync.Mutex
@@ -119,7 +120,7 @@ func (c *Client) Topic(name string) *Producer {
 	if p := c.producers[name]; p != nil {
 		return p
 	}
-	p := &Producer{c: c, topic: name, next: 1, wake: make(chan struct{}, 1), done: make(chan struct{}), changed: make(chan struct{})}
+	p := &Producer{c: c, topic: name, next: 1, wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	crand.Read(p.id[:])
 	switch {
@@ -254,12 +255,16 @@ func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 }
 
 // Close delivers what is buffered, for at most CloseTimeout, and stops the
-// Producer. It returns the error that stopped it, or one wrapping
+// Producer. A sender waiting out a backoff or a Retry-After tries again at once
+// instead, so that a relay that has come back is not missed. It returns the error that stopped it, or one wrapping
 // ErrUndelivered if records were still unacknowledged.
 func (p *Producer) Close() error {
 	p.mu.Lock()
 	already := p.closing
 	p.closing = true
+	if !already {
+		close(p.quit)
+	}
 	p.signal() // an Append waiting for room returns ErrClosed
 	p.mu.Unlock()
 	if !already {
@@ -310,6 +315,7 @@ func (p *Producer) run() {
 // good, or given up on by Close.
 func (p *Producer) drain() bool {
 	attempt := 0
+	quit := p.quit
 	for {
 		p.mu.Lock()
 		pending, closing := len(p.recs), p.closing
@@ -346,6 +352,11 @@ func (p *Producer) drain() bool {
 		if wait > 0 {
 			select {
 			case <-time.After(wait):
+			case <-quit:
+				// Close was called: the relay may be back, and CloseTimeout may be
+				// shorter than this wait. Try once more now, whatever the relay
+				// asked; the waits after that are kept.
+				quit = nil
 			case <-p.ctx.Done():
 				return false
 			}
