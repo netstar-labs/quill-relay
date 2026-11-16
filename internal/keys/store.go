@@ -193,8 +193,10 @@ func (d *stored) check() error {
 	}
 	seen := map[ID]bool{}
 	for _, b := range d.Bindings {
-		if !codec.ValidName(b.Principal) || seen[b.Key] {
-			return fmt.Errorf("binding of %s to %q: a bad name, or a key bound twice", b.Key, b.Principal)
+		// ID.UnmarshalText refuses a key of small order only when the file names a key: a binding
+		// with no "key" at all is the zero key, which is one, and would load as bound.
+		if !codec.ValidName(b.Principal) || seen[b.Key] || smallOrder(b.Key) {
+			return fmt.Errorf("binding of %s to %q: a bad name, a key bound twice, or a key that is missing or of small order", b.Key, b.Principal)
 		}
 		seen[b.Key] = true
 	}
