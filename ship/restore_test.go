@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/server"
@@ -99,5 +100,96 @@ func TestARelayRestoredFromABackupGetsWhatTheEdgeStillHolds(t *testing.T) {
 	}
 	if !strings.Contains(run.log.String(), "shipping again from the relay's mark") {
 		t.Errorf("the shipper did not say it was shipping again:\n%s", run.log.String())
+	}
+}
+
+// A relay restored from an older backup whose mark is below what the edge has
+// since deleted: the edge's size cap removed records the relay lacks, so the
+// shipper cannot take its consumer back to the relay's mark. It used to fail
+// every start (a consumer cannot go below the first retained record) and a
+// reset refused too. The lost range is a gap, as for any shipper (decision 93).
+func TestARelayRestoredBelowWhatTheEdgeDeletedGetsWhatRemainsAndRecordsTheGap(t *testing.T) {
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{Retention: -1, SegmentBytes: 4096, MaxBytes: 3 * 4096})
+	stat := func() quill.Stats {
+		t.Helper()
+		st, err := edge.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	write(t, edge, "a", 50)
+
+	rootA := filepath.Join(t.TempDir(), "relay")
+	a := relayOn(t, rootA)
+	run := start(t, a, dir, nil)
+	shippedTo(t, run, 50)
+	id := run.s.Stat().StreamID
+	run.end()
+	a.ts.Close()
+	a.srv.Close()
+	snap := filepath.Join(t.TempDir(), "snap")
+	if err := os.CopyFS(snap, os.DirFS(rootA)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first relay takes on, and the edge's cap deletes what it has shipped.
+	rootB := filepath.Join(t.TempDir(), "relay")
+	if err := os.CopyFS(rootB, os.DirFS(snap)); err != nil {
+		t.Fatal(err)
+	}
+	b := relayOn(t, rootB)
+	run = start(t, b, dir, nil)
+	for range 6 {
+		write(t, edge, "a", 250)
+		shippedTo(t, run, stat().Head)
+	}
+	run.end()
+	b.ts.Close()
+	b.srv.Close()
+	st := stat()
+	if st.First <= 51 {
+		t.Fatalf("the edge's first retained record is %d: the cap did not delete below the relay's mark", st.First)
+	}
+
+	// The relay is the backup again: its mark is 50, below the edge's first record.
+	rootC := filepath.Join(t.TempDir(), "relay")
+	if err := os.CopyFS(rootC, os.DirFS(snap)); err != nil {
+		t.Fatal(err)
+	}
+	c := relayOn(t, rootC)
+	run = start(t, c, dir, nil)
+	want := st.Head - st.First + 1
+	for deadline := time.Now().Add(30 * time.Second); run.s.Stat().Shipped < want; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-run.done:
+			run.done <- err
+			t.Fatalf("Run ended with %v before shipping what the edge holds\nshipper log:\n%s", err, run.log.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: %d of %d records shipped\nshipper log:\n%s", run.s.Stat().Shipped, want, run.log.String())
+		}
+	}
+	if err := run.end(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	seqs, _ := central(t, c, id)
+	if uint64(len(seqs)) != 50+want {
+		t.Fatalf("the relay holds %d records, want 1..50 and %d..%d: %v", len(seqs), st.First, st.Head, clip(seqs))
+	}
+	for i, s := range seqs {
+		w := uint64(i + 1)
+		if i >= 50 {
+			w = st.First + uint64(i-50)
+		}
+		if s != w {
+			t.Fatalf("position %d holds sequence %d, want %d", i+1, s, w)
+		}
+	}
+	info, _ := relayStream(t, c, id)
+	if info.HWM != st.Head || info.GapsTotal != 1 || len(info.Gaps) != 1 || info.Gaps[0].From != 51 || info.Gaps[0].To != st.First-1 {
+		t.Errorf("the relay's stream = %+v, want HWM %d and one gap 51..%d", info, st.Head, st.First-1)
 	}
 }

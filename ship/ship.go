@@ -270,7 +270,18 @@ func (s *Shipper) Run(ctx context.Context) error {
 	} else if off := s.consumer.Offset(); off > head+1 {
 		return fmt.Errorf("ship: consumer %s is at %d and the edge log's head is %d; reset it first: %w", s.cfg.Consumer, off, head, quill.ErrAhead)
 	}
-	if from := s.resendFrom; from > 0 && from < s.consumer.Offset() {
+	from := s.resendFrom
+	if from > 0 && from < s.consumer.Offset() {
+		// A consumer cannot go below the first record the log retains. What the edge
+		// has deleted since is a gap, which the relay records when the next record
+		// arrives (G5); committing below it would fail on every start.
+		st, err := s.reader.Stat()
+		if err != nil {
+			return &edgeError{err}
+		}
+		from = max(from, st.First)
+	}
+	if from > 0 && from < s.consumer.Offset() {
 		off := s.consumer.Offset()
 		if err := s.consumer.Commit(from); err != nil {
 			return fmt.Errorf("ship: take the consumer back to %d to ship again what the relay lost: %w", from, err)
