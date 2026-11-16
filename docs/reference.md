@@ -320,7 +320,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits` | object | The bounds on what clients can make the relay hold. |
 | `limits.body_bytes` | integer | The largest request body (4 MiB). |
 | `limits.records` | integer | The most records in one request (1048576). |
-| `limits.concurrent` | integer | Requests served at once (64). |
+| `limits.concurrent` | integer | Requests served at once (256). |
 | `limits.per_principal` | integer | Requests of one principal served at once (8). |
 | `limits.conns` | integer | Connections kept open (1024, or half the file descriptor limit if lower). |
 | `limits.conns_per_address` | integer | Connections kept from one source address (128). |

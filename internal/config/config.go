@@ -65,7 +65,7 @@ type Topic struct {
 type Limits struct {
 	BodyBytes               int64    `json:"body_bytes" doc:"The largest request body (4 MiB)."`
 	Records                 int      `json:"records" doc:"The most records in one request (1048576)."`
-	Concurrent              int      `json:"concurrent" doc:"Requests served at once (64)."`
+	Concurrent              int      `json:"concurrent" doc:"Requests served at once (256)."`
 	PerPrincipal            int      `json:"per_principal" doc:"Requests of one principal served at once (8)."`
 	Conns                   int      `json:"conns" doc:"Connections kept open (1024, or half the file descriptor limit if lower)."`
 	ConnsPerAddress         int      `json:"conns_per_address" doc:"Connections kept from one source address (128)."`

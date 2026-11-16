@@ -703,3 +703,21 @@ func TestAnAbortedHandlerIsNotAnswered(t *testing.T) {
 		t.Fatalf("refusals = %v", s.refusals)
 	}
 }
+
+// The default of limits.concurrent is 256 (decision 86): a fleet of about a
+// hundred senders, one request in flight each, must never meet it, because a
+// refusal costs a request a second or more. At 64 it did, whenever an fsync
+// stalled, and the same-day runs of benchmark-baselines.md saw 0.5% of
+// requests take over 2 s.
+func TestConcurrentDefaultIsAboveTheAcceptedFleet(t *testing.T) {
+	var l Limits
+	if err := l.withDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if l.Concurrent != 256 || l.PerPrincipal != 8 {
+		t.Errorf("defaults: concurrent %d, per principal %d, want 256 and 8", l.Concurrent, l.PerPrincipal)
+	}
+	if l.Concurrent < 2*100 {
+		t.Errorf("concurrent %d is not at least twice decision 19's 100 principals", l.Concurrent)
+	}
+}

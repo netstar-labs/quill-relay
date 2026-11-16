@@ -123,9 +123,9 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 
 | Limit | Proposed default |
 |---|---|
-| Request body | 4 MiB (decision 48; at 64 concurrent requests, 256 MiB in the worst case) |
+| Request body | 4 MiB (decision 48; at 256 concurrent requests, 1 GiB in the worst case) |
 | Records per request | 1 Mi |
-| Concurrent requests | 64 global, 8 per principal |
+| Concurrent requests | 256 global (decision 86), 8 per principal |
 | Connections | 1024, or half of `RLIMIT_NOFILE` if lower; 128 from one source address (decision 70) |
 | A connection with no authenticated request | closed after 20 s (decision 70) |
 | Enrolment attempts | 5 a minute from one source address, 60 a minute in all (decision 71) |

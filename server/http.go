@@ -63,7 +63,7 @@ type Limits struct {
 const (
 	DefaultBodyBytes           = 4 << 20
 	DefaultRecords             = 1 << 20
-	DefaultConcurrent          = 64
+	DefaultConcurrent          = 256
 	DefaultPerPrincipal        = 8
 	DefaultConns               = 1024
 	DefaultConnsPerAddress     = 128
