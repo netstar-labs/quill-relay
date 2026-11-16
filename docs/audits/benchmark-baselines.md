@@ -209,6 +209,22 @@ A clean reboot is still not a power loss, and a power loss cannot be tested from
 
 Every ratio is within 6% of 1 and the spread inside each cell is far wider (Read ran 3.3e6 to 6.9e6 in the old binary and 3.2e6 to 6.4e6 in the new, on a 2-vCPU virtual machine): no regression can be seen, and the earlier "Read about 10% lower" came from runs on different days.
 
+### A power-off under load, the WAN, and the S1 latency question (2026-11-16)
+
+**A clean power-off of the relay host under load (verified).** 100 senders at 30,000 records a second for 45 minutes against the final relay; the owner stopped the relay host from the provider's console 4 minutes in and booted it about a minute later. The host's own journal shows what kind of stop that was: `Reached target poweroff.target`, `Syncing filesystems and block devices`, `Sending SIGTERM to remaining processes`, `Journal stopped`, and a remount with no journal recovery on the next boot. **It was a graceful shutdown, so this is a clean-stop test, not a power-loss test** (the console's power-off is an ACPI shutdown). After the relay was started again (it was listening about a minute after the start, rebuilding the stream table of a 2.5 GB topic) the load carried on. Result: **80,997,000 acknowledged records, every one present once, in order, byte for byte; p99 190 ms; the longest silence 150 s** (100 requests over 2 s, one per sender, as in the other outages). A 12-minute run on the same setup before it, with no stop, held 21,597,000 records, none lost, p99 215 ms. An abrupt stop (the kernel's immediate reboot, which skips the sync) was tried and **refused by the permission layer**, so it was not run on this load. The only abrupt stops so far are the F25 crash trials (a kernel crash without load, see the second pass).
+
+**The WAN (verified).** The driver on the owner's Mac, over the internet, to the relay host's public address: 70 ms round trip (66.7 to 73.7, 0% loss), 20 senders sending 30 records and waiting for the acknowledgement, 90 s: **408,120 records, none lost, none twice; p50 139 ms, p99 272 ms, longest 538 ms; no retries.** The rate was set by the round trip (each sender waits for its acknowledgement, so about 4,500 records a second, not the 6,000 paced). The Mac's load average was 14 to 19 at the time (the owner's own applications), which is on this measurement's path.
+
+**Why S1's p99 was about 200 ms (the A/B).** S1 (100 senders, 30 records every 100 ms, spread), three rounds alternating three relays on the same boot of the relay host, 60 s each; every run passed the loss check:
+
+| Relay | `limits.concurrent` | p99 (ms) | p99.9 (ms) | Longest (ms) | Requests over 2 s | Retries |
+|---|---|---|---|---|---|---|
+| `v0.1.0` | 64 (no wait) | 172 / 161 / 79 | 1,276 / 1,057 / 1,058 | 3,412 / 4,134 / 1,128 | 34 / 38 / 0 | 173 / 173 / 158 |
+| current | 64, with the 250 ms wait | 236 / 215 / 205 | 446 / 597 / 482 | 1,824 / 1,450 / 1,508 | 0 / 0 / 0 | 18 / 26 / 27 |
+| current | 256 (the default) | **29 / 15 / 19** | 83 / 52 / 60 | 116 / 92 / 106 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Read: at the old limit the bounded wait trades the old relay's one-second refusals (a tail of 1 to 4 s, and requests over 2 s in two of three runs) for waits of up to 250 ms, which is what a p99 of 200 to 240 ms is. At the default limit nothing waits or is refused and p99 was 15 to 29 ms. **That is not what the same default gave earlier the same day: 205 to 258 ms in six runs** (D1's S1 and the S1 rerun). The relay code and configuration were the same, so the difference is the host, not the software (inferred): the relay host had been powered off and booted between the two sets, and a fsync probe on this boot gave p50 0.56 ms, p99 3.1 ms, p99.9 13 ms, max 39 ms. There is no probe from the earlier boot to compare. The practical reading: the relay's p99 at this load follows the disk's occasional stalls (a stall of 200 ms shows as a p99 of 200 ms when nothing is refused), not the version or the limit, and both stay far under the 2 s threshold.
+
 ### What these runs do and do not show
 
 - **One run per network scenario.** The spread between runs is known only for the loopback benchmarks. S1's tail and the saturation figures in particular would move from run to run.
