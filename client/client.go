@@ -430,7 +430,9 @@ func (c *Client) postAppend(ctx context.Context, topic string, body []byte, firs
 		return wire.Ack{}, err
 	}
 	ack, err := wire.DecodeAck(answer)
-	if err == nil && (ack.Accepted+ack.Duplicates != uint64(n) || ack.HWM < first+uint64(n)-1) {
+	// Each count is checked against n before the sum: two huge counts can add up to
+	// n by wrapping around 2^64.
+	if err == nil && (ack.Accepted > uint64(n) || ack.Duplicates > uint64(n) || ack.Accepted+ack.Duplicates != uint64(n) || ack.HWM < first+uint64(n)-1) {
 		err = fmt.Errorf("the ack %+v does not cover sequences %d to %d", ack, first, first+uint64(n)-1)
 	}
 	if err != nil {
