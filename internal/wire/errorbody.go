@@ -12,6 +12,11 @@ const MaxErrorBody = 4096
 // JSON escaping can grow a byte to six.
 const maxErrorMessage = 512
 
+// maxErrorCode is the longest code a body may carry. The codes are short tokens
+// (below); a longer one is not a code, and the encoded body of one that
+// escaping grows sixfold would pass MaxErrorBody with the message at its largest.
+const maxErrorCode = 64
+
 // The error codes. A client decides whether to retry from the HTTP status; the
 // code says which row of the status table (docs/protocol.md) produced it.
 const (
@@ -55,6 +60,9 @@ func EncodeError(e ErrorBody) []byte {
 	if len(e.Message) > maxErrorMessage {
 		e.Message = e.Message[:maxErrorMessage]
 	}
+	if len(e.Code) > maxErrorCode {
+		e.Code = e.Code[:maxErrorCode]
+	}
 	b, _ := json.Marshal(e) // a struct of strings and integers always marshals
 	return b
 }
@@ -75,6 +83,9 @@ func DecodeError(b []byte) (ErrorBody, error) {
 	}
 	if e.Code == "" {
 		return ErrorBody{}, fmt.Errorf("%w: error body without a code", ErrMalformed)
+	}
+	if len(e.Code) > maxErrorCode {
+		return ErrorBody{}, fmt.Errorf("%w: error body with a code of %d bytes", ErrMalformed, len(e.Code))
 	}
 	return e, nil
 }
