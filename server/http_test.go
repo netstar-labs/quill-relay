@@ -863,3 +863,35 @@ func TestServeAfterCloseClosesTheListener(t *testing.T) {
 		t.Fatalf("Close of the listener Serve was given = %v, want net.ErrClosed: Serve left it open", err)
 	}
 }
+
+// The relay's own read timeout firing on a slow upload is a condition that passes,
+// not a malformed request: 408 request_timeout, which a client retries, and not a
+// 400, which is permanent to every client (decision 20).
+func TestASlowUploadCutByTheReadTimeoutIs408(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	ts := httptest.NewUnstartedServer(s.Handler())
+	ts.Config.ReadTimeout = 300 * time.Millisecond
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go func() { pw.Write(make([]byte, 20)) }() // a few bytes of a body that never completes
+	a := do(t, ts, "POST", appendPath(testTopic), "edge", pr)
+	want{408, wire.CodeRequestTimeout, ""}.check(t, "408 a body cut by the read timeout", a)
+}
+
+// A body that cannot be read for any other reason is still a 400.
+func TestAnUnreadableBodyThatIsNotATimeoutIsStill400(t *testing.T) {
+	c := &call{w: httptest.NewRecorder(), r: &http.Request{Body: io.NopCloser(brokenBody{})}}
+	_, err := c.readBody(1 << 20)
+	var ref *refusal
+	if !errors.As(err, &ref) || ref.status != http.StatusBadRequest || ref.body.Code != wire.CodeMalformed {
+		t.Fatalf("a body that fails to read: %v, want 400 %s", err, wire.CodeMalformed)
+	}
+}
+
+type brokenBody struct{}
+
+func (brokenBody) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }

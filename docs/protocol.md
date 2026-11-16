@@ -511,6 +511,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 409 | `lease_lost` | A commit without a live lease | Take the lease again |
 | 409 | `consumer_ahead` | A consumer whose offset is above the head, taken without `rewind` | Take it with `rewind`, and commit it back |
 | 409 | `not_rewound` | A reset whose preconditions do not hold | Permanent |
+| 408 | `request_timeout` | The body did not arrive before the relay's read timeout (a slow upload) | Retry with backoff |
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
 | 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys | Retry with backoff |

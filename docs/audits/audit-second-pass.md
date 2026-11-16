@@ -68,7 +68,7 @@ Two more report-only auditors, on what neither earlier pass read: `cmd/quill-rel
 | | docs | The one-time token is shown in argv; `append` is one stream per invocation | **Fixed** in the docs |
 | | | `-by` defaults to `$USER`; some verbs are not interruptible for 30 s; `read` and `tail` differ on Ctrl-C | Not changed |
 | P-F1 | producer | `Close` does not wake a sleeping backoff, so a relay that came back is not tried before `CloseTimeout` and the buffered records are lost | **Fixed** (the data-loss one of the pass) |
-| P-F2 | server and client | A slow upload cut by the relay's `ReadTimeout` is answered 400, which the client treats as permanent and the Producer stops for good | **Open, for the owner** (below) |
+| P-F2 | server and client | A slow upload cut by the relay's `ReadTimeout` is answered 400, which the client treats as permanent and the Producer stops for good | **Fixed** (decision 94): 408 `request_timeout`, retried by the client |
 | P-F3 | producer | One record over the relay's body limit stops the Producer for good and `Topic` keeps returning it | **Fixed in part**: `Topic` replaces a stopped Producer by a new one on a new stream. A refusal of any record over `MaxBatchBytes` at `Append` was also made and **taken back**: the default batch is 1 MiB and the relay takes 4 MiB, so it would have refused records the relay accepts |
 | P-F4 | producer | An ack's `Gap` is discarded | **Fixed**: logged at Error, counted in `Producer.Gaps()` |
 | P-F5 | client | `Client.Close` closes producers one after another | **Fixed**: together |
@@ -77,7 +77,7 @@ Two more report-only auditors, on what neither earlier pass read: `cmd/quill-rel
 | P-F9, P-F10, P-F11 | consumer, client | `Consumer.Close` waits for a renewal; a huge `Retry-After` is taken as none; `Close` after a permanent error omits the undelivered count | **Fixed** |
 | P-H1 to H4 | client | An ack whose counts wrap; a lease TTL of 0 or overflow makes a 1 ms renew loop; a relay answering a sequence below the cursor loops `Records`; an empty answer to a long poll is polled again at once | **Fixed** (the TTL is bounded by a default and a cap, not the 1 s floor first asked for: the existing lease tests use 300 ms) |
 
-**P-F2 needs your decision.** The relay's `readBody` answers a body that could not be read (its own `ReadTimeout` firing on a slow upload) with 400 `malformed`, which is a 4xx and so permanent to every client. Decision 20 says a transient condition is never a 4xx. The fix changes the status table: a new answer (408, or a 503 with `Retry-After`) and a client that retries it. It is outside what you accepted, and it is a change to a frozen table, so I have not made it. It needs the client's `RequestTimeout` raised above the relay's `ReadTimeout` (default 2 minutes against 30 s) or the relay's lowered to show, so at the defaults it does not occur. Recommendation: a 408 `request_timeout`, retried by the client.
+**P-F2** was a change to the status table, so it waited for the owner, who took the recommendation: a 408 `request_timeout` that the client retries (decision 94). At the defaults it did not occur (the client gives up at 30 s, the relay at 2 minutes); it needed a raised client timeout, which decision 92's slow-link support makes likely.
 
 ## The ten-minute fuzz run
 

@@ -140,10 +140,11 @@ func (e *StatusError) Error() string {
 }
 
 // Permanent reports whether the status tells the client not to retry (G10): any
-// 4xx but 429, and anything that is neither a success nor a 5xx. The status
+// 4xx but 429 and 408 (the relay's read timeout fired on a slow upload), and
+// anything that is neither a success nor a 5xx. The status
 // alone decides; the body never does.
 func (e *StatusError) Permanent() bool {
-	return e.Status != http.StatusTooManyRequests && (e.Status < 500 || e.Status > 599)
+	return e.Status != http.StatusTooManyRequests && e.Status != http.StatusRequestTimeout && (e.Status < 500 || e.Status > 599)
 }
 
 // Client is a connection pool to one relay.

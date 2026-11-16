@@ -38,6 +38,7 @@ const (
 	CodeRateLimited      = "rate_limited"       // 429, with Retry-After
 	CodeStorage          = "storage"            // 500
 	CodeBusy             = "busy"               // 503
+	CodeRequestTimeout   = "request_timeout"    // 408: the body did not arrive before the relay's read timeout
 	CodeStreamsFull      = "streams_full"       // 503
 	CodeConsumersFull    = "consumers_full"     // 503
 	CodeReopening        = "reopening"          // 503

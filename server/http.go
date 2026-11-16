@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"os"
 	"path"
 	"runtime/debug"
 	"slices"
@@ -480,6 +482,13 @@ func (c *call) readBody(limit int64) ([]byte, error) {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			return nil, refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "the body is over the limit of %d bytes", limit)
+		}
+		// The relay's own read timeout firing on a slow upload is not a malformed
+		// request: it is a condition that passes, and a 4xx is permanent to every client
+		// (decision 20: a transient condition is never a 4xx). The client sends it again.
+		var ne net.Error
+		if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+			return nil, refuse(http.StatusRequestTimeout, wire.CodeRequestTimeout, "the body did not arrive in time")
 		}
 		return nil, refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
 	}
