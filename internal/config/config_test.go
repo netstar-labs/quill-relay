@@ -32,7 +32,7 @@ const full = `{
     "audit": {"retention": "-1s"}
   },
   "limits": {
-    "body_bytes": 1, "records": 2, "concurrent": 3, "per_principal": 4, "conns": 5, "conns_per_address": 6,
+    "body_bytes": 1, "records": 2, "concurrent": 3, "per_principal": 4, "slot_wait": "27s", "conns": 5, "conns_per_address": 6,
     "auth_timeout": "7s", "enrol_attempts": 8, "enrol_attempts_per_address": 9, "read_records": 10, "read_bytes": 11,
     "wait": "12s", "waiting": 13, "waiting_per_principal": 14, "lease": "15s", "leases_per_principal": 16, "consumers_per_topic": 26,
     "header_timeout": "17s", "read_timeout": "18s", "write_timeout": "19s", "idle_timeout": "20s"
@@ -77,7 +77,7 @@ func TestEveryFieldOfTheFileIsUsed(t *testing.T) {
 	nonZero(t, "server.Config", sc, "Authenticator", "Authorizer")
 	nonZero(t, "server.Limits", sc.Limits)
 	nonZero(t, "server.KeysConfig", f.Keys())
-	if sc.Limits.BodyBytes != 1 || sc.Limits.IdleTimeout != 20*time.Second || sc.Limits.Lease != 15*time.Second || sc.StreamTTL != 23*time.Hour || f.Keys().Grace != 25*time.Hour {
+	if sc.Limits.BodyBytes != 1 || sc.Limits.IdleTimeout != 20*time.Second || sc.Limits.Lease != 15*time.Second || sc.Limits.SlotWait != 27*time.Second || sc.StreamTTL != 23*time.Hour || f.Keys().Grace != 25*time.Hour {
 		t.Errorf("values moved between fields: %+v", sc.Limits)
 	}
 	if len(sc.Topics) != 2 {

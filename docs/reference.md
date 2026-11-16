@@ -322,6 +322,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.records` | integer | The most records in one request (1048576). |
 | `limits.concurrent` | integer | Requests served at once (256). |
 | `limits.per_principal` | integer | Requests of one principal served at once (8). |
+| `limits.slot_wait` | duration | How long a request waits for a place when the relay is at its limit of requests served at once, before it is refused with 503 (250ms). |
 | `limits.conns` | integer | Connections kept open (1024, or half the file descriptor limit if lower). |
 | `limits.conns_per_address` | integer | Connections kept from one source address (128). |
 | `limits.auth_timeout` | duration | How long a connection may live without an authenticated request (20s). |

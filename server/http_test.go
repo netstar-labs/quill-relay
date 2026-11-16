@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -719,5 +721,124 @@ func TestConcurrentDefaultIsAboveTheAcceptedFleet(t *testing.T) {
 	}
 	if l.Concurrent < 2*100 {
 		t.Errorf("concurrent %d is not at least twice decision 19's 100 principals", l.Concurrent)
+	}
+}
+
+// A request that finds the relay at its limit waits a moment for a place
+// instead of being sent away for a second or more (slots.acquire, decision 88).
+func TestAcquireWaitsForARelease(t *testing.T) {
+	var s slots
+	if ref := s.take("a", 8, 1, "requests in flight"); ref != nil {
+		t.Fatal(ref)
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		s.release("a")
+	}()
+	start := time.Now()
+	if ref := s.acquire(t.Context(), t.Context(), "b", 8, 1, "requests in flight", 5*time.Second); ref != nil {
+		t.Fatalf("a request that waited for a release was refused: %v", ref)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("it took %v to get a place that was free after 20 ms", d)
+	}
+}
+
+func TestAcquireRefusesWhenNoPlaceFrees(t *testing.T) {
+	var s slots
+	s.take("a", 8, 1, "requests in flight")
+	start := time.Now()
+	ref := s.acquire(t.Context(), t.Context(), "b", 8, 1, "requests in flight", 50*time.Millisecond)
+	if ref == nil || ref.status != http.StatusServiceUnavailable || ref.body.Code != wire.CodeBusy || ref.retry != retryBusy {
+		t.Fatalf("after the wait: %+v, want 503 %s with Retry-After %d", ref, wire.CodeBusy, retryBusy)
+	}
+	if d := time.Since(start); d < 50*time.Millisecond {
+		t.Errorf("refused after %v, before the wait of 50ms was up", d)
+	}
+}
+
+// The principal's own bound, a client that has gone and a relay that is
+// closing are answered at once, not after the wait.
+func TestAcquireDoesNotWaitWhenWaitingCannotHelp(t *testing.T) {
+	var s slots
+	s.take("a", 1, 1, "requests in flight")
+	gone, cancelGone := context.WithCancel(t.Context())
+	cancelGone()
+	closing, cancelClosing := context.WithCancel(t.Context())
+	cancelClosing()
+	for name, c := range map[string]struct {
+		principal string
+		ctx, quit context.Context
+		status    int
+	}{
+		"the principal's own bound": {"a", t.Context(), t.Context(), http.StatusTooManyRequests},
+		"a client that has gone":    {"b", gone, t.Context(), http.StatusServiceUnavailable},
+		"a relay that is closing":   {"b", t.Context(), closing, http.StatusServiceUnavailable},
+	} {
+		start := time.Now()
+		ref := s.acquire(c.ctx, c.quit, c.principal, 1, 1, "requests in flight", 10*time.Second)
+		if ref == nil || ref.status != c.status {
+			t.Errorf("%s: %+v, want %d", name, ref, c.status)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%s: answered after %v, want at once", name, d)
+		}
+	}
+}
+
+// The case the wait is for: a burst of 100 senders against a limit of 10, each
+// holding its place briefly. With no wait most are refused; with a wait none is,
+// and the limit is never exceeded.
+func TestAcquireAbsorbsABurst(t *testing.T) {
+	const senders, limit = 100, 10
+	run := func(wait time.Duration) (refused int) {
+		var (
+			s        slots
+			mu       sync.Mutex
+			held, hi int
+			wg       sync.WaitGroup
+			start    = make(chan struct{})
+			out      = make(chan bool, senders)
+		)
+		for i := range senders {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				p := fmt.Sprintf("p%d", i)
+				if ref := s.acquire(t.Context(), t.Context(), p, 8, limit, "requests in flight", wait); ref != nil {
+					out <- true
+					return
+				}
+				mu.Lock()
+				held++
+				hi = max(hi, held)
+				mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+				mu.Lock()
+				held--
+				mu.Unlock()
+				s.release(p)
+				out <- false
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(out)
+		for r := range out {
+			if r {
+				refused++
+			}
+		}
+		if hi > limit {
+			t.Errorf("wait %v: %d held at once, over the limit of %d", wait, hi, limit)
+		}
+		return refused
+	}
+	if n := run(0); n == 0 {
+		t.Errorf("without a wait nobody was refused: the test does not show what the wait is for")
+	}
+	if n := run(5 * time.Second); n != 0 {
+		t.Errorf("with a wait of 5 s, %d of %d were refused", n, senders)
 	}
 }

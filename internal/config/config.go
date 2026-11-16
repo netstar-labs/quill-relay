@@ -67,6 +67,7 @@ type Limits struct {
 	Records                 int      `json:"records" doc:"The most records in one request (1048576)."`
 	Concurrent              int      `json:"concurrent" doc:"Requests served at once (256)."`
 	PerPrincipal            int      `json:"per_principal" doc:"Requests of one principal served at once (8)."`
+	SlotWait                Duration `json:"slot_wait" doc:"How long a request waits for a place when the relay is at its limit of requests served at once, before it is refused with 503 (250ms)."`
 	Conns                   int      `json:"conns" doc:"Connections kept open (1024, or half the file descriptor limit if lower)."`
 	ConnsPerAddress         int      `json:"conns_per_address" doc:"Connections kept from one source address (128)."`
 	AuthTimeout             Duration `json:"auth_timeout" doc:"How long a connection may live without an authenticated request (20s)."`
@@ -146,7 +147,7 @@ func (f *File) ServerTopics(logger *slog.Logger) []server.Topic {
 func (f *File) ServerLimits() server.Limits {
 	l := f.Limits
 	return server.Limits{
-		BodyBytes: l.BodyBytes, Records: l.Records, Concurrent: l.Concurrent, PerPrincipal: l.PerPrincipal,
+		BodyBytes: l.BodyBytes, Records: l.Records, Concurrent: l.Concurrent, PerPrincipal: l.PerPrincipal, SlotWait: time.Duration(l.SlotWait),
 		Conns: l.Conns, ConnsPerAddress: l.ConnsPerAddress, AuthTimeout: time.Duration(l.AuthTimeout),
 		EnrolAttempts: l.EnrolAttempts, EnrolAttemptsPerAddress: l.EnrolAttemptsPerAddress,
 		ReadRecords: l.ReadRecords, ReadBytes: l.ReadBytes, Wait: time.Duration(l.Wait), Waiting: l.Waiting,

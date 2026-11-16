@@ -29,7 +29,12 @@ type Limits struct {
 	Records      int   // the most records in one request (1 Mi); over it is 413
 	Concurrent   int   // requests being served at once (256); over it is 503
 	PerPrincipal int   // requests of one principal being served at once (8); over it is 429
-	Conns        int   // connections Serve keeps open (1024, or half the file descriptor limit if lower); over it the connection is closed
+	// SlotWait is how long a request waits for a place when the relay is at its
+	// limit of requests in flight (250 ms); a request still without one then is
+	// 503. It waits before its body is read, so it holds a connection and no
+	// buffer.
+	SlotWait time.Duration
+	Conns    int // connections Serve keeps open (1024, or half the file descriptor limit if lower); over it the connection is closed
 	// ConnsPerAddress is how many of those one source address may hold (128,
 	// or Conns if lower); over it the connection is closed. An address is an
 	// IPv4 address or an IPv6 /64.
@@ -65,6 +70,7 @@ const (
 	DefaultRecords             = 1 << 20
 	DefaultConcurrent          = 256
 	DefaultPerPrincipal        = 8
+	DefaultSlotWait            = 250 * time.Millisecond
 	DefaultConns               = 1024
 	DefaultConnsPerAddress     = 128
 	DefaultAuthTimeout         = 20 * time.Second
@@ -93,7 +99,7 @@ const (
 )
 
 func (l *Limits) withDefaults() error {
-	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.Conns < 0 ||
+	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.SlotWait < 0 || l.Conns < 0 ||
 		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
 		l.ConnsPerAddress < 0 || l.AuthTimeout < 0 || l.EnrolAttempts < 0 || l.EnrolAttemptsPerAddress < 0 ||
 		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.ConsumersPerTopic < 0 {
@@ -103,6 +109,7 @@ func (l *Limits) withDefaults() error {
 	l.Records = cmp.Or(l.Records, DefaultRecords)
 	l.Concurrent = cmp.Or(l.Concurrent, DefaultConcurrent)
 	l.PerPrincipal = cmp.Or(l.PerPrincipal, DefaultPerPrincipal)
+	l.SlotWait = cmp.Or(l.SlotWait, DefaultSlotWait)
 	l.Conns = cmp.Or(l.Conns, min(DefaultConns, fileLimit()/2))
 	l.ConnsPerAddress = cmp.Or(l.ConnsPerAddress, min(DefaultConnsPerAddress, l.Conns))
 	l.EnrolAttempts = cmp.Or(l.EnrolAttempts, DefaultEnrolAttempts)
@@ -128,6 +135,48 @@ type slots struct {
 	mu          sync.Mutex
 	total       int
 	byPrincipal map[string]int
+	freed       chan struct{} // closed by the next release; nil when nobody has asked
+}
+
+// acquire is take, except that a request refused only because the relay is at
+// its global limit waits up to wait for a release and tries again, instead of
+// being sent away for a second or more. The principal's own bound (429) is
+// answered at once, and so is a request whose client has gone or whose relay is
+// closing (quit). Waiters do not queue in order: whichever runs first after a
+// release takes the place, and one that is passed over again and again is
+// refused when its wait is up.
+func (s *slots) acquire(ctx, quit context.Context, principal string, perPrincipal, total int, what string, wait time.Duration) *refusal {
+	ref := s.take(principal, perPrincipal, total, what)
+	if ref == nil || ref.status != http.StatusServiceUnavailable || wait <= 0 {
+		return ref
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		freed := s.wake() // before the next try, so that a release between the two is not missed
+		if ref = s.take(principal, perPrincipal, total, what); ref == nil || ref.status != http.StatusServiceUnavailable {
+			return ref
+		}
+		select {
+		case <-freed:
+		case <-timer.C:
+			return ref
+		case <-ctx.Done():
+			return ref
+		case <-quit.Done():
+			return ref
+		}
+	}
+}
+
+// wake returns a channel that is closed by the next release.
+func (s *slots) wake() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.freed == nil {
+		s.freed = make(chan struct{})
+	}
+	return s.freed
 }
 
 // take reserves a slot for principal, or returns the refusal of the bound
@@ -157,6 +206,10 @@ func (s *slots) release(principal string) {
 	s.total--
 	if s.byPrincipal[principal]--; s.byPrincipal[principal] == 0 {
 		delete(s.byPrincipal, principal)
+	}
+	if s.freed != nil {
+		close(s.freed)
+		s.freed = nil
 	}
 }
 
@@ -464,7 +517,7 @@ func (s *Server) route(methods routes) http.Handler {
 			return
 		}
 		lim := s.limits()
-		if ref := s.slots.take(c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight"); ref != nil {
+		if ref := s.slots.acquire(r.Context(), s.ctxQuit, c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight", lim.SlotWait); ref != nil {
 			s.send(w, c.principal, ref)
 			return
 		}
