@@ -27,7 +27,7 @@ import (
 type Limits struct {
 	BodyBytes    int64 // the largest request body (4 MiB); over it is 413
 	Records      int   // the most records in one request (1 Mi); over it is 413
-	Concurrent   int   // requests being served at once (64); over it is 503
+	Concurrent   int   // requests being served at once (256); over it is 503
 	PerPrincipal int   // requests of one principal being served at once (8); over it is 429
 	Conns        int   // connections Serve keeps open (1024, or half the file descriptor limit if lower); over it the connection is closed
 	// ConnsPerAddress is how many of those one source address may hold (128,
