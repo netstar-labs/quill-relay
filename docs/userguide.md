@@ -181,7 +181,9 @@ What to know:
   record; it must stay under the relay's `limits.body_bytes` less about 30 bytes of framing.
 - **A refusal no retry can change stops the producer.** When the relay answers a request with a status
   that is permanent (a 4xx but 429: the key is revoked, the access file does not allow the topic), the producer
-  stops, and `Append`, `Sync` and `Close` return that error. The records it still held were not delivered. The next call of
+  stops, and `Append` and `Sync` return that error. The records it still held were not delivered:
+  `Close` returns the error joined with an `ErrUndelivered` that says how many and from which sequence, so
+  `errors.Is(err, ErrUndelivered)` and `errors.As(err, &statusErr)` both hold. The next call of
   `Client.Topic` for that topic returns a **new producer on a new stream**, so a fixed relay (a key enrolled
   again, a new access file) is used without restarting the program. `Client.Close` reports the error of every
   producer that stopped this way, up to 16 of them.

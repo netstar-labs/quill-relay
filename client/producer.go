@@ -293,8 +293,11 @@ func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 
 // Close delivers what is buffered, for at most CloseTimeout, and stops the
 // Producer. A sender waiting out a backoff or a Retry-After tries again at once
-// instead, so that a relay that has come back is not missed. It returns the error that stopped it, or one wrapping
-// ErrUndelivered if records were still unacknowledged.
+// instead, so that a relay that has come back is not missed. It returns nil
+// when everything was acknowledged. Otherwise the error wraps ErrUndelivered,
+// with the number of records left and the sequence of the first, if any were;
+// and, if the relay refused for good, is that error joined with the first, so
+// that errors.Is finds ErrUndelivered and errors.As the *StatusError.
 func (p *Producer) Close() error {
 	p.mu.Lock()
 	already := p.closing
@@ -313,13 +316,17 @@ func (p *Producer) Close() error {
 	p.cancel()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil && !errors.Is(p.err, ErrClosed) {
-		return p.err
-	}
+	var undelivered error
 	if n := len(p.recs); n > 0 {
-		return fmt.Errorf("%w: %d records of stream %x, from sequence %d", ErrUndelivered, n, p.id, p.acked+1)
+		undelivered = fmt.Errorf("%w: %d records of stream %x, from sequence %d", ErrUndelivered, n, p.id, p.acked+1)
 	}
-	return nil
+	if p.err != nil && !errors.Is(p.err, ErrClosed) {
+		if undelivered == nil {
+			return p.err
+		}
+		return errors.Join(p.err, undelivered)
+	}
+	return undelivered
 }
 
 // signal wakes everything waiting on a state change. The caller holds p.mu.
