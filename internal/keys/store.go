@@ -239,6 +239,15 @@ func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
 	return b.Principal, true, nil
 }
 
+// expiry is t in whole seconds, rounded up: a token is refused no sooner than
+// its ttl, which Issue promises is at least a second.
+func expiry(t time.Time) int64 {
+	if t.Nanosecond() != 0 {
+		return t.Unix() + 1
+	}
+	return t.Unix()
+}
+
 func expired(at int64, now time.Time) bool { return at != 0 && now.Unix() >= at }
 
 // List returns the bindings and the unredeemed tokens that have not expired.
@@ -268,22 +277,21 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	// Copies, and never nil: an empty list is written as [], not null.
 	d := stored{Version: FileVersion, Bindings: append([]Binding{}, sn.data.Bindings...), Tokens: append([]Pending{}, sn.data.Tokens...)}
 	now := s.now()
-	// What has expired goes first, so that it neither matches nor takes room.
-	// A key that goes hands the key it was rotated from to the keys rotated
-	// from it, so that revoking the first of a chain still reaches the last.
-	// Every binding is repointed, expired or not, so the order does not matter.
-	for _, e := range d.Bindings {
-		if e.RotatedFrom == nil || !expired(e.Expires, now) {
-			continue
-		}
-		for i := range d.Bindings {
-			if c := &d.Bindings[i]; c.RotatedFrom != nil && *c.RotatedFrom == e.Key {
-				from := *e.RotatedFrom
-				c.RotatedFrom = &from
+	// What has expired goes first, so that it neither matches nor takes room,
+	// except an expired key that another binding was rotated from: it stays
+	// as a link, so that revoking any key of a chain still reaches the rest.
+	// Lookup and List already ignore it. Each pass can free the key before it.
+	for pruned := true; pruned; {
+		parent := map[ID]bool{}
+		for _, b := range d.Bindings {
+			if b.RotatedFrom != nil {
+				parent[*b.RotatedFrom] = true
 			}
 		}
+		n := len(d.Bindings)
+		d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return expired(b.Expires, now) && !parent[b.Key] })
+		pruned = len(d.Bindings) < n
 	}
-	d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return expired(b.Expires, now) })
 	d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return expired(t.Expires, now) })
 	if err := fn(&d, now); err != nil {
 		return err
@@ -318,7 +326,7 @@ func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Sec
 			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Retires != nil && t.Principal == principal })
 			held := 0
 			for _, b := range d.Bindings {
-				if b.Principal == principal {
+				if b.Principal == principal && !expired(b.Expires, now) {
 					held++
 				}
 			}
@@ -331,7 +339,7 @@ func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Sec
 		}
 		d.Tokens = append(d.Tokens, Pending{
 			Hash: secret.Hash(), Principal: principal, At: now.Unix(), By: by,
-			Expires: now.Add(ttl).Unix(), Retires: retires,
+			Expires: expiry(now.Add(ttl)), Retires: retires,
 		})
 		return nil
 	})
@@ -352,9 +360,10 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 				at = i
 			}
 		}
-		if at < 0 || slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == key }) {
+		if at < 0 || slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == key && !expired(b.Expires, now) }) {
 			return ErrRefused
 		}
+		d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Key == key }) // an expired link that this key was
 		t := d.Tokens[at]
 		d.Tokens = slices.Delete(d.Tokens, at, at+1)
 		if t.Retires != nil {
@@ -380,10 +389,11 @@ func (s *Store) Bind(key ID, principal, by string) error {
 	}
 	return s.change(func(d *stored, now time.Time) error {
 		for _, b := range d.Bindings {
-			if b.Key == key {
+			if b.Key == key && !expired(b.Expires, now) {
 				return fmt.Errorf("the key is already bound, to %s", b.Principal)
 			}
 		}
+		d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Key == key })
 		if len(d.Bindings)+len(d.Tokens) >= MaxEntries {
 			return ErrFull
 		}
@@ -403,8 +413,8 @@ func (s *Store) Revoke(who string) (removed int, err error) {
 	if keyErr != nil && !codec.ValidName(who) {
 		return 0, fmt.Errorf("%q is neither a key nor a principal", who)
 	}
-	err = s.change(func(d *stored, _ time.Time) error {
-		before := len(d.Bindings) + len(d.Tokens)
+	err = s.change(func(d *stored, now time.Time) error {
+		before := live(d.Bindings, d.Tokens, now)
 		if keyErr == nil {
 			gone := map[ID]bool{key: true}
 			for grew := true; grew; { // each pass follows the rotations one step further
@@ -421,8 +431,24 @@ func (s *Store) Revoke(who string) (removed int, err error) {
 			d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Principal == who })
 			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Principal == who })
 		}
-		removed = before - len(d.Bindings) - len(d.Tokens)
+		removed = before - live(d.Bindings, d.Tokens, now)
 		return nil
 	})
 	return removed, err
+}
+
+// live counts the bindings and tokens that have not expired.
+func live(bs []Binding, ts []Pending, now time.Time) int {
+	n := 0
+	for _, b := range bs {
+		if !expired(b.Expires, now) {
+			n++
+		}
+	}
+	for _, t := range ts {
+		if !expired(t.Expires, now) {
+			n++
+		}
+	}
+	return n
 }
