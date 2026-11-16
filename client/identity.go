@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -161,12 +162,13 @@ func (id *identity) learn(resp *http.Response) {
 // The token names the relay's key. Enrol checks the relay against it in the
 // TLS handshake and sends the token's secret only after that, so a token
 // taken to the wrong host gives nothing away. If the relay refuses with a 4xx
-// status, or the request was never sent, the key file is removed again. If
-// the relay answers 5xx, or its answer is lost, the relay may have bound the
-// key all the same, so Enrol asks the relay whether the key is now known: if
-// it is, it returns "" and no error. If it cannot find out, it keeps the key
-// file and returns an error that is ErrEnrolUnknown. The file is never
-// overwritten, so it must be removed before enrolling again.
+// status, or the request was never sent (the connection was not made, or the
+// TLS handshake failed before any of the request was written), the key file is
+// removed again. If the relay answers 5xx, or its answer is lost, the relay
+// may have bound the key all the same, so Enrol asks the relay whether the key
+// is now known: if it is, it returns "" and no error. If it cannot find out, it
+// keeps the key file and returns an error that is ErrEnrolUnknown. The file is
+// never overwritten, so it must be removed before enrolling again.
 func Enrol(ctx context.Context, token, path string) (principal string, err error) {
 	t, err := keys.ParseToken(token)
 	if err != nil {
@@ -182,12 +184,27 @@ func Enrol(ctx context.Context, token, path string) (principal string, err error
 		return "", err
 	}
 	defer c.Close()
+	// A failure inside the TLS handshake is a request that was never sent, with one
+	// condition: that nothing of the request was written, on this connection or any other
+	// the transport tried. Where that cannot be told, the file is kept.
+	var handshakeFailed, written atomic.Bool
+	wrote := func() { written.Store(true) }
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err != nil {
+				handshakeFailed.Store(true)
+			}
+		},
+		WroteHeaders:         wrote,
+		WroteRequest:         func(httptrace.WroteRequestInfo) { wrote() },
+		GotFirstResponseByte: wrote,
+	})
 	resp, err := redeem(ctx, c, t.Secret)
 	var refused *StatusError
 	switch {
 	case err == nil:
 		return resp.Principal, nil
-	case errors.As(err, &refused) && refused.Status >= 400 && refused.Status < 500, unsent(err):
+	case errors.As(err, &refused) && refused.Status >= 400 && refused.Status < 500, unsent(err), handshakeFailed.Load() && !written.Load():
 		// Refused before anything was bound, or never sent.
 		os.Remove(path)
 		return "", err

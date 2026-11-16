@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -326,6 +327,57 @@ func TestEnrolWhenTheAnswerIsLost(t *testing.T) {
 	}
 	if _, err := os.Stat(second); err != nil {
 		t.Fatalf("the key file of an enrolment of unknown outcome is gone: %v", err)
+	}
+}
+
+// An enrolment that fails inside the TLS handshake sent nothing, not even the token's secret:
+// the key file is removed and the token is still good, whatever the peer did (it closed at
+// once, spoke plain HTTP, or sent bytes that are not TLS). Only a failure before the request
+// was written is treated so; the cases in which the request may have gone out keep the file
+// (TestEnrolWhenTheAnswerIsLost).
+func TestEnrolThatFailsInTheHandshakeRemovesTheKeyFile(t *testing.T) {
+	secret, err := keys.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, serve := range map[string]func(net.Conn){
+		"a peer that closes at once": func(c net.Conn) { c.Close() },
+		"a plain HTTP server": func(c net.Conn) {
+			io.Copy(io.Discard, io.LimitReader(c, 1)) // the ClientHello has started
+			c.Write([]byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"))
+			c.Close()
+		},
+		"bytes that are not TLS": func(c net.Conn) { c.Write([]byte("\x00garbage, not a TLS record at all\r\n")); c.Close() },
+		"a TLS alert":            func(c net.Conn) { c.Write([]byte("\x15\x03\x03\x00\x02\x02\x28")); c.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go serve(c)
+				}
+			}()
+			path := filepath.Join(t.TempDir(), "edge.key")
+			token := keys.Token{Addr: ln.Addr().String(), Pin: testRelay.Pin, Secret: secret}.String()
+			_, err = Enrol(context.Background(), token, path)
+			if err == nil {
+				t.Fatal("Enrol succeeded")
+			}
+			if errors.Is(err, ErrEnrolUnknown) {
+				t.Errorf("the outcome is called unknown, though nothing was sent: %v", err)
+			}
+			if _, statErr := os.Stat(path); statErr == nil {
+				t.Errorf("the key file was kept: %v", err)
+			}
+		})
 	}
 }
 
