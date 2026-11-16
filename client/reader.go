@@ -121,6 +121,7 @@ func (r *Reader) ReadWait(ctx context.Context, offset uint64, limit int) ([]Reco
 
 func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *Consumer) ([]Record, error) {
 	for attempt := 0; ; {
+		asked := time.Now()
 		recs, err := r.read(ctx, offset, limit, pollWait, lease)
 		var gap *quill.GapError
 		switch {
@@ -129,7 +130,16 @@ func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *
 		case err == nil && len(recs) > 0:
 			return recs, nil
 		case err == nil:
+			// An empty answer: nothing came in the wait. One that came back long before
+			// the wait was up is not a long poll, and is not asked again at once.
 			attempt = 0
+			if time.Since(asked) < pollWait {
+				select {
+				case <-time.After(backoff(r.c.opt.backoff, r.c.opt.backoffTo, 1)):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			continue
 		case errors.As(err, &gap) || permanent(err) || errors.Is(err, envelope.ErrVersion) || errors.Is(err, envelope.ErrInvalid):
 			return nil, err
