@@ -323,7 +323,7 @@ func (p *Producer) drain() bool {
 		if pending == 0 {
 			return !closing
 		}
-		wait, err := p.send()
+		wait, shrunk, err := p.send()
 		p.mu.Lock()
 		var se *StatusError
 		switch {
@@ -339,14 +339,16 @@ func (p *Producer) drain() bool {
 			p.mu.Unlock()
 			return false
 		default:
-			// The relay is unreachable or asked for a retry. The records stay
-			// buffered, and a full buffer now refuses instead of waiting.
-			attempt++
+			// The relay is unreachable or asked for a retry, or a request timed out.
+			// The records stay buffered, and a full buffer now refuses instead of waiting.
 			if !p.failing {
 				p.failing = true
 				p.signal()
 			}
-			wait = max(wait, backoff(p.c.opt.backoff, p.c.opt.backoffTo, attempt))
+			if !shrunk { // a halved batch is sent at once, and is no further attempt
+				attempt++
+				wait = max(wait, backoff(p.c.opt.backoff, p.c.opt.backoffTo, attempt))
+			}
 		}
 		p.mu.Unlock()
 		if wait > 0 {
@@ -378,8 +380,10 @@ func backoff(base, limit time.Duration, attempt int) time.Duration {
 
 // send posts one request, the oldest buffered records that fit a batch, and
 // applies the answer. It returns a delay the relay asked for and the error
-// that says the records were not acknowledged.
-func (p *Producer) send() (wait time.Duration, err error) {
+// that says the records were not acknowledged. shrunk says the error was a
+// request that timed out and the batch was halved for the next one, which is
+// sent at once: the link is slow, not down.
+func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 	p.mu.Lock()
 	first := p.acked + 1
 	n := batchLen(len(p.recs), p.slow.apply(p.limit), p.c.opt.MaxBatchBytes, func(i int) int { return len(p.recs[i].payload) })
@@ -398,9 +402,9 @@ func (p *Producer) send() (wait time.Duration, err error) {
 			p.mu.Lock()
 			p.limit = n / 2
 			p.mu.Unlock()
-			return 0, nil
+			return 0, false, nil
 		}
-		return se.RetryAfter, se
+		return se.RetryAfter, false, se
 	}
 	if errors.Is(err, context.DeadlineExceeded) && n > 1 {
 		// The request's own timeout (p.ctx has no deadline): the link did not carry
@@ -409,10 +413,10 @@ func (p *Producer) send() (wait time.Duration, err error) {
 		p.mu.Lock()
 		p.slow.timedOut(n)
 		p.mu.Unlock()
-		return 0, err
+		return 0, true, err
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	p.mu.Lock()
 	p.slow.answered(n, p.c.opt.MaxBatchBytes)
@@ -423,5 +427,5 @@ func (p *Producer) send() (wait time.Duration, err error) {
 	p.acked += uint64(n)
 	p.signal()
 	p.mu.Unlock()
-	return 0, nil
+	return 0, false, nil
 }

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -38,6 +39,44 @@ func TestCloseWakesABackoffSleep(t *testing.T) {
 	}
 	if seen := s.seen(); len(seen) != 2 || seen[1].first != 1 || seen[1].count != 1 {
 		t.Fatalf("requests %+v", seen)
+	}
+}
+
+// After a request timed out the batch is halved and sent again at once (decision
+// 92): the link is slow, not down, so no backoff stands between the halvings, and
+// they do not count as attempts that make the next backoff longer.
+func TestAProducerSendsAHalvedBatchAtOnceAfterATimeout(t *testing.T) {
+	s := &script{answer: ok}
+	c := dial(t, serveTLS(t, carrying(s, 20*time.Millisecond)), func(o *Options) {
+		o.RequestTimeout = 500 * time.Millisecond
+		o.FlushInterval = time.Hour
+		o.backoff, o.backoffTo = 4*time.Second, 4*time.Second
+	})
+	p := c.Topic(testTopic)
+	payloads := make([][]byte, 64)
+	for i := range payloads {
+		payloads[i] = payloadFor(uint64(i + 1))
+	}
+	if _, err := p.AppendBatch(payloads); err != nil {
+		t.Fatal(err)
+	}
+	begun := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := p.Sync(ctx, 64); err != nil {
+		t.Fatal(err)
+	}
+	// 64 and 32 records time out (500 ms each), then four requests of 16 take 320 ms each:
+	// about 2.3 s. With a backoff of 3 to 4 s before each halving it was about 9 s.
+	took := time.Since(begun)
+	t.Logf("two halvings took %v", took)
+	if took > 5*time.Second {
+		t.Fatalf("two halvings took %v: the Producer waited out a backoff between them", took)
+	}
+	for _, r := range s.seen() {
+		if r.count > 16 {
+			t.Fatalf("a request of %d records got through a link that carries 16 in the timeout: %+v", r.count, s.seen())
+		}
 	}
 }
 
