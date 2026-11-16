@@ -19,6 +19,8 @@
 package main
 
 import (
+	"time"
+
 	"context"
 	"errors"
 	"flag"
@@ -176,12 +178,8 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 		logger.Error("reload: the configuration cannot be used; nothing changed", "err", err)
 		return
 	}
-	for _, fixed := range []struct{ name, was, now string }{
-		{"listen", was.Listen, cfg.Listen}, {"root", was.Root, cfg.Root}, {"access", was.Access, cfg.Access},
-	} {
-		if fixed.was != fixed.now {
-			logger.Warn("reload: this setting changes only at a restart", "setting", fixed.name, "in_force", fixed.was, "in_file", fixed.now)
-		}
+	for _, fixed := range changedAtRestart(was, cfg) {
+		logger.Warn("reload: this setting changes only at a restart", "setting", fixed.name, "in_force", fixed.was, "in_file", fixed.now)
 	}
 	setLevel(cfg)
 	failed := false
@@ -195,6 +193,35 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 	step("the relay's keys were", keys.Rekey(cfg.Key, cfg.NextKey))
 	step("the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
 	logger.Info("reloaded", "complete", !failed, "topics", len(cfg.Topics), "key", keys.Pin())
+}
+
+// setting is one setting that differs between the file the relay started with and the file now.
+type setting struct{ name, was, now string }
+
+// changedAtRestart lists the settings that differ and that only a restart applies:
+// the listener, the root and the access file's path, and the ones the
+// configuration's documentation says "change only at a restart". A reload that
+// logs "complete" while ignoring one of these leaves the operator believing it took.
+func changedAtRestart(was, now *config.File) []setting {
+	var out []setting
+	add := func(name string, a, b any) {
+		if sa, sb := fmt.Sprint(a), fmt.Sprint(b); sa != sb {
+			out = append(out, setting{name, sa, sb})
+		}
+	}
+	add("listen", was.Listen, now.Listen)
+	add("root", was.Root, now.Root)
+	add("access", was.Access, now.Access)
+	add("streams_per_principal", was.StreamsPerPrincipal, now.StreamsPerPrincipal)
+	add("stream_idle", time.Duration(was.StreamIdle), time.Duration(now.StreamIdle))
+	add("stream_ttl", time.Duration(was.StreamTTL), time.Duration(now.StreamTTL))
+	add("checkpoint_interval", time.Duration(was.CheckpointInterval), time.Duration(now.CheckpointInterval))
+	add("key_grace", time.Duration(was.KeyGrace), time.Duration(now.KeyGrace))
+	add("limits.header_timeout", time.Duration(was.Limits.HeaderTimeout), time.Duration(now.Limits.HeaderTimeout))
+	add("limits.read_timeout", time.Duration(was.Limits.ReadTimeout), time.Duration(now.Limits.ReadTimeout))
+	add("limits.write_timeout", time.Duration(was.Limits.WriteTimeout), time.Duration(now.Limits.WriteTimeout))
+	add("limits.idle_timeout", time.Duration(was.Limits.IdleTimeout), time.Duration(now.Limits.IdleTimeout))
+	return out
 }
 
 // logState writes the relay's state to its log.

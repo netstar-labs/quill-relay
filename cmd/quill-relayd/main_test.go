@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill-relay/client"
+	"github.com/netstar-labs/quill-relay/internal/config"
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
@@ -288,5 +289,34 @@ func main() {
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "refused:") || !strings.Contains(string(out), "*Keys") {
 		t.Fatalf("a built program with a fake authenticator: %v\n%s", err, out)
+	}
+}
+
+// A reload that cannot apply a setting must say so, whichever setting it is: the
+// ones the configuration's documentation says change only at a restart used to be
+// ignored without a word while the log said the reload was complete.
+func TestAReloadNamesEverySettingThatChangesOnlyAtARestart(t *testing.T) {
+	was := &config.File{Listen: "a:1", Root: "/r", Access: "/a", StreamsPerPrincipal: 10, KeyGrace: config.Duration(time.Hour)}
+	now := *was
+	if got := changedAtRestart(was, &now); len(got) != 0 {
+		t.Fatalf("an unchanged file reports %+v", got)
+	}
+	now = *was
+	now.Listen, now.Root, now.Access = "b:2", "/s", "/b"
+	now.StreamsPerPrincipal, now.StreamIdle, now.StreamTTL = 11, config.Duration(time.Minute), config.Duration(time.Hour)
+	now.CheckpointInterval, now.KeyGrace = config.Duration(time.Second), config.Duration(2*time.Hour)
+	now.Limits.HeaderTimeout, now.Limits.ReadTimeout, now.Limits.WriteTimeout, now.Limits.IdleTimeout = 1, 2, 3, 4
+	got := map[string]bool{}
+	for _, c := range changedAtRestart(was, &now) {
+		got[c.name] = true
+	}
+	for _, name := range []string{"listen", "root", "access", "streams_per_principal", "stream_idle", "stream_ttl", "checkpoint_interval", "key_grace",
+		"limits.header_timeout", "limits.read_timeout", "limits.write_timeout", "limits.idle_timeout"} {
+		if !got[name] {
+			t.Errorf("a change of %s at a reload is not reported", name)
+		}
+	}
+	if len(got) != 12 {
+		t.Errorf("reported %v", got)
 	}
 }
