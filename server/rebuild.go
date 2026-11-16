@@ -81,7 +81,7 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 			return nil, id, 0, fmt.Errorf("making the removal of a checkpoint that is ahead of the log durable: %w", err)
 		}
 	default:
-		table.Load(&ck)
+		table.Load(&ck, t.s.streamNow())
 		from = ck.CentralSeq + 1
 	}
 	for from <= head {
@@ -90,7 +90,7 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		if errors.As(err, &gap) {
 			// Records the table never saw are gone: a stream whose last record
 			// was among them is unknown, and its retry will be stored again.
-			table.IncompleteAt = t.s.cfg.now().Unix()
+			table.IncompleteAt = t.s.streamNow()
 			t.s.log.Warn("deduplication state is incomplete: the rebuild met a gap in the log",
 				"topic", t.name, "from", gap.From, "to", gap.To)
 			from = gap.To + 1

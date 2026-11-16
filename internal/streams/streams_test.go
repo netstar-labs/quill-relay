@@ -121,7 +121,7 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	back := New(8, 3600)
-	back.Load(&dec)
+	back.Load(&dec, 1<<40)
 	if back.Len() != 3 || back.IncompleteAt != 77 || !reflect.DeepEqual(back.Snapshot(logID, 5, 300, 1000), ck) {
 		t.Fatalf("a loaded table snapshots differently")
 	}
@@ -136,7 +136,7 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 	}
 	// Loading more streams than the limit keeps them, and the next new stream pushes one out.
 	small := New(1, 3600)
-	small.Load(&dec)
+	small.Load(&dec, 1<<40)
 	small.Advance("edge", id(5), 1, 1, 6, 400)
 	if small.Len() != 3 || small.Get("edge", id(2)) != nil {
 		t.Fatalf("over-limit load: len %d", small.Len())
@@ -168,5 +168,28 @@ func TestResetAndUndo(t *testing.T) {
 	tb.Undo("p", id(1), 0, 20, 100, 0)
 	if s := tb.Get("p", id(1)); s.HWM != 100 || s.Resets != 0 || s.LastResetAt != 0 {
 		t.Fatalf("after the undo: %+v", s.Stream)
+	}
+}
+
+// A mark from the future (the wall clock was wrong when the checkpoint was
+// written) is loaded as now, so the stream can idle and be replaced, and the
+// principal at its limit is not locked out until that time arrives.
+func TestLoadTakesMarksFromTheFutureAsNow(t *testing.T) {
+	ck := wire.Checkpoint{Streams: []wire.Stream{
+		{Principal: "edge", ID: id(1), HWM: 5, LastCentral: 5, LastSeen: 1_000},
+		{Principal: "edge", ID: id(2), HWM: 5, LastCentral: 6, LastSeen: 1 << 40},
+	}}
+	tb := New(2, 3600)
+	tb.Load(&ck, 2_000)
+	if tb.Room("edge", 2_000) {
+		t.Fatal("a table at its limit of two has room for a third stream with both used within the hour")
+	}
+	// An hour and a second on, the stream from the future has idled like the other.
+	if !tb.Room("edge", 2_000+3601) {
+		t.Fatal("a stream marked in the future still holds its place an hour after the table's now")
+	}
+	// And it expires like the other, a week on, instead of staying until the year it names.
+	if got := tb.Snapshot([16]byte{}, 6, 2_000+8*24*3600, 7*24*3600); len(got.Streams) != 0 {
+		t.Errorf("after a week and a day, %d streams are still remembered", len(got.Streams))
 	}
 }

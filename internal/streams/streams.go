@@ -153,12 +153,15 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 
 // Load replaces the table's content with a checkpoint's. A principal with more
 // streams than the limit keeps them all until new streams push the oldest out.
-func (t *Table) Load(c *wire.Checkpoint) {
+func (t *Table) Load(c *wire.Checkpoint, now int64) {
 	t.byPrincipal = map[string]map[envelope.StreamID]*Stream{}
 	t.n = len(c.Streams)
 	t.IncompleteAt = c.IncompleteAt
 	for i := range c.Streams {
-		s := &Stream{Stream: c.Streams[i], used: c.Streams[i].LastSeen}
+		// A mark from the future, left by a wall clock that was wrong while the
+		// checkpoint was written, is taken as now: kept, it would hold the stream
+		// in the table, and its principal's room, until that time arrived.
+		s := &Stream{Stream: c.Streams[i], used: min(c.Streams[i].LastSeen, now)}
 		s.Gaps = slices.Clone(s.Gaps)
 		of := t.byPrincipal[s.Principal]
 		if of == nil {

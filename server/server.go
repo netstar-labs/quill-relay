@@ -94,6 +94,7 @@ type Config struct {
 	syncTail func(dir string) error               // makes a reopened log's newest segment durable; syncNewestSegment if nil
 	syncDir  func(dir string) error               // makes a file removed from dir stay removed; atomicfile.SyncDir if nil
 	now      func() time.Time                     // the clock; time.Now if nil
+	mono     func() time.Duration                 // tests: time since New, as the stream table sees it; the steady part of now if nil
 	drain    time.Duration                        // how long Close waits for requests in flight; 30 s if zero
 }
 
@@ -121,7 +122,9 @@ var (
 // Server is a relay.
 type Server struct {
 	cfg    Config
-	auth   *Keys // the Authenticator, if it is this module's own; nil under a test's fake
+	t0     time.Time // the clock when New ran, with its monotonic reading
+	wall0  int64     // t0 in Unix seconds
+	auth   *Keys     // the Authenticator, if it is this module's own; nil under a test's fake
 	log    *slog.Logger
 	topics map[string]*topic
 
@@ -342,7 +345,8 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.Root, stateDir), 0o700); err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, topics: map[string]*topic{}, refusals: map[string]uint64{}}
+	t0 := cfg.now()
+	s := &Server{cfg: cfg, t0: t0, wall0: t0.Unix(), log: cfg.Logger, topics: map[string]*topic{}, refusals: map[string]uint64{}}
 	s.auth, _ = cfg.Authenticator.(*Keys)
 	s.lim.Store(&s.cfg.Limits)
 	s.ctxQuit, s.quitNow = context.WithCancel(context.Background())
@@ -362,6 +366,17 @@ func New(cfg Config) (*Server, error) {
 	s.bg.Add(1)
 	go s.checkpointer()
 	return s, nil
+}
+
+// streamNow is the stream table's clock in Unix seconds: the wall clock as New
+// read it, plus the time since by the monotonic clock, so that a step of the wall
+// clock neither expires streams nor keeps them from idling. The marks in a
+// checkpoint are on the same scale.
+func (s *Server) streamNow() int64 {
+	if s.cfg.mono != nil {
+		return s.wall0 + int64(s.cfg.mono()/time.Second)
+	}
+	return s.wall0 + int64(s.cfg.now().Sub(s.t0)/time.Second)
 }
 
 // enter admits one request, unless the server is closing.

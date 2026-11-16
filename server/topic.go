@@ -92,7 +92,7 @@ func failed(log topicLog, err error) bool {
 // append is the ingest path for one request (docs/protocol.md, "What the relay
 // does with it").
 func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRequest) (wire.Ack, error) {
-	now := t.s.cfg.now().Unix()
+	now := t.s.streamNow()
 	last := req.First + uint64(req.Count) - 1
 
 	t.arriving.Add(1)
@@ -302,7 +302,7 @@ func (t *topic) checkpointNow() error {
 		}
 		return nil
 	}
-	now := t.s.cfg.now().Unix()
+	now := t.s.streamNow()
 	ck := t.table.Snapshot(t.logID, t.tail, now, int64(t.s.cfg.StreamTTL/time.Second))
 	t.dirty = false
 	t.mu.Unlock()
@@ -331,7 +331,7 @@ func (t *topic) close() error {
 		t.mu.Unlock()
 		return nil
 	}
-	ck := t.table.Snapshot(t.logID, t.tail, t.s.cfg.now().Unix(), int64(t.s.cfg.StreamTTL/time.Second))
+	ck := t.table.Snapshot(t.logID, t.tail, t.s.streamNow(), int64(t.s.cfg.StreamTTL/time.Second))
 	t.mu.Unlock()
 	t.dropLeases()
 	if err := log.Close(); err != nil {
@@ -362,7 +362,7 @@ func (t *topic) dedupIncompleteLocked() bool {
 		return false
 	}
 	at := t.table.IncompleteAt
-	return at != 0 && t.s.cfg.now().Unix()-at < int64(t.s.cfg.StreamTTL/time.Second)
+	return at != 0 && t.s.streamNow()-at < int64(t.s.cfg.StreamTTL/time.Second)
 }
 
 func (t *topic) stat() TopicStat {

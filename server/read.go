@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -131,8 +132,10 @@ func (s *Server) handleRecords(c *call) error {
 	return nil
 }
 
-// scan reads up to limit records from the log into frames, stopping once they
-// reach maxBytes: at least one record if one is there, whatever its size. An
+// scan reads up to limit records from the log into frames, stopping before the
+// record that would take them past maxBytes: the first record is always taken,
+// whatever its size, so the answer is never larger than the larger of maxBytes
+// and one record. The next read starts with the record left behind. An
 // error met after records is left for the next read, as quill's Read leaves it:
 // the records are the answer, and the next read meets the error again unless it
 // was a fault of the moment. A gap is left silently, since the next read answers
@@ -141,6 +144,9 @@ func (s *Server) handleRecords(c *call) error {
 // topic is reopened.
 func scan(log topicLog, from uint64, limit, maxBytes int) (frames []byte, n int, stopped, err error) {
 	err = log.Scan(from, limit, func(r quill.Record) bool {
+		if n > 0 && len(frames)+len(r.Payload)+3*binary.MaxVarintLen64 > maxBytes {
+			return false // this record would take the answer past maxBytes: the next read starts with it
+		}
 		frames = wire.AppendFrame(frames, r.Seq, r.At, r.Payload)
 		n++
 		return len(frames) < maxBytes
@@ -314,13 +320,13 @@ func (s *Server) handleReset(c *call) error {
 	if req.Reason == "" || len(req.Reason) > 200 || req.To == nil || *req.To > wire.MaxStreamSeq {
 		return refuse(http.StatusBadRequest, wire.CodeMalformed, "a reset needs a reason of 1 to 200 bytes and a sequence")
 	}
-	now := s.cfg.now()
+	now, at := s.cfg.now(), s.streamNow()
 	t.mu.Lock()
 	var before int64
 	if st := t.table.Get(c.principal, id); st != nil {
 		before = st.LastResetAt
 	}
-	was, ok := t.table.Reset(c.principal, id, *req.To, now.Unix())
+	was, ok := t.table.Reset(c.principal, id, *req.To, at)
 	if !ok {
 		t.mu.Unlock()
 		return errNotRewound
@@ -331,7 +337,7 @@ func (s *Server) handleReset(c *call) error {
 	// for again, but one that was half-kept would not be noticed.
 	if err := t.checkpointNow(); err != nil {
 		t.mu.Lock()
-		t.table.Undo(c.principal, id, *req.To, now.Unix(), was, before)
+		t.table.Undo(c.principal, id, *req.To, at, was, before)
 		t.mu.Unlock()
 		return fmt.Errorf("%w: the reset could not be made durable: %w", errStorage, err)
 	}
