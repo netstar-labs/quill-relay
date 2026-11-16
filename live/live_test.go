@@ -214,6 +214,20 @@ func (h *harness) down(container, dir, program, process string) {
 	h.hold(dir, program)
 	kill(container, process)
 	h.waitFor(process+" to be gone from "+container, 20*time.Second, func() bool { return !h.running(container, process) })
+	// The supervisor may have been between its look at the flag and its exec when
+	// the flag was written: it then starts the program a moment after the kill
+	// found nothing, and "gone" was seen before it was there. A run of the live
+	// tier kept the proof: the edge writer, held down for a restore, was started
+	// inside it and failed on the directory being replaced. Look again, and kill
+	// what was started.
+	for range 3 {
+		time.Sleep(500 * time.Millisecond)
+		if !h.running(container, process) {
+			return
+		}
+		kill(container, process)
+		h.waitFor(process+" to be gone from "+container+" the second time", 20*time.Second, func() bool { return !h.running(container, process) })
+	}
 }
 
 func address(t *testing.T, container string) string {
@@ -888,7 +902,8 @@ func TestLive(t *testing.T) {
 		h.waitFor("the shipper to be down for the reset", 20*time.Second, func() bool { return !h.running(e.container, "quill-ship") })
 		out, err := sh(e.container, "/qr/bin/quill-ship reset -dir /qr/data/log -identity /qr/data/edge.key -topic "+topic+" -reason 'live tier restore' 2>&1")
 		if err != nil {
-			t.Fatalf("quill-ship reset: %v\n%s", err, out)
+			listing, _ := sh(e.container, "ls -la --full-time /qr/data/log; date +%T.%N")
+			t.Fatalf("quill-ship reset: %v\n%s\nthe edge log's directory now:\n%s\nthe container:\n%s", err, out, listing, state(e.container))
 		}
 		e.rewound = true
 		h.release(e.dir, "ship")
