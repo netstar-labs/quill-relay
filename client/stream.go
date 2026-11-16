@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -108,6 +109,13 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 			if se.Status == http.StatusRequestEntityTooLarge && n > 1 {
 				s.limit = n / 2
 				continue
+			}
+			if se.Status == http.StatusRequestEntityTooLarge {
+				// n is 1: this record alone is over the limit. Sending it again or
+				// skipping it changes nothing, and skipping would lose it.
+				return total, fmt.Errorf("record %d, a payload of %d bytes, is too large for one request to the relay (or a proxy in front of it): "+
+					"raise the relay's limits.body_bytes, or lower the edge writer's MaxPayloadBytes (the payload must fit body_bytes less about 30 bytes): %w",
+					first, len(recs[0].Payload), err)
 			}
 			if se.Permanent() {
 				return total, err

@@ -167,6 +167,15 @@ acknowledged is sent again, and the relay skips what it already has.
   `ConsumerTTL` delete what the shipper has not shipped. When that happens the shipper logs the lost range,
   and the relay records the same range as a gap in the stream once the next record arrives.
 - One shipper per log. A second gets quill's `ErrLocked`.
+- **A record must fit in one request.** The relay refuses a request over `limits.body_bytes` (4 MiB by
+  default), and the shipper sends a record whole: its payload must be under `body_bytes` less about 30 bytes of
+  framing. quill's own default `MaxPayloadBytes` is 64 MiB, so **set the edge writer's `MaxPayloadBytes` lower**,
+  below what the relay takes. A record that is too large gets a 413 as a request of its own, which is permanent:
+  the shipper stops with an error that names the record's sequence and size (`quill-ship run` exits 1) and
+  ships nothing after it. It does not skip the record, because that would lose it silently. To recover, raise
+  `limits.body_bytes` on the relay (see the note on `FlushBytes` in [architecture.md](architecture.md) before
+  going to 8 MiB or more), send the relay `SIGHUP` so that it takes the new limit, and start the shipper again.
+  A proxy in front of the relay can give the same 413 from its own limit; raise that one instead.
 
 ### When an edge log is restored from a backup
 
