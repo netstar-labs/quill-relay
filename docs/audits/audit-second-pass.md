@@ -44,6 +44,13 @@ Not read by anyone in either pass, as far as the reports say: `client/producer.g
 - **A ten-run loop with those diagnostics: nine passed, one failed**, in "an edge restored from a copy", with a message the first pass had not recorded: `quill-ship reset … quill: not a log: /qr/data/log has no quill.tail`. In that run `quill.tail` is present afterwards, so it was absent at the moment of the read. A cause that fits (inferred, **not** tested): quill replaces `quill.tail` by renaming over it, which a bind mount from the host may not make atomic, and the harness runs `reset` while the edge writer is running. The other two messages did not recur in the ten runs, so nothing new is known about them.
 - **One unexplained gate failure**: the first gate run on the bounded-wait branch ended `FAIL` after the `ship` package passed; its output was not kept, and two further gate runs and eight `-race` runs of the `server` package on the same tree passed.
 
+## What the owner decided (2026-11-16)
+
+- **Accepted** decisions 83, 85 (measurement rules), 88, 89, 90, 91, 92 and the change of `Serve` to return nil after `Close`; decision 93 is new.
+- **S1: yes**, for a stream the relay still knows (decision 93, done).
+- **S8: leave** (decision 69 is the rule). **F48: leave and document** (a woken read can be refused as principal-busy; the client retries). **R2: no change.**
+- **E1** done (`State` refuses an answer for another stream). **E2, E3, E5, E6: leave.** **E4** done (`GOMEMLIMIT` in the user guide). **C5** done (a reload names every setting that changes only at a restart). **C4** done.
+
 ## Evidence for the tree that was tagged
 
 - Full gate (`FUZZTIME=20s hack/gate.sh`): green on the final commit, and on each batch before it was merged. It failed once on the last batch (the client test noted under Open) and passed twice on the same tree afterwards.

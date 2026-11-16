@@ -286,7 +286,9 @@ Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on th
   up to 8 MiB (a fixed figure, not tied to `body_bytes`) of unflushed records per topic. A read's answer is
   held to `limits.read_bytes` (4 MiB) in the same way. The relay's peak
   resident size in the measured runs was under 50 MB. Lower `limits.body_bytes` or `limits.concurrent` on a
-  host that cannot spare 1 GiB.
+  host that cannot spare 1 GiB. The relay sets no Go memory limit, so its resident size rides above the live
+  data until the garbage collector runs (about 1.7 GiB of heap with 256 large reads in flight, against 1.07 GiB
+  live); on a host with little memory to spare set `GOMEMLIMIT` for the daemon (for example `GOMEMLIMIT=1500MiB`).
 - **Concurrent requests**: each sender has one request in flight, so the relay refuses nothing while the senders
   number fewer than `limits.concurrent`; at the limit it answers 503 `busy` with `Retry-After`, and the
   refusals cost each request a second or more. On a 2-vCPU, 3.9 GB host with about 100 senders at 30,000
