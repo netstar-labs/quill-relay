@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -231,7 +232,10 @@ func dialWith(opt Options, f keys.File, path string) (*Client, error) {
 }
 
 // Close closes every Producer, which delivers what it can within
-// CloseTimeout, and the connections. It returns the producers' errors.
+// CloseTimeout, and the connections. The Producers close together, so Close
+// takes about CloseTimeout however many topics there are. It returns the
+// producers' errors, those of a topic's replaced Producers first, then the
+// others in the order of their topics' names.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -242,11 +246,18 @@ func (c *Client) Close() error {
 		errs = append(errs, fmt.Errorf("%d more producers had stopped with an error no retry can change", c.dropped))
 	}
 	c.mu.Unlock()
-	for _, p := range producers {
-		if err := p.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("topic %s: %w", p.topic, err))
-		}
+	names := slices.Sorted(maps.Keys(producers))
+	closed := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			if err := producers[name].Close(); err != nil {
+				closed[i] = fmt.Errorf("topic %s: %w", name, err)
+			}
+		})
 	}
+	wg.Wait()
+	errs = append(errs, closed...) // Join drops the nils
 	c.http.CloseIdleConnections()
 	return errors.Join(errs...)
 }
