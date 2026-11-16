@@ -28,8 +28,9 @@ type Consumer struct {
 	name string
 	ttl  time.Duration
 
-	stop chan struct{} // closed by Close
-	done chan struct{} // closed when the renewing goroutine has ended
+	ctx    context.Context // the renewing goroutine's; cancelled by Close, to end a renewal in flight
+	cancel context.CancelFunc
+	done   chan struct{} // closed when the renewing goroutine has ended
 
 	mu        sync.Mutex
 	token     string
@@ -50,11 +51,12 @@ func (r *Reader) Consumer(name string, opts quill.ConsumerOptions) (*Consumer, e
 	case quill.ProtectOff:
 		req.Protect = wire.ProtectOff
 	}
-	c := &Consumer{r: r, name: name, stop: make(chan struct{}), done: make(chan struct{})}
+	c := &Consumer{r: r, name: name, done: make(chan struct{})}
 	resp, err := control[wire.LeaseResponse](r.c, context.Background(), http.MethodPost, c.path("/lease"), nil, "", req)
 	if err != nil {
 		return nil, err
 	}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.token, c.offset, c.protected = resp.Token, resp.Offset, resp.Protected
 	c.ttl = time.Duration(resp.TTLMillis) * time.Millisecond
 	go c.keep()
@@ -82,8 +84,8 @@ func (c *Consumer) usable() error {
 }
 
 // renew makes one lease request under the token.
-func (c *Consumer) renew(req wire.LeaseRequest) (wire.LeaseResponse, error) {
-	return control[wire.LeaseResponse](c.r.c, context.Background(), http.MethodPost, c.path("/lease"), nil, c.leaseToken(), req)
+func (c *Consumer) renew(ctx context.Context, req wire.LeaseRequest) (wire.LeaseResponse, error) {
+	return control[wire.LeaseResponse](c.r.c, ctx, http.MethodPost, c.path("/lease"), nil, c.leaseToken(), req)
 }
 
 // keep renews the lease three times in its length until Close, or until the
@@ -94,10 +96,10 @@ func (c *Consumer) keep() {
 	defer tick.Stop()
 	for {
 		select {
-		case <-c.stop:
+		case <-c.ctx.Done():
 			return
 		case <-tick.C:
-			if _, err := c.renew(wire.LeaseRequest{}); errors.Is(err, ErrLeaseLost) {
+			if _, err := c.renew(c.ctx, wire.LeaseRequest{}); errors.Is(err, ErrLeaseLost) {
 				return
 			}
 		}
@@ -154,7 +156,7 @@ func (c *Consumer) Lag() (uint64, error) {
 	if err := c.usable(); err != nil {
 		return 0, err
 	}
-	resp, err := c.renew(wire.LeaseRequest{})
+	resp, err := c.renew(context.Background(), wire.LeaseRequest{})
 	return resp.Lag, err
 }
 
@@ -201,6 +203,8 @@ func (c *Consumer) Follow(ctx context.Context) iter.Seq2[Record, error] {
 
 // Close releases the lease, so another client can take the consumer at once.
 // The consumer and its offset stay on the relay.
+// A renewal in flight is cancelled, so against a relay that does not answer,
+// Close takes at most RequestTimeout, for the release.
 func (c *Consumer) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -209,9 +213,9 @@ func (c *Consumer) Close() error {
 	}
 	c.closed = true
 	c.mu.Unlock()
-	close(c.stop)
+	c.cancel() // a renewal in flight ends; the release below is the one request Close waits for
 	<-c.done
-	_, err := c.renew(wire.LeaseRequest{Release: true})
+	_, err := c.renew(context.Background(), wire.LeaseRequest{Release: true})
 	if errors.Is(err, ErrLeaseLost) {
 		return nil // it is released either way
 	}
