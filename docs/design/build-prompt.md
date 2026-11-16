@@ -212,7 +212,7 @@ Stop after each phase and hand back (see below). Do not start the next phase unt
 5. Tag `v0.1.0` and stop. Do not push unless asked.
 
 **Stage 2 — a later session, ending at v0.2.0**: the complete house audit sequence as a workflow, as quill's
-stage 2. Weight it toward **A3 threat model** (a network-facing service), **A5 silent degradation** (deduplication
+stage 2; the prompt of record is [audit-prompt.md](audit-prompt.md). Weight it toward **A3 threat model** (a network-facing service), **A5 silent degradation** (deduplication
 and rewind), **A6 format compatibility** (envelope, checkpoint), and **L3/L3b live topology**.
 
 ## What to hand back at each stop

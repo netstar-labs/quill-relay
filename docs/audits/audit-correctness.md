@@ -48,7 +48,7 @@
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F29 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./internal/keys -run TestF29 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F29 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./internal/keys -run TestF29 -count=1 -v`
 - Observed:
 
 ```
@@ -81,7 +81,7 @@ f29_test.go:44: C survives revocation of A
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F34 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF34 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F34 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF34 -count=1 -v`
 - Observed:
 
 ```
@@ -112,7 +112,7 @@ quill.Read: n=37 err=<nil>
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F44 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF44 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F44 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF44 -count=1 -v`
 - Observed:
 
 ```
@@ -145,7 +145,7 @@ quill.Read: n=37 err=<nil>
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F17 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./internal/wire -run 'TestF17' -v -count=1`
+- Command: `cd <repo>/.audit/repro/F17 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./internal/wire -run 'TestF17' -v -count=1`
 - Observed:
 
 ```
@@ -164,13 +164,13 @@ With the proposed fix applied in the copy only, both inputs are refused by Decod
 
 **Behaviour changing:** yes. **Changes semantics:** yes.
 
-**Skeptic's note.** I kept CONFIRMED because the inconsistency with the documented "strict" behaviour is reproduced. The security impact is close to nil: the only caller is the client, the relay is trusted over TLS, and the status decides retries. A reviewer who wants a concrete exploit should treat this as consistency hardening, not a vulnerability. The reproduction lives only in /Users/mac/Development/nslabs/quill-relay/.audit/repro/F17; the repository itself was not modified.
+**Skeptic's note.** I kept CONFIRMED because the inconsistency with the documented "strict" behaviour is reproduced. The security impact is close to nil: the only caller is the client, the relay is trusted over TLS, and the status decides retries. A reviewer who wants a concrete exploit should treat this as consistency hardening, not a vulnerability. The reproduction lives only in <repo>/.audit/repro/F17; the repository itself was not modified.
 
 ### F24: Adopted unfsynced tail acked as durable after reopen
 
 - **Verdict:** CONFIRMED. **Severity:** low. **Dimension:** correctness. **Found by:** C-streams.
 - **Outcome:** fixed, `21ade62`.
-- **Anchors** (at the audited tree `f235ae5`): `server/rebuild.go:77-103`, `server/topic.go:139-142`, `server/topic.go:160`, `server/topic.go:240-274`, `/Users/mac/go/pkg/mod/github.com/netstar-labs/quill@v0.2.1/load.go:364-376`, `/Users/mac/go/pkg/mod/github.com/netstar-labs/quill@v0.2.1/load.go:392-408`, `/Users/mac/go/pkg/mod/github.com/netstar-labs/quill@v0.2.1/flush.go:291-304`, `/Users/mac/go/pkg/mod/github.com/netstar-labs/quill@v0.2.1/flush.go:60-64`.
+- **Anchors** (at the audited tree `f235ae5`): `server/rebuild.go:77-103`, `server/topic.go:139-142`, `server/topic.go:160`, `server/topic.go:240-274`, `$GOMODCACHE/github.com/netstar-labs/quill@v0.2.1/load.go:364-376`, `$GOMODCACHE/github.com/netstar-labs/quill@v0.2.1/load.go:392-408`, `$GOMODCACHE/github.com/netstar-labs/quill@v0.2.1/flush.go:291-304`, `$GOMODCACHE/github.com/netstar-labs/quill@v0.2.1/flush.go:60-64`.
 - **Decisions touched:** 6, 17, 42.
 
 **Claim.** quill adopts intact unsynced frames on reopen; relay rebuild folds them and Sync returns immediately, acking duplicates with no fsync.
@@ -179,7 +179,7 @@ With the proposed fix applied in the copy only, both inputs are refused by Decod
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F24 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF24 -count=1 -race -v`
+- Command: `cd <repo>/.audit/repro/F24 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF24 -count=1 -race -v`
 - Observed:
 
 ```
@@ -214,7 +214,7 @@ With the proposed fix applied in the copy only, both inputs are refused by Decod
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F26 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -run TestF26 -v ./server`
+- Command: `cd <repo>/.audit/repro/F26 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -run TestF26 -v ./server`
 - Observed:
 
 ```
@@ -242,7 +242,7 @@ Unfixed copy: close logged 'level=WARN msg="checkpoint not written" topic=events
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F27 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -run TestF27 -v ./server`
+- Command: `cd <repo>/.audit/repro/F27 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -run TestF27 -v ./server`
 - Observed:
 
 ```
@@ -255,7 +255,7 @@ Unfixed copy: close logged 'level=WARN msg="checkpoint not written" topic=events
 FAIL  (no data race reported)
 ```
 
-- Program: In-package test /Users/mac/Development/nslabs/quill-relay/.audit/repro/F27/server/f27_test.go. Config comes from testConfig(t), with cfg.open replaced by a wrapper around openQuill. For a Dir ending in "b" the wrapper signals `entered`, blocks on `release`, then returns the log wrapped in a Close-counting struct (countLog). The test starts New(cfg), then runs `go s.Reload([]Topic{topicNamed(testTopic), topicNamed("b")}, Limits{})`. It waits for `entered`, calls s.Close(), closes `release`, and waits for Reload. It then asserts the Close count of b's log is nonzero, and also tries quill.Open on root/b to show the lock is held. It fails with LEAK as shown above.
+- Program: In-package test <repo>/.audit/repro/F27/server/f27_test.go. Config comes from testConfig(t), with cfg.open replaced by a wrapper around openQuill. For a Dir ending in "b" the wrapper signals `entered`, blocks on `release`, then returns the log wrapped in a Close-counting struct (countLog). The test starts New(cfg), then runs `go s.Reload([]Topic{topicNamed(testTopic), topicNamed("b")}, Limits{})`. It waits for `entered`, calls s.Close(), closes `release`, and waits for Reload. It then asserts the Close count of b's log is nonzero, and also tries quill.Open on root/b to show the lock is held. It fails with LEAK as shown above.
 - Not executed: Nothing needed for the claim was left unrun. Not run: the full suite, and a SIGHUP-vs-SIGTERM overlap in the real daemon, which is serialized by main.go's single select loop.
 
 **Recommended fix.** Have Close take s.reload around its topic snapshot. After setting closed and before `s.allTopics()` at server.go:426, do `s.reload.Lock(); defer s.reload.Unlock()`, or lock at the top of Close after the closed flag is set. A Reload that has already passed its check then finishes its insertion before Close snapshots, so its topics are closed. A Reload that starts later sees `closed` and returns errClosed. Re-checking `closed` under s.mu at insertion, as the finding suggests, is not enough on its own, because Close could still set `closed` and snapshot between that check and the tmu insertion. That variant would also need s.mu held across the tmu insert. The simplest correct fix is Close takin [...]
@@ -268,7 +268,7 @@ FAIL  (no data race reported)
 
 - **Verdict:** CONFIRMED. **Severity:** low. **Dimension:** correctness. **Found by:** C-streams.
 - **Outcome:** fixed, `e098652`.
-- **Anchors** (at the audited tree `f235ae5`): `ship/ship.go:334-335`, `server/read.go:290`, `/Users/mac/go/pkg/mod/github.com/netstar-labs/quill@v0.2.1/state.go:291`, `/Users/mac/go/pkg/mod/github.com/netstar-labs/quill@v0.2.1/consumer.go:155-161`.
+- **Anchors** (at the audited tree `f235ae5`): `ship/ship.go:334-335`, `server/read.go:290`, `$GOMODCACHE/github.com/netstar-labs/quill@v0.2.1/state.go:291`, `$GOMODCACHE/github.com/netstar-labs/quill@v0.2.1/consumer.go:155-161`.
 - **Decisions touched:** 57, 59.
 
 **Claim.** Offset()-1 on uint64 yields MaxUint64 and a misleading 400.
@@ -277,7 +277,7 @@ FAIL  (no data race reported)
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F28 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./ship -run TestF28 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F28 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./ship -run TestF28 -count=1 -v`
 - Observed:
 
 ```
@@ -294,7 +294,7 @@ Reset = 0, 0, relay: 400 malformed: a reset needs a reason of 1 to 200 bytes and
 
 **Behaviour changing:** no. **Changes semantics:** no.
 
-**Skeptic's note.** The failure is loud, not silent: Reset returns an error and the shipper keeps refusing to ship, so no data is lost or skipped. The bug itself is real: an unguarded uint64 underflow whose error message misleads. Quill never produces offset 0 (the first consumer offset is the first retained sequence, at least 1), so only a manually edited consumer file triggers it. Low severity is right. The repro copy is in /Users/mac/Development/nslabs/quill-relay/.audit/repro/F28, and the main tree is untouched.
+**Skeptic's note.** The failure is loud, not silent: Reset returns an error and the shipper keeps refusing to ship, so no data is lost or skipped. The bug itself is real: an unguarded uint64 underflow whose error message misleads. Quill never produces offset 0 (the first consumer offset is the first retained sequence, at least 1), so only a manually edited consumer file triggers it. Low severity is right. The repro copy is in <repo>/.audit/repro/F28, and the main tree is untouched.
 
 ### F31: Rotate spam stalls key lookups and floods logs
 
@@ -308,7 +308,7 @@ Reset = 0, 0, relay: 400 malformed: a reset needs a reason of 1 to 200 bytes and
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F31 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -run TestF31RotateSpam -v ./internal/keys/`
+- Command: `cd <repo>/.audit/repro/F31 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -run TestF31RotateSpam -v ./internal/keys/`
 - Observed:
 
 ```
@@ -318,14 +318,14 @@ under 8 rotators n=1421 p50=10.083µs p99=84.2965ms max=103.889834ms ; rotate ca
 (-race clean, darwin)
 ```
 
-- Program: File /Users/mac/Development/nslabs/quill-relay/.audit/repro/F31/internal/keys/f31_test.go, package keys, in-package test. It opens a Store with openStore and binds a 'victim' key and an 'attacker' key. A measure() helper loops s.Lookup(victim) with a 50µs sleep for 2 s and returns sorted latencies. Baseline: measure alone. Attack: 8 goroutines loop s.Issue("attacker", "rotation of x", 5*time.Minute, &old), which is exactly what handleRotate calls, while measure() runs again. It logs p50, p99 and max for each run.
+- Program: File <repo>/.audit/repro/F31/internal/keys/f31_test.go, package keys, in-package test. It opens a Store with openStore and binds a 'victim' key and an 'attacker' key. A measure() helper loops s.Lookup(victim) with a 50µs sleep for 2 s and returns sorted latencies. Baseline: measure alone. Attack: 8 goroutines loop s.Issue("attacker", "rotation of x", 5*time.Minute, &old), which is exactly what handleRotate calls, while measure() runs again. It logs p50, p99 and max for each run.
 - Not executed: I did not run the full server path (TLS handshakes, HTTP POST /v1/keys/rotate over 8 connections), which would also show the Info log volume. I did not run on Linux, so the ms-scale stall there is inferred to be smaller than the darwin figure. To check the server path, write a server-package test with 8 authenticated connections looping POST /v1/keys/rotate and time Authenticate or a stat request from a second principal.
 
 **Recommended fix.** Minimal fix: add a small per-principal fixed-window limiter for handleRotate, like the enrolment limiter in server/enrol.go:55-70. Refuse with 429 rate_limited and Retry-After before calling Issue. Change s.log.Info at enrol.go:130 to the budgeted s.notice, or log it under a budget. This changes behaviour a correct client can observe, because a client that rotates faster than the limit now gets 429, so changes_semantics is true. The proposed "publish snapshot before syncDir" is not recommended. It would let Lookup see a binding or revocation that is not yet durable, which weakens the write-then-publish ordering. If Lookup contention needs fixing separately, let current() return the already-l [...]
 
 **Behaviour changing:** yes. **Changes semantics:** yes.
 
-**Skeptic's note.** The attack needs an enrolled key, and the per-principal cap of 8 in-flight requests bounds it. Revocation (decision 68) stops it. The measured p99 comes from the store-level path on darwin, where fsync is expensive, so a Linux deployment will see a smaller stall. The stall is real because current() waits on s.mu once the file has been renamed. The repro copy is in /Users/mac/Development/nslabs/quill-relay/.audit/repro/F31. The real tree was not modified.
+**Skeptic's note.** The attack needs an enrolled key, and the per-principal cap of 8 in-flight requests bounds it. Revocation (decision 68) stops it. The measured p99 comes from the store-level path on darwin, where fsync is expensive, so a Linux deployment will see a smaller stall. The stall is real because current() waits on s.mu once the file has been renamed. The repro copy is in <repo>/.audit/repro/F31. The real tree was not modified.
 
 ### F32: client.Enrol deletes key file on ambiguous outcomes
 
@@ -339,7 +339,7 @@ under 8 rotators n=1421 p50=10.083µs p99=84.2965ms max=103.889834ms ; rotate ca
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F32 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./client -run 'TestF32' -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F32 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./client -run 'TestF32' -count=1 -v`
 - Observed:
 
 ```
@@ -368,7 +368,7 @@ TestF32LostAnswerProbeFails: Enrol err=Post "https://127.0.0.1:59992/v1/enrol": 
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F35 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF35 -count=1 -race -v`
+- Command: `cd <repo>/.audit/repro/F35 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF35 -count=1 -race -v`
 - Observed:
 
 ```
@@ -400,7 +400,7 @@ f35_test.go:46: refusals: 0
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F36 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF36 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F36 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF36 -count=1 -v`
 - Observed:
 
 ```
@@ -433,7 +433,7 @@ f35_test.go:46: refusals: 0
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F37 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF37 -race -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F37 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF37 -race -count=1 -v`
 - Observed:
 
 ```
@@ -443,7 +443,7 @@ f37_test.go:38: client gone counted as storage: map[storage:1]
 --- FAIL: TestF37ClientTimeoutCountedAsStorage (0.73s)   (-race clean, no race reports)
 ```
 
-- Program: /Users/mac/Development/nslabs/quill-relay/.audit/repro/F37/server/f37_test.go: an in-package test with a topicLog wrapper stallLog whose Sync does `<-ctx.Done(); return ctx.Err()` (what quill's Sync does on a stalled flush, flush.go:322-325). It starts a server with that log, serves s.Handler() over httptest TLS (serveHandler), and POSTs a 3-record append with a 300ms client context timeout. After the client gives up it asserts s.Stat().Refusals["storage"] == 0. The assertion fails with storage:1.
+- Program: <repo>/.audit/repro/F37/server/f37_test.go: an in-package test with a topicLog wrapper stallLog whose Sync does `<-ctx.Done(); return ctx.Err()` (what quill's Sync does on a stalled flush, flush.go:322-325). It starts a server with that log, serves s.Handler() over httptest TLS (serveHandler), and POSTs a 3-record append with a 300ms client context timeout. After the client gives up it asserts s.Stat().Refusals["storage"] == 0. The assertion fails with storage:1.
 - Not executed: A real disk stall against the live containers was not run (containers must not be started). The stall is modelled by a wrapper that copies quill's documented ctx.Done() behaviour; quill's real flush.go path was only read, not exercised under a blocked fsync.
 
 **Recommended fix.** In topic.append's Sync error branch (topic.go:160-165), return the ctx error unwrapped when ctx.Err() != nil && errors.Is(err, ctx.Err()), and skip the errStorage wrap. Do this after the failed(log, err) check so a genuine ErrFailed is still handled. In classify (http.go), add a case before the errStorage default for context.Canceled and context.DeadlineExceeded. It would build a distinct client-gone refusal, for example a new code or status 499-style row. That refusal is counted under its own key and logged at Debug rather than Warn. The response is not deliverable anyway. The records stay in the log and the retry is deduplicated (decision 42). The same applies to the append error path if c [...]
@@ -465,7 +465,7 @@ f37_test.go:38: client gone counted as storage: map[storage:1]
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F39 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./client -run TestF39 -race -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F39 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./client -run TestF39 -race -count=1 -v`
 - Observed:
 
 ```
@@ -496,7 +496,7 @@ FAIL
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F40 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF40LimitZero -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F40 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF40LimitZero -count=1 -v`
 - Observed:
 
 ```
@@ -527,7 +527,7 @@ query "&limit=1" -> count 1
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F41 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF41OmittedTo -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F41 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF41OmittedTo -count=1 -v`
 - Observed:
 
 ```
@@ -560,7 +560,7 @@ ok  	github.com/netstar-labs/quill-relay/server	0.558s
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F42 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF42 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F42 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF42 -count=1 -v`
 - Observed:
 
 ```
@@ -591,7 +591,7 @@ local process cannot take consumer 'ghost' (lock held by relay): quill: locked b
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F45 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF45 -race -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F45 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF45 -race -count=1 -v`
 - Observed:
 
 ```
@@ -623,7 +623,7 @@ wait=400 commit right after: 409 {"version":1,"code":"lease_lost","message":"rel
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F46 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -timeout 60s -run TestF46StaleLease -v ./server`
+- Command: `cd <repo>/.audit/repro/F46 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -race -count=1 -timeout 60s -run TestF46StaleLease -v ./server`
 - Observed:
 
 ```
@@ -661,7 +661,7 @@ ok  	github.com/netstar-labs/quill-relay/server	1.654s (-race clean)
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F47 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF47Unbounded -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F47 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./server -run TestF47Unbounded -count=1 -v`
 - Observed:
 
 ```
@@ -693,7 +693,7 @@ All 600 POSTs from one principal succeeded with no 4xx/429 (the get helper fails
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F48 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -count=1 -run TestF48 -v ./server (also with -race)`
+- Command: `cd <repo>/.audit/repro/F48 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test -count=1 -run TestF48 -v ./server (also with -race)`
 - Observed:
 
 ```
@@ -727,7 +727,7 @@ With -race: 157 still waiting when sampled, delta 1029 MiB, no data race reporte
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F49 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./client -run TestF49 -count=1 -v`
+- Command: `cd <repo>/.audit/repro/F49 && GOWORK=off GOPRIVATE=github.com/netstar-labs go test ./client -run TestF49 -count=1 -v`
 - Observed:
 
 ```
@@ -758,7 +758,7 @@ f49_test.go:38: TotalAlloc delta = 2.13 GiB; predicted make = 1.86 GiB; amplific
 
 **Reproduction** (performed on a scratch copy, never the repo source).
 
-- Command: `cd /Users/mac/Development/nslabs/quill-relay/.audit/repro/F50 && export GOWORK=off GOPRIVATE=github.com/netstar-labs && go build -o bin-qr ./cmd/quill-relay && go build -o bin-silent ./silent && (./bin-silent & echo $! > silent.pid); sleep 1; ./bin-qr keygen -out id2.key -relay https://127.0.0.1:47124 -pin $(printf 'ab%.0s' $(seq 32)); ./bin-qr stat -identity id2.key -topic events & P=$!; sleep 1; kill -INT $P; sleep 4; kill -0 $P && echo alive; kill -TERM $P; sleep 1; kill -0 $P && echo alive2; kill -KILL $P`
+- Command: `cd <repo>/.audit/repro/F50 && export GOWORK=off GOPRIVATE=github.com/netstar-labs && go build -o bin-qr ./cmd/quill-relay && go build -o bin-silent ./silent && (./bin-silent & echo $! > silent.pid); sleep 1; ./bin-qr keygen -out id2.key -relay https://127.0.0.1:47124 -pin $(printf 'ab%.0s' $(seq 32)); ./bin-qr stat -identity id2.key -topic events & P=$!; sleep 1; kill -INT $P; sleep 4; kill -0 $P && echo alive; kill -TERM $P; sleep 1; kill -0 $P && echo alive2; kill -KILL $P`
 - Observed:
 
 ```
@@ -775,7 +775,7 @@ elapsed 6s   (process only ended because of SIGKILL)
 
 **Behaviour changing:** yes. **Changes semantics:** no.
 
-**Skeptic's note.** I built binaries and a silent listener only inside the scratch copy at /Users/mac/Development/nslabs/quill-relay/.audit/repro/F50. The first build wrote a binary to /tmp, which I removed. No containers were started and the repository was not edited.
+**Skeptic's note.** I built binaries and a silent listener only inside the scratch copy at <repo>/.audit/repro/F50. The first build wrote a binary to /tmp, which I removed. No containers were started and the repository was not edited.
 
 ### F25: Ahead-of-log checkpoint removal not durable
 

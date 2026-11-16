@@ -68,7 +68,7 @@
 
 **Behaviour changing:** yes. **Changes semantics:** no.
 
-**Skeptic's note.** The claimed severity of medium looks too high. The failure only costs an fsync inside the topic lock on large-body deployments, which is a performance cost and affects neither correctness nor durability. The finding's scenarios are right. The first needs an operator to raise body_bytes to 8 MiB or more. The second needs two or more large (about 4 MiB) requests queued in the same linger window, which is unusual because the measured workloads were 100-record requests. Scratch files are in /Users/mac/Development/nslabs/quill-relay/.audit/repro/F52/ (go.mod, go.sum, main.go); the repo's tracked fi [...]
+**Skeptic's note.** The claimed severity of medium looks too high. The failure only costs an fsync inside the topic lock on large-body deployments, which is a performance cost and affects neither correctness nor durability. The finding's scenarios are right. The first needs an operator to raise body_bytes to 8 MiB or more. The second needs two or more large (about 4 MiB) requests queued in the same linger window, which is unusual because the measured workloads were 100-record requests. Scratch files are in <repo>/.audit/repro/F52/ (go.mod, go.sum, main.go); the repo's tracked fi [...]
 
 ### F53: Decision 47 still states Serve takes *tls.Config
 
@@ -169,7 +169,7 @@
 
 **Behaviour changing:** no. **Changes semantics:** no.
 
-**Skeptic's note.** The finding is correct on both facts, but "medium" overstates it. The mismatch is 32 bytes in a default that nobody sets by hand, and the failure is a loud, immediate exit 1 at start before any traffic is served. The only misleading part is the over-implication that -check equals "New would accept". A docs fix preserves all behaviour. A code fix would either contradict accepted decision 79 or require duplicating quill's rules in the relay. The reproduction artifacts (binaries, key, config, root dir) are left under /Users/mac/Development/nslabs/quill-relay/.audit/repro/F59.
+**Skeptic's note.** The finding is correct on both facts, but "medium" overstates it. The mismatch is 32 bytes in a default that nobody sets by hand, and the failure is a loud, immediate exit 1 at start before any traffic is served. The only misleading part is the over-implication that -check equals "New would accept". A docs fix preserves all behaviour. A code fix would either contradict accepted decision 79 or require duplicating quill's rules in the relay. The reproduction artifacts (binaries, key, config, root dir) are left under <repo>/.audit/repro/F59.
 
 ### F60: SIGHUP topics and limits are not independent parts
 

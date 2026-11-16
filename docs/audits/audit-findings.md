@@ -196,7 +196,7 @@ The auditors were told to list what they did not examine. A finding absent from 
 - internal/keystest/keystest.go lines 130 onward (Forged certificate helper); its Relay.TLS roughly mirrors server Keys.TLSConfig but was not assessed as a finding.
 - Possible smaller duplications I saw and dropped as too small to rank: cmd/quill-relay per-verb dial/defer-Close/openStore boilerplate (main.go:204-573, :772-839), the version/empty-body prologue in DecodeAppendRequest, DecodeAck and DecodeFrames (append.go:58, :146, frames.go:53), wire.Gap to quill.Hole conversions (client/reade [...]
 - Cross-process or runtime behaviour: no go test, race run or container was started (report-only). The only executed code was a ten-line stdlib program in the scratchpad confirming the encoding/json versus jsonv2 duplicate-name and case difference (Go 1.27.4).
-- go vet was not run; git history and docs/_scratch, docs/design/build-prompt.md and /Users/mac/Development/nsglobal were not touched.
+- go vet was not run; git history and docs/_scratch, docs/design/build-prompt.md and other repositories were not touched.
 
 ### C-streams (5 candidates)
 

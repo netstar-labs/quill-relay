@@ -212,7 +212,7 @@
 
 **Behaviour changing:** no. **Changes semantics:** no.
 
-**Skeptic's note.** Pure maintainability. The five copies are correct and guarded today, so there is no panic at HEAD. The 'medium' severity rests on a hypothetical future omission. The two stated numbers are off: five encode sites, not six. Since the fix as worded would alter two outputs, it is not confirmed as a pure dedup. The scratch repro is in /Users/mac/Development/nslabs/quill-relay/.audit/repro/F02/.
+**Skeptic's note.** Pure maintainability. The five copies are correct and guarded today, so there is no panic at HEAD. The 'medium' severity rests on a hypothetical future omission. The two stated numbers are off: five encode sites, not six. Since the fix as worded would alter two outputs, it is not confirmed as a pure dedup. The scratch repro is in <repo>/.audit/repro/F02/.
 
 ### F15: Four backoff schedules; shipper's lacks jitter
 
