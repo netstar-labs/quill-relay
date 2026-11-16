@@ -186,7 +186,12 @@ func (p *Producer) StreamID() envelope.StreamID { return p.id }
 // Append buffers one record and returns its stream sequence. The record is
 // durable on the relay once Sync of that sequence returns nil. When the buffer
 // is full, Append waits for room while the relay is acknowledging, and fails
-// at once with ErrBackpressure while it is not: nothing is dropped silently.
+// at once with ErrBackpressure once an attempt to send has failed and none
+// has been acknowledged since: nothing is dropped silently. A relay that takes
+// a request and does not answer is not known to be failing until that request
+// times out, so against one Append can wait up to RequestTimeout before it
+// returns ErrBackpressure. It has no context to cancel it; a caller that
+// cannot wait appends from a goroutine of its own.
 func (p *Producer) Append(payload []byte) (uint64, error) {
 	return p.AppendBatch([][]byte{payload})
 }

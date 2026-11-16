@@ -173,6 +173,10 @@ What to know:
   A producer that must not lose records writes a local quill log and ships it.
 - When the relay is unreachable and the buffer (16 MiB) is full, `Append` returns `ErrBackpressure` and
   buffers nothing: the caller decides what to drop or when to try again.
+  The producer counts the relay as unreachable only once a request has failed. Against a relay that accepts
+  the request and never answers, that is `RequestTimeout` (30 seconds by default) after it was sent, and an
+  `Append` into a full buffer waits that long first; `Append` takes no context, so a caller that cannot wait
+  that long calls it from its own goroutine.
 - Each `Producer` is one **stream**. Within a stream the relay stores records in the order they were
   appended, each once. `Client.Topic` returns the same `Producer` for a topic until it stops for good (below).
 - **An acknowledgement that reports a gap is an error to look at.** A producer sends a record only after every
