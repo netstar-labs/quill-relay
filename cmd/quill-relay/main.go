@@ -738,7 +738,9 @@ func rotate(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, s
 }
 
 // openStore opens the bindings of the relay whose root is root. The root must
-// be there: a mistyped one must not become a second set of bindings.
+// be there, and the relay must have made its state directory in it: a mistyped
+// root that exists, such as the parent of the real one, must not become a
+// second set of bindings that no relay reads.
 func openStore(root string) (*keys.Store, error) {
 	if root == "" {
 		return nil, errUsage
@@ -746,7 +748,11 @@ func openStore(root string) (*keys.Store, error) {
 	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("-root: %s is not a relay's root directory", root)
 	}
-	return keys.OpenStore(filepath.Join(root, keys.StateDir), 0, nil)
+	state := filepath.Join(root, keys.StateDir)
+	if fi, err := os.Stat(state); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("-root: %s is not a relay's root: no %s inside; has the relay started?", root, keys.StateDir)
+	}
+	return keys.OpenStore(state, 0, nil)
 }
 
 // whoami is the default for -by.

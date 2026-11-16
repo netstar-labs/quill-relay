@@ -86,6 +86,10 @@ quill-relay enrol issue -root /var/lib/quill-relay -key /etc/quill-relay/relay.k
     -addr relay.example:7443 -principal edge-07
 ```
 
+`-root` is the relay's `root` setting. The relay makes `.relay` inside it when it starts, and `enrol issue`,
+`bind`, `list` and `revoke` refuse a directory that has no `.relay` (a mistyped `-root` would otherwise get
+bindings that no relay reads), so start the relay first.
+
 It prints a token, good once and for an hour (`-ttl`). Hand it to the client, which runs:
 
 ```sh

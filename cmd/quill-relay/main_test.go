@@ -181,9 +181,40 @@ func TestTheLifeOfAKey(t *testing.T) {
 	}
 }
 
+// A -root that exists but is not a relay's, a mistyped one, is refused by every verb that
+// opens the bindings, and none of them makes a .relay there: a token issued or a key bound
+// in a phantom set of bindings is one the real relay can never honour.
+func TestAnExistingDirectoryThatIsNotARelaysRootIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	relay := keystest.NewRelay(dir)
+	_, id := relay.Client(dir, "https://127.0.0.1:1")
+	wrong := filepath.Join(dir, "elsewhere")
+	if err := os.Mkdir(wrong, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"bind":   {"enrol", "bind", "-root", wrong, "-principal", "edge", id.String()},
+		"issue":  {"enrol", "issue", "-root", wrong, "-key", relay.KeyFile, "-addr", "127.0.0.1:1", "-principal", "edge"},
+		"list":   {"enrol", "list", "-root", wrong},
+		"revoke": {"enrol", "revoke", "-root", wrong, "edge"},
+	} {
+		exit, out, stderr := cmd(t, "", args...)
+		if exit != exitError || out != "" || !strings.Contains(stderr, "not a relay's root: no .relay inside; has the relay started?") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", name, exit, out, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(wrong, keys.StateDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused command made %s in a directory that is not a relay's root: %v", keys.StateDir, err)
+	}
+}
+
 func TestUsageAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	relay := keystest.NewRelay(dir)
+	// dir is a relay's root for the cases below that reach the bindings.
+	if err := os.Mkdir(filepath.Join(dir, keys.StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	pin := relay.Pin.String()
 	out := filepath.Join(dir, "new.key")
 	for name, c := range map[string]struct {

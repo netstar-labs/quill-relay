@@ -39,6 +39,9 @@ cat > relay.json <<'JSON'
 JSON
 
 ../bin/quill-relayd -config relay.json &
+
+# The relay makes root/.relay when it starts, and `enrol issue` refuses a root without it.
+until [ -d root/.relay ]; do sleep 0.1; done
 ```
 
 ## Two clients
