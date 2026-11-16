@@ -147,6 +147,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 // checkFiles reads everything the daemon would read at start, and returns
 // the relay's key.
 func checkFiles(cfg *config.File, logger, quillLogger *slog.Logger) (keys.ID, error) {
+	if err := cfg.Keys().Check(); err != nil {
+		return keys.ID{}, err
+	}
 	key, err := keys.Load(cfg.Key)
 	if err != nil {
 		return keys.ID{}, err

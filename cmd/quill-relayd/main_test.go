@@ -232,6 +232,7 @@ func TestUsageCheckAndStartupErrors(t *testing.T) {
 	bad("an unknown field", "unknown", func() { s.write(`"topic":{}`) })
 	bad("a bad topic name", "topic name", func() { s.write(`"topics":{"Events":{}}`) })
 	bad("a negative limit", "negative", func() { s.write(`"limits":{"conns":-1}`) })
+	bad("a negative key grace", "Grace must not be negative", func() { s.write(`"topics":{"events":{}},"key_grace":"-1h"`) })
 	bad("a bad access file", "access file", func() { os.WriteFile(s.access, []byte("{"), 0o600) })
 	bad("a missing key", "no such file", func() { s.write(`"next_key":"/nonexistent/next.key"`) })
 	// A port that is taken.

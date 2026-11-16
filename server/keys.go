@@ -58,10 +58,19 @@ type relayKey struct {
 	next string // the next key's public half, "" if there is none
 }
 
+// Check reports whether OpenKeys would accept the configuration, apart from
+// reading the key files and opening the bindings.
+func (cfg KeysConfig) Check() error {
+	if cfg.Root == "" || cfg.KeyFile == "" || cfg.Grace < 0 {
+		return fmt.Errorf("%w: Keys needs Root and KeyFile, and Grace must not be negative", ErrConfig)
+	}
+	return nil
+}
+
 // OpenKeys reads the relay's key and opens the bindings.
 func OpenKeys(cfg KeysConfig) (*Keys, error) {
-	if cfg.Root == "" || cfg.KeyFile == "" || cfg.Grace < 0 {
-		return nil, fmt.Errorf("%w: Keys needs Root and KeyFile, and Grace must not be negative", ErrConfig)
+	if err := cfg.Check(); err != nil {
+		return nil, err
 	}
 	store, err := keys.OpenStore(filepath.Join(cfg.Root, stateDir), cfg.Grace, cfg.now)
 	if err != nil {
