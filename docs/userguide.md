@@ -278,6 +278,8 @@ for rec, err := range cons.Follow(ctx) {
 - One client at a time holds a consumer, through a **lease** of 30 seconds that the client renews in the
   background. A second client gets `ErrLeaseHeld`, with the time the lease ends. A client that vanishes loses
   the lease when it runs out.
+  The client renews three times in the length the relay states (`ttl_ms`), but no oftener than every 100 ms,
+  and it takes a length of 10 minutes at most and, if the relay gives none, 30 seconds.
 - **Consumers are at-least-once.** A commit survives the relay being killed; after the relay's host loses
   power it may roll back, never forward.
 - A consumer is an ordinary quill consumer file in the topic's log. A **protected** consumer holds retention

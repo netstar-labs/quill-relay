@@ -58,9 +58,30 @@ func (r *Reader) Consumer(name string, opts quill.ConsumerOptions) (*Consumer, e
 	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.token, c.offset, c.protected = resp.Token, resp.Offset, resp.Protected
-	c.ttl = time.Duration(resp.TTLMillis) * time.Millisecond
+	c.ttl = leaseTTL(resp.TTLMillis)
 	go c.keep()
 	return c, nil
+}
+
+// What the client takes of a lease's length, which the relay states in an answer: a
+// length of 0 or below, or beyond what a Duration holds, would make the renewal loop
+// spin or never run. A length that is not positive is the relay's default of 30 s
+// (the answer did not say), a long one is held to maxLeaseTTL (renewing more often
+// than the relay needs costs a request; less often loses the lease), and a short one
+// is renewed no oftener than minRenew: a relay may be set to a lease of a few
+// hundred milliseconds, and a shorter one than minRenew * 3 would be lost.
+const (
+	defaultLeaseTTL = 30 * time.Second
+	maxLeaseTTL     = 10 * time.Minute
+	minRenew        = 100 * time.Millisecond
+)
+
+// leaseTTL is the lease length the relay gave, in milliseconds, as the client takes it.
+func leaseTTL(ms int64) time.Duration {
+	if ms <= 0 {
+		return defaultLeaseTTL
+	}
+	return time.Duration(min(ms, int64(maxLeaseTTL/time.Millisecond))) * time.Millisecond
 }
 
 func (c *Consumer) path(rest string) string {
@@ -92,7 +113,7 @@ func (c *Consumer) renew(ctx context.Context, req wire.LeaseRequest) (wire.Lease
 // relay says it is gone.
 func (c *Consumer) keep() {
 	defer close(c.done)
-	tick := time.NewTicker(max(c.ttl/3, time.Millisecond))
+	tick := time.NewTicker(max(c.ttl/3, minRenew))
 	defer tick.Stop()
 	for {
 		select {
