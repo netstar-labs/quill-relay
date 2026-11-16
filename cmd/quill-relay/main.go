@@ -239,9 +239,40 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 	if err != nil {
 		return err
 	}
-	defer c.Close()
 	p := c.Topic(*topic)
-	var last uint64
+	last, feedErr := appendEach(ctx, p, in)
+	// What was buffered is delivered whether or not reading stopped on an error, so it
+	// is waited for either way, and the error says how much of it the relay has.
+	var syncErr error
+	if last > 0 {
+		syncErr = p.Sync(ctx, last)
+	}
+	// Close's error is not dropped; it is left out only where it repeats the producer's
+	// error that is already in the message.
+	closeErr := c.Close()
+	if closeErr != nil && (errors.Is(closeErr, feedErr) || errors.Is(closeErr, syncErr)) {
+		closeErr = nil
+	}
+	stream := p.StreamID()
+	switch {
+	case syncErr != nil:
+		err = fmt.Errorf("%d records were appended on stream %x and the relay has not acknowledged every one; they may or may not be stored: %w", last, stream, syncErr)
+		if feedErr != nil && !errors.Is(syncErr, feedErr) {
+			err = errors.Join(fmt.Errorf("line %d: %w", last+1, feedErr), err)
+		}
+	case feedErr != nil && last > 0:
+		err = fmt.Errorf("line %d: %w; the %d records before it are stored on stream %x", last+1, feedErr, last, stream)
+	case feedErr != nil:
+		err = feedErr
+	case last > 0:
+		fmt.Fprintf(stdout, "%d records appended on stream %x\n", last, stream)
+	}
+	return errors.Join(err, closeErr)
+}
+
+// appendEach appends each line of in as one record and returns how many it appended,
+// which is the stream sequence of the last, and the error that stopped it.
+func appendEach(ctx context.Context, p *client.Producer, in io.Reader) (last uint64, err error) {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
@@ -253,24 +284,14 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 				break
 			}
 			if !errors.Is(err, client.ErrBackpressure) {
-				return err
+				return last, err
 			}
 			if err := p.Sync(ctx, last); err != nil {
-				return err
+				return last, err
 			}
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return err
-	}
-	if last == 0 {
-		return nil
-	}
-	if err := p.Sync(ctx, last); err != nil {
-		return fmt.Errorf("the relay has not acknowledged every record; they may or may not be stored: %w", err)
-	}
-	fmt.Fprintf(stdout, "%d records appended on stream %x\n", last, p.StreamID())
-	return nil
+	return last, sc.Err()
 }
 
 // printer writes records, as text or as one JSON object per line.

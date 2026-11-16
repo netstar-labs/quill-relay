@@ -44,6 +44,12 @@ func ok(t *testing.T, stdin string, args ...string) string {
 // serveRelay runs a relay with the key at keyFile, as the daemon will.
 func serveRelay(t *testing.T, root, keyFile, rules string) (addr string) {
 	t.Helper()
+	return serveRelayWith(t, root, keyFile, rules, quill.Config{Retention: -1})
+}
+
+// serveRelayWith is serveRelay with the events topic's log configured as log.
+func serveRelayWith(t *testing.T, root, keyFile, rules string, log quill.Config) (addr string) {
+	t.Helper()
 	access := filepath.Join(t.TempDir(), "access.json")
 	keystest.WriteAccess(access, rules)
 	auth, err := server.OpenKeys(server.KeysConfig{Root: root, KeyFile: keyFile})
@@ -55,7 +61,7 @@ func serveRelay(t *testing.T, root, keyFile, rules string) (addr string) {
 		t.Fatal(err)
 	}
 	s, err := server.New(server.Config{
-		Root: root, Topics: []server.Topic{{Name: "events", Log: quill.Config{Retention: -1}}},
+		Root: root, Topics: []server.Topic{{Name: "events", Log: log}},
 		Authenticator: auth, Authorizer: authz,
 	})
 	if err != nil {
@@ -458,6 +464,69 @@ func (l *lockedOut) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+// An append that fails after it buffered records still delivers them, and says how many
+// are stored and on which stream, so that the operator does not retry the whole input and
+// store the first part twice.
+func TestAnAppendThatFailsPartwayReportsWhatItStored(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	stored := func() []string {
+		got := ok(t, "", "read", "-identity", identity, "-topic", "events")
+		if got == "" {
+			return nil
+		}
+		return strings.Split(got, "\n")
+	}
+	// A line over the scanner's limit, after three good ones.
+	exit, out, stderr := cmd(t, "one\ntwo\nthree\n"+strings.Repeat("x", 5<<20)+"\nfive\n", "append", "-identity", identity, "-topic", "events")
+	if exit != exitError || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, stderr)
+	}
+	lines := stored()
+	if len(lines) != 3 {
+		t.Fatalf("%d records stored, want the 3 before the long line: %q", len(lines), lines)
+	}
+	stream := strings.Fields(lines[0])[3][:8] // the first eight digits, as read prints them
+	for _, want := range []string{"line 4", "too long", "3 records", "are stored", "stream " + stream} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %q", want, stderr)
+		}
+	}
+}
+
+// A record the relay refuses for good, after good ones: the same.
+func TestAnAppendThatTheRelayRefusesPartwayReportsWhatItStored(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelayWith(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`, quill.Config{Retention: -1, MaxPayloadBytes: 1 << 20})
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	exit, out, stderr := cmd(t, "one\ntwo\n"+strings.Repeat("x", 2<<20)+"\nfour\n", "append", "-identity", identity, "-topic", "events")
+	got := ok(t, "", "read", "-identity", identity, "-topic", "events")
+	t.Logf("exit %d, stdout %q, stderr %q; stored:\n%.300s", exit, out, stderr, got)
+	if exit != exitError || out != "" {
+		t.Fatalf("exit %d, stdout %q", exit, out)
+	}
+	if got == "" {
+		t.Fatal("nothing was stored: the case does not test a partial append")
+	}
+	// Whether the refusal came back before the loop ended is the timing of the sender, so
+	// how many lines had been appended varies; the stream and the uncertainty do not.
+	stream := strings.Fields(strings.Split(got, "\n")[0])[3][:8]
+	for _, want := range []string{"stream " + stream, "records"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %q", want, stderr)
+		}
+	}
 }
 
 // A consumer left ahead of its log, as a restore of the topic leaves it, can
