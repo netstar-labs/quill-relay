@@ -116,7 +116,7 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 		ack.Duplicates = min(uint64(req.Count), hwm-req.First+1)
 	}
 	var appendErr error
-	reopen := false
+	reopen, evicted := false, false
 	if hwm < last {
 		// Nothing is stored unless every record to store fits the log.
 		for seq, rec := range req.Records() {
@@ -125,13 +125,9 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 				return wire.Ack{}, fmt.Errorf("%w: stream sequence %d, %d bytes", errTooLarge, seq, len(rec.Payload))
 			}
 		}
-		evicted := t.table.Evicted
+		evictedBefore := t.table.Evicted
 		reopen, appendErr = t.store(log, principal, req, hwm, now, &ack)
-		if t.table.Evicted != evicted {
-			// A principal that fills its table is usually a client that starts a new
-			// stream at every restart (decision 14).
-			t.s.notice(principal, "stream_evicted", "a full stream table dropped its least recently used stream", "topic", t.name)
-		}
+		evicted = t.table.Evicted != evictedBefore
 	}
 	// Every record of the request is at or below the stream's last central
 	// sequence now, whichever request stored it.
@@ -141,6 +137,12 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 	}
 	t.mu.Unlock()
 
+	if evicted {
+		// A principal that fills its table is usually a client that starts a new
+		// stream at every restart (decision 14). The line is written outside t.mu:
+		// a stalled log sink must stop this request, not the topic (decision 79).
+		t.s.notice(principal, "stream_evicted", "a full stream table dropped its least recently used stream", "topic", t.name)
+	}
 	if appendErr != nil {
 		if reopen {
 			t.fail(log, appendErr)
