@@ -44,6 +44,13 @@ Not read by anyone in either pass, as far as the reports say: `client/producer.g
 - **A ten-run loop with those diagnostics: nine passed, one failed**, in "an edge restored from a copy", with a message the first pass had not recorded: `quill-ship reset … quill: not a log: /qr/data/log has no quill.tail`. In that run `quill.tail` is present afterwards, so it was absent at the moment of the read. A cause that fits (inferred, **not** tested): quill replaces `quill.tail` by renaming over it, which a bind mount from the host may not make atomic, and the harness runs `reset` while the edge writer is running. The other two messages did not recur in the ten runs, so nothing new is known about them.
 - **One unexplained gate failure**: the first gate run on the bounded-wait branch ended `FAIL` after the `ship` package passed; its output was not kept, and two further gate runs and eight `-race` runs of the `server` package on the same tree passed.
 
+## Evidence for the tree that was tagged
+
+- Full gate (`FUZZTIME=20s hack/gate.sh`): green on the final commit, and on each batch before it was merged. It failed once on the last batch (the client test noted under Open) and passed twice on the same tree afterwards.
+- Live tier (`QUILL_RELAY_LIVE_NODES=3`): passed on the first run after each merge (the bounded wait, the pins change, the server batch, the ship and client batch).
+- `go test -race -count=1 ./...` on the Linux relay host (go1.27.4, 2 vCPU), on the same tree as the tag: every package `ok`.
+- Not rerun on Linux for this tag: the network scenarios (S1 to S11) and the benchmarks. Their last Linux figures are in [benchmark-baselines.md](benchmark-baselines.md), from `v0.1.0` and the same-day comparison that led to decision 88.
+
 ## Open
 
 - **The Linux relay host did not come back** from the fourth `sysrq b` crash trial (about 2026-11-16 04:35 UTC): no ping and no ssh (port 22) for over forty minutes afterwards. The three earlier crashes returned in about 100 s. This is a result of the test I ran, not of anything in the relay. It needs a power cycle from the provider's console, which I cannot do. Until then the leftovers on it (`~/qr-run`, `~/qr-final`, `~/qr-results*`) cannot be removed.
