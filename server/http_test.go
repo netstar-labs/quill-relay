@@ -895,3 +895,21 @@ func TestAnUnreadableBodyThatIsNotATimeoutIsStill400(t *testing.T) {
 type brokenBody struct{}
 
 func (brokenBody) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
+
+// Serve that refuses to start for want of a TLS configuration closes the listener it
+// was given, as it does on every other path that returns, so the caller's listener is
+// not left open and unserved.
+func TestServeWithoutATLSConfigurationClosesTheListener(t *testing.T) {
+	s := start(t, testConfig(t))
+	s.cfg.tls = nil
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Serve(ln); !errors.Is(err, ErrConfig) {
+		t.Fatalf("Serve without a TLS configuration = %v", err)
+	}
+	if err := ln.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Close of the listener Serve was given = %v, want net.ErrClosed: Serve left it open", err)
+	}
+}

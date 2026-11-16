@@ -820,3 +820,41 @@ func TestASecondSignalEndsAVerbThatIgnoresTheFirst(t *testing.T) {
 		}
 	}
 }
+
+// A relay's keys can be enrolled before its first start: -init on bind and issue
+// makes the state directory (0700, as the relay does), where without it a root that has
+// none is refused as a mistyped one. It does not make a root, and it is not on the
+// verbs that have nothing to seed.
+func TestInitEnrolsKeysBeforeTheRelaysFirstStart(t *testing.T) {
+	dir := t.TempDir()
+	relay := keystest.NewRelay(dir)
+	_, id := relay.Client(dir, "https://127.0.0.1:1")
+	root := filepath.Join(dir, "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if exit, _, stderr := cmd(t, "", "enrol", "bind", "-root", root, "-principal", "edge", id.String()); exit != exitError || !strings.Contains(stderr, "-init") {
+		t.Fatalf("bind into a root with no state directory: exit %d, stderr %q, want a refusal that names -init", exit, stderr)
+	}
+	if exit, out, stderr := cmd(t, "", "enrol", "bind", "-init", "-root", root, "-principal", "edge", id.String()); exit != exitOK || !strings.Contains(out, "is now edge") {
+		t.Fatalf("bind -init: exit %d, stdout %q, stderr %q", exit, out, stderr)
+	}
+	fi, err := os.Stat(filepath.Join(root, keys.StateDir))
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the state directory after -init: %v, %v; want a directory of mode 0700", fi, err)
+	}
+	if exit, out, _ := cmd(t, "", "enrol", "list", "-root", root); exit != exitOK || !strings.Contains(out, "edge") {
+		t.Errorf("list after bind -init: exit %d, stdout %q", exit, out)
+	}
+	if exit, out, stderr := cmd(t, "", "enrol", "issue", "-init", "-root", root, "-key", relay.KeyFile, "-addr", "127.0.0.1:1", "-principal", "web"); exit != exitOK || out == "" {
+		t.Errorf("issue -init in a root that has one: exit %d, stdout %q, stderr %q", exit, out, stderr)
+	}
+	// -init makes the state directory, not the root: a mistyped path is still refused.
+	if exit, _, stderr := cmd(t, "", "enrol", "bind", "-init", "-root", filepath.Join(dir, "no-such-root"), "-principal", "edge", id.String()); exit != exitError || !strings.Contains(stderr, "not a relay's root directory") {
+		t.Errorf("bind -init into a root that does not exist: exit %d, stderr %q", exit, stderr)
+	}
+	// And the verbs that have nothing to seed do not take it.
+	if exit, _, _ := cmd(t, "", "enrol", "list", "-init", "-root", root); exit != exitUsage {
+		t.Errorf("list -init: exit %d, want usage", exit)
+	}
+}

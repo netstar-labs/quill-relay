@@ -775,7 +775,7 @@ func rotate(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, s
 // be there, and the relay must have made its state directory in it: a mistyped
 // root that exists, such as the parent of the real one, must not become a
 // second set of bindings that no relay reads.
-func openStore(root string) (*keys.Store, error) {
+func openStore(root string, create bool) (*keys.Store, error) {
 	if root == "" {
 		return nil, errUsage
 	}
@@ -783,8 +783,8 @@ func openStore(root string) (*keys.Store, error) {
 		return nil, fmt.Errorf("-root: %s is not a relay's root directory", root)
 	}
 	state := filepath.Join(root, keys.StateDir)
-	if fi, err := os.Stat(state); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("-root: %s is not a relay's root: no %s inside; has the relay started?", root, keys.StateDir)
+	if fi, err := os.Stat(state); (err != nil || !fi.IsDir()) && !create {
+		return nil, fmt.Errorf("-root: %s is not a relay's root: no %s inside; has the relay started? (-init makes it, to enrol keys before the relay's first start)", root, keys.StateDir)
 	}
 	return keys.OpenStore(state, 0, nil)
 }
@@ -804,6 +804,7 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 	principal := fs.String("principal", "", "required: the `name` the token's redeemer becomes")
 	ttl := fs.Duration("ttl", time.Hour, "how long the token can be redeemed, as a `duration`")
 	by := fs.String("by", "", "`who` is issuing it, for the record (the user running the command)")
+	create := fs.Bool("init", false, "make the relay's state directory in -root if there is none, to enrol before the relay's first start")
 	if err := parse(fs, args, 0); err != nil || *key == "" || *addr == "" || *principal == "" {
 		return errUsage
 	}
@@ -819,7 +820,7 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 	if relay.Relay != "" || len(relay.Pins) > 0 {
 		return fmt.Errorf("-key: %s is a client's key file, not the relay's: the relay's is the one its configuration names as \"key\"", *key)
 	}
-	store, err := openStore(*root)
+	store, err := openStore(*root, *create)
 	if err != nil {
 		return err
 	}
@@ -836,6 +837,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	root := fs.String("root", "", "required: the relay's root `dir`ectory")
 	principal := fs.String("principal", "", "required: the `name` the key becomes")
 	by := fs.String("by", "", "`who` is binding it, for the record (the user running the command)")
+	create := fs.Bool("init", false, "make the relay's state directory in -root if there is none, to enrol before the relay's first start")
 	if err := parse(fs, args, 1); err != nil || *principal == "" {
 		return errUsage
 	}
@@ -843,7 +845,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	if err != nil {
 		return err
 	}
-	store, err := openStore(*root)
+	store, err := openStore(*root, *create)
 	if err != nil {
 		return err
 	}
@@ -860,7 +862,7 @@ func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	if err := parse(fs, args, 1); err != nil {
 		return errUsage
 	}
-	store, err := openStore(*root)
+	store, err := openStore(*root, false)
 	if err != nil {
 		return err
 	}
@@ -882,7 +884,7 @@ func list(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	if err := parse(fs, args, 0); err != nil {
 		return errUsage
 	}
-	store, err := openStore(*root)
+	store, err := openStore(*root, false)
 	if err != nil {
 		return err
 	}

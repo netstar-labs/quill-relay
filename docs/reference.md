@@ -203,13 +203,14 @@ quill-relay version
 Print a one-time enrolment token for a principal.
 
 ```
-quill-relay enrol issue -addr HOST:PORT -key FILE -principal NAME -root DIR [-by WHO] [-ttl DURATION]
+quill-relay enrol issue -addr HOST:PORT -key FILE -principal NAME -root DIR [-by WHO] [-init] [-ttl DURATION]
 ```
 
 | Flag | Meaning |
 |---|---|
 | `-addr` | where clients reach the relay, host:port |
 | `-by` | who is issuing it, for the record (the user running the command) |
+| `-init` | make the relay's state directory in -root if there is none, to enrol before the relay's first start |
 | `-key` | the relay's key file |
 | `-principal` | the name the token's redeemer becomes |
 | `-root` | the relay's root directory |
@@ -220,12 +221,13 @@ quill-relay enrol issue -addr HOST:PORT -key FILE -principal NAME -root DIR [-by
 Bind a key to a principal by hand.
 
 ```
-quill-relay enrol bind -principal NAME -root DIR [-by WHO] KEY
+quill-relay enrol bind -principal NAME -root DIR [-by WHO] [-init] KEY
 ```
 
 | Flag | Meaning |
 |---|---|
 | `-by` | who is binding it, for the record (the user running the command) |
+| `-init` | make the relay's state directory in -root if there is none, to enrol before the relay's first start |
 | `-principal` | the name the key becomes |
 | `-root` | the relay's root directory |
 

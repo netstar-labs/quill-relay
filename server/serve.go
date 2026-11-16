@@ -30,6 +30,10 @@ func (s *Server) Serve(ln net.Listener) error {
 		cfg = s.auth.TLSConfig()
 	}
 	if cfg == nil {
+		// ln is closed, as it is whenever Serve returns after being given it.
+		if ln != nil {
+			ln.Close()
+		}
 		return fmt.Errorf("%w: Serve needs the Keys authenticator, which has the relay's key", ErrConfig)
 	}
 	cfg = cfg.Clone()

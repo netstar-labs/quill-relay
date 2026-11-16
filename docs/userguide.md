@@ -88,7 +88,9 @@ quill-relay enrol issue -root /var/lib/quill-relay -key /etc/quill-relay/relay.k
 
 `-root` is the relay's `root` setting. The relay makes `.relay` inside it when it starts, and `enrol issue`,
 `bind`, `list` and `revoke` refuse a directory that has no `.relay` (a mistyped `-root` would otherwise get
-bindings that no relay reads), so start the relay first.
+bindings that no relay reads), so start the relay first. To enrol keys **before** the relay's first start (a
+deployment that seeds its bindings), give `bind` or `issue` `-init`: it makes `.relay` in `-root` (mode 0700, as the
+relay does) and the root itself must already exist.
 
 It prints a token, good once and for an hour (`-ttl`). Hand it to the client, which gives it to `enrol` on
 standard input (the `-` at the end):
@@ -258,6 +260,13 @@ quill-relay tail -identity reader.key -topic events -json
 Records are read by **central sequence**, the topic log's own. A range the relay no longer has, deleted by
 retention or missing, is reported as a gap with its first and last sequence, never skipped silently; in the
 library it is quill's `*GapError`, and `Follow` can resume from `To + 1`.
+
+A read that waits for records (`wait`, which `tail` and `Follow` use) holds no request slot while it waits, and takes
+one again when a record wakes it. If none is free it is refused, and the client asks again after `Retry-After`: 503
+`busy` when the relay is full, or 429 `principal_busy` when the principal's own limit (`limits.per_principal`, 8) is
+used up. The second can happen to a client that follows a topic and appends to it as the same principal while
+`per_principal` is small: the append that woke the read may still hold the slot the read needs. The library retries
+it; a command or a loop of your own should treat it as "ask again", not as a failure.
 
 **Named consumers** keep a position on the relay:
 
