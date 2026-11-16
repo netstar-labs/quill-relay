@@ -171,6 +171,44 @@ After each, the relay recovered from its own files with no operator step (the re
 
 **The shipper path.** Three edge logs on the driver host, each written at about 1,000 records a second by `edgewriter`, delivered by `quill-ship`, with `kill -9` of each shipper and writer in turn and of the relay in the middle (S11). Every killed program was restarted by a supervisor loop; after the writers were stopped, each edge log's durable head was compared with the relay's records of that edge: 71,510, 71,558 and 71,706 records, each present once, in order, with the edge's payloads. **PASS.**
 
+### The tree after the second and third audit passes, on Linux (2026-11-16)
+
+Run on the same two hosts after both were rebooted, with keys, bindings and configs rebuilt, the relay built from the tree that became `v0.1.2` plus two test-only commits (so the same relay code), at the default limits (`concurrent` 256, `slot_wait` 250 ms) unless marked. Each rate scenario ran three times; every run passed the loss check (every acknowledged record present once, in order, byte for byte): **17 runs, 37,506,940 records**, none lost, none stored twice.
+
+| Scenario | Records/s (three runs) | p99 ack (ms) | Longest request (ms) | Requests over 2 s |
+|---|---|---|---|---|
+| S1, 100 senders x 30 records every 100 ms, spread, 60 s | 29,903 / 29,902 / 29,903 | 258 / 236 / 249 | 619 / 808 / 542 | 0 / 0 / 0 |
+| S1sync, every sender at the same instant | 29,939 / 29,941 / 29,941 | 241 / 170 / 64 | 600 / 376 / 877 | 0 / 0 / 0 |
+| S1sync, `concurrent: 64` (the bounded wait alone), one run | 29,943 | 54 | 240 | 0 |
+| S2, 100 x 100 records closed loop (saturation), 30 s | 114,789 / 162,873 / 174,549 | 377 / 244 / 330 | 607 / 437 / 798 | 0 / 0 / 0 |
+| S5, the public address | 29,905 / 29,903 / 29,903 | 215 / 129 / 91 | 683 / 427 / 210 | 0 / 0 / 0 |
+
+Every p99 is far under the 2 s threshold and there was no retry in any of them. Two things not to over-read: S1's p99 here (236 to 258 ms) is higher than its two earlier runs on the `v0.1.0` relay (185 ms and, on another day, 47 ms), which I cannot explain (a different day, a rebuilt setup); and saturation throughput varied by 52% between runs (115,000 to 175,000 records/s), as it did before.
+
+| Fault (20 s into a 60 s run, one run each) | Longest time with no acknowledgement | Requests over 2 s | Loss |
+|---|---|---|---|
+| `kill -9` of the relay, restarted 5 s later | 10.2 s | 100 (one per sender) | none |
+| `SIGTERM` (a clean stop), restarted 3 s later | 4.9 s | 100 | none |
+| 12 s partition (the driver's packets dropped) | 12.9 s | 100 | none |
+| `sudo reboot` of the relay host, 15 s into a 40 s load | 103.2 s (the host was down about 100 s) | 100 | none |
+
+A clean reboot is still not a power loss, and a power loss cannot be tested from here (the virtual disk's flush behaviour is the provider's). The owner chose to stay with `sudo reboot` for this.
+
+**The read figure that looked 10% low is noise.** `f235ae5` against this tree, the client benchmarks (`-benchtime 3s -benchmem`), ten alternating rounds on the relay host (20 runs, an old and a new test binary each round, so drift cancels):
+
+| Benchmark | `f235ae5` median ns/op | this tree | ratio |
+|---|---|---|---|
+| Read | 3.69e6 | 3.56e6 | 0.963 |
+| Follow | 1.82e6 | 1.81e6 | 0.997 |
+| Ingest, 1 stream, batch 1 | 1.72e6 | 1.64e6 | 0.955 |
+| Ingest, 1 stream, batch 100 | 2.27e6 | 2.32e6 | 1.024 |
+| Ingest, 10 streams, batch 1 | 4.64e5 | 4.39e5 | 0.947 |
+| Ingest, 10 streams, batch 100 | 1.10e6 | 1.04e6 | 0.940 |
+| Ingest, 100 streams, batch 1 | 2.06e5 | 2.04e5 | 0.988 |
+| Ingest, 100 streams, batch 100 | 6.10e5 | 5.98e5 | 0.981 |
+
+Every ratio is within 6% of 1 and the spread inside each cell is far wider (Read ran 3.3e6 to 6.9e6 in the old binary and 3.2e6 to 6.4e6 in the new, on a 2-vCPU virtual machine): no regression can be seen, and the earlier "Read about 10% lower" came from runs on different days.
+
 ### What these runs do and do not show
 
 - **One run per network scenario.** The spread between runs is known only for the loopback benchmarks. S1's tail and the saturation figures in particular would move from run to run.
