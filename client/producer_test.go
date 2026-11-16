@@ -99,7 +99,7 @@ func TestRecordsAreSentBySizeIntervalAndClose(t *testing.T) {
 	waitFor(t, "a request at FlushInterval", func() bool { return len(s.seen()) == 3 })
 }
 
-// A request never carries more than MaxBatchBytes: a record that is larger is refused by Append.
+// A request never carries more than MaxBatchBytes, except a single record that is larger.
 func TestBatchesAreBoundedByMaxBatchBytes(t *testing.T) {
 	s := &script{answer: ok}
 	c := dial(t, serveTLS(t, s), func(o *Options) { o.MaxBatchBytes = 1000; o.FlushInterval = time.Hour })
@@ -107,10 +107,8 @@ func TestBatchesAreBoundedByMaxBatchBytes(t *testing.T) {
 	for range 10 {
 		p.Append(make([]byte, 300))
 	}
-	if _, err := p.Append(make([]byte, 5000)); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("a record of 5000 bytes against a 1000-byte batch: %v", err)
-	}
-	if err := p.Sync(context.Background(), 10); err != nil {
+	p.Append(make([]byte, 5000))
+	if err := p.Sync(context.Background(), 11); err != nil {
 		t.Fatal(err)
 	}
 	seen := s.seen()
@@ -121,7 +119,7 @@ func TestBatchesAreBoundedByMaxBatchBytes(t *testing.T) {
 		}
 		total += r.count
 	}
-	if total != 10 {
+	if total != 11 {
 		t.Fatalf("%d records sent in %+v", total, seen)
 	}
 }

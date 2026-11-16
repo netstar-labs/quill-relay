@@ -6,40 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
-
-// A record that cannot go into one request is refused where it is appended, with
-// its size and the limit, and takes no sequence: it must not reach the relay as a
-// refusal that stops the whole stream.
-func TestAppendRefusesARecordLargerThanMaxBatchBytes(t *testing.T) {
-	s := &script{answer: ok}
-	c := dial(t, serveTLS(t, s), func(o *Options) { o.MaxBatchBytes = 1000; o.FlushInterval = time.Hour })
-	p := c.Topic(testTopic)
-
-	_, err := p.Append(make([]byte, 1000-recordOverhead+1))
-	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "1001 bytes") || !strings.Contains(err.Error(), "MaxBatchBytes is 1000") {
-		t.Fatalf("a record one byte over the limit: %v", err)
-	}
-	if _, err := p.AppendBatch([][]byte{[]byte("small"), make([]byte, 5000)}); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "5016 bytes") {
-		t.Fatalf("a batch with a record over the limit: %v", err)
-	}
-	// Nothing was buffered and no sequence was taken; a record exactly at the limit is taken.
-	if seq, err := p.Append(make([]byte, 1000-recordOverhead)); err != nil || seq != 1 {
-		t.Fatalf("a record exactly at the limit = %d, %v", seq, err)
-	}
-	if seq, err := p.Append([]byte("small")); err != nil || seq != 2 {
-		t.Fatalf("a small record after = %d, %v", seq, err)
-	}
-	if err := p.Sync(context.Background(), 2); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(s.seen()); n != 2 { // each of the two records fills a request of its own
-		t.Fatalf("%d requests", n)
-	}
-}
 
 // A refusal no retry can change (a record over the relay's body limit is one) stops
 // that Producer, and Topic must not hand it out again: the next Append would fail for

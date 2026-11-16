@@ -184,10 +184,6 @@ What to know:
   means the relay lost records it had acknowledged as durable, for instance a log restored from a backup. The
   producer logs it at `Error` through the client's `Logger`, and `Producer.Gaps()` counts them. Delivery goes on
   as before.
-- **A record must fit one request.** `Append` refuses a record whose payload, with 16 bytes of framing, is
-  more than `MaxBatchBytes` (1 MiB by default) with `ErrTooLarge`, naming the size and the limit. Nothing is
-  buffered, the record takes no sequence, and the producer carries on. Raise `MaxBatchBytes`, or split the
-  record; it must stay under the relay's `limits.body_bytes` less about 30 bytes of framing.
 - **A refusal no retry can change stops the producer.** When the relay answers a request with a status
   that is permanent (a 4xx but 429: the key is revoked, the access file does not allow the topic), the producer
   stops, and `Append` and `Sync` return that error. The records it still held were not delivered:
@@ -436,7 +432,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 409 `lease_held` | Another client holds the consumer | Wait until the time given |
 | 409 `lease_lost` | The lease ran out, or the relay restarted | Take the consumer again |
 | 409 `consumer_ahead` | The consumer's offset is beyond the log, after a restore | `commit` it back |
-| 413 | The request, or one record, is too large | The library halves its batches; a single record over the limit is permanent (a `Producer` refuses a record over `MaxBatchBytes` in `Append`, before it is sent) |
+| 413 | The request, or one record, is too large | The library halves its batches; a single record over the limit is permanent |
 | 416 | The records asked for are gone | Resume after the range given |
 | 429 | Too many requests, waiting reads, leases or keys for this principal; or too many enrolment attempts | Retry |
 | 500 | The relay could not store or read | Retry; look at the relay's log |

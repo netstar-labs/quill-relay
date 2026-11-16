@@ -202,12 +202,6 @@ func (p *Producer) AppendBatch(payloads [][]byte) (uint64, error) {
 	size := 0
 	for _, pl := range payloads {
 		n := len(pl) + recordOverhead
-		if n > p.c.opt.MaxBatchBytes {
-			// A request carries at least one record, however large, and the relay
-			// refuses one it cannot take for good: that would stop the stream.
-			return 0, fmt.Errorf("%w: a record of %d bytes, %d bytes with its framing, is more than one request can carry: MaxBatchBytes is %d",
-				ErrTooLarge, len(pl), n, p.c.opt.MaxBatchBytes)
-		}
 		size += n
 	}
 	if size > p.c.opt.MaxBufferBytes {
