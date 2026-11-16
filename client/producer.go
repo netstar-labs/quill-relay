@@ -36,6 +36,50 @@ func batchLen(count, limit, maxBytes int, payload func(i int) int) int {
 	return n
 }
 
+// slowLimit is the batch size a request that timed out teaches. A link too slow
+// to carry a full batch in RequestTimeout never answers it, however often it is
+// sent again, so the batch is halved and sent again at once. The relay stores
+// each sequence once, so a halved batch whose records the timed-out request had
+// stored is acknowledged as duplicates. It is kept apart from the limit a 413
+// sets, which is the relay's refusal and sticks: this is a spell of the link and
+// grows back, doubling after calmRuns requests that the limit itself held down.
+type slowLimit struct {
+	records int // records per request; 0 is no limit
+	calm    int // requests at the limit answered since it last changed
+}
+
+// calmRuns is how many requests at the limit must be answered before it doubles.
+const calmRuns = 8
+
+// apply returns limit, the sticky one, lowered to the slow limit if that is lower.
+func (l *slowLimit) apply(limit int) int {
+	if l.records > 0 && (limit == 0 || l.records < limit) {
+		return l.records
+	}
+	return limit
+}
+
+// timedOut records that a request of n records got no answer in time. n is at
+// least 2: a single record cannot be made smaller.
+func (l *slowLimit) timedOut(n int) { l.records, l.calm = n/2, 0 }
+
+// answered records that a request of n records was acknowledged. A request
+// below the limit says nothing of what the link carries at it, so a short last
+// batch counts for nothing and does not lift the limit. The limit goes when it
+// reaches more records than a batch of maxBatchBytes can hold.
+func (l *slowLimit) answered(n, maxBatchBytes int) {
+	if l.records == 0 || n < l.records {
+		return
+	}
+	if l.calm++; l.calm < calmRuns {
+		return
+	}
+	l.calm = 0
+	if l.records *= 2; l.records > maxBatchBytes/recordOverhead {
+		l.records = 0
+	}
+}
+
 type record struct {
 	at      int64
 	payload []byte
@@ -63,6 +107,7 @@ type Producer struct {
 	failing bool          // the last attempt did not get an acknowledgement
 	closing bool          // Close was called
 	limit   int           // records per request after a 413 halved it; 0 is no limit
+	slow    slowLimit     // records per request after a timeout halved it; it grows back
 	changed chan struct{} // closed and replaced whenever acked, err or failing change
 }
 
@@ -326,7 +371,7 @@ func backoff(base, limit time.Duration, attempt int) time.Duration {
 func (p *Producer) send() (wait time.Duration, err error) {
 	p.mu.Lock()
 	first := p.acked + 1
-	n := batchLen(len(p.recs), p.limit, p.c.opt.MaxBatchBytes, func(i int) int { return len(p.recs[i].payload) })
+	n := batchLen(len(p.recs), p.slow.apply(p.limit), p.c.opt.MaxBatchBytes, func(i int) int { return len(p.recs[i].payload) })
 	body := wire.AppendRequestHeader(nil, p.id, first, n)
 	for _, r := range p.recs[:n] {
 		body = wire.AppendRequestRecord(body, r.at, r.payload)
@@ -346,10 +391,20 @@ func (p *Producer) send() (wait time.Duration, err error) {
 		}
 		return se.RetryAfter, se
 	}
+	if errors.Is(err, context.DeadlineExceeded) && n > 1 {
+		// The request's own timeout (p.ctx has no deadline): the link did not carry
+		// n records in RequestTimeout. Halve the batch, as for a 413. The records
+		// are still unacknowledged, so the Producer is failing until one is.
+		p.mu.Lock()
+		p.slow.timedOut(n)
+		p.mu.Unlock()
+		return 0, err
+	}
 	if err != nil {
 		return 0, err
 	}
 	p.mu.Lock()
+	p.slow.answered(n, p.c.opt.MaxBatchBytes)
 	for i := range p.recs[:n] {
 		p.bytes -= len(p.recs[i].payload) + recordOverhead
 	}

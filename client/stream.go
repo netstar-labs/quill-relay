@@ -49,7 +49,8 @@ type Stream struct {
 	c     *Client
 	topic string
 	id    envelope.StreamID
-	limit int // records per request after a 413 halved it; 0 is no limit
+	limit int       // records per request after a 413 halved it; 0 is no limit
+	slow  slowLimit // records per request after a timeout halved it; it grows back
 
 	// OnRetry, if set, is called before each wait to send again, with the
 	// error that caused it and the wait.
@@ -64,14 +65,15 @@ func (c *Client) Stream(topic string, id envelope.StreamID) *Stream {
 // Append sends records with stream sequences first, first+1, … and returns
 // when the relay has acknowledged all of them as durable. It retries for as
 // long as the context allows: with backoff on a 5xx, a 429 or an unreachable
-// relay, honouring Retry-After, and in smaller requests after a 413. It
-// returns early only with the context's error or a refusal no retry can change.
+// relay, honouring Retry-After, and in smaller requests after a 413 or after a
+// request that timed out. It returns early only with the context's error or a
+// refusal no retry can change.
 // The relay stores each sequence once, so the same call may be made again
 // after any error.
 func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) (Ack, error) {
 	var total Ack
 	for attempt := 0; len(recs) > 0; {
-		n := batchLen(len(recs), s.limit, s.c.opt.MaxBatchBytes, func(i int) int { return len(recs[i].Payload) })
+		n := batchLen(len(recs), s.slow.apply(s.limit), s.c.opt.MaxBatchBytes, func(i int) int { return len(recs[i].Payload) })
 		body := wire.AppendRequestHeader(nil, s.id, first, n)
 		for _, r := range recs[:n] {
 			body = wire.AppendRequestRecord(body, r.SourceAt, r.Payload)
@@ -82,11 +84,23 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 			total.Duplicates += ack.Duplicates
 			total.Gap += ack.Gap
 			total.HWM = ack.HWM
+			s.slow.answered(n, s.c.opt.MaxBatchBytes)
 			first, recs, attempt = first+uint64(n), recs[n:], 0
 			continue
 		}
 		if ctx.Err() != nil {
 			return total, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) && n > 1 {
+			// The caller's context is live, so this is the request's own timeout:
+			// the link did not carry n records in RequestTimeout, and sending them
+			// again would take as long. The request may have been stored; the
+			// relay skips what it has when the first half comes again.
+			s.slow.timedOut(n)
+			if s.OnRetry != nil {
+				s.OnRetry(err, 0)
+			}
+			continue
 		}
 		var wait time.Duration
 		var se *StatusError
