@@ -43,5 +43,5 @@ Not read by anyone in either pass, as far as the reports say: `client/producer.g
 ## Open
 
 - **The Linux relay host did not come back** from the fourth `sysrq b` crash trial (about 2026-11-16 04:35 UTC): no ping and no ssh (port 22) for over forty minutes afterwards. The three earlier crashes returned in about 100 s. This is a result of the test I ran, not of anything in the relay. It needs a power cycle from the provider's console, which I cannot do. Until then the leftovers on it (`~/qr-run`, `~/qr-final`, `~/qr-results*`) cannot be removed.
-- The unmerged bounded wait for a slot (branch `slot-wait`) cut the synchronized-burst tail with the old limit of 64 from p99 1,033 ms and 0.5 to 0.65% of requests over 2 s to p99 186 and 262 ms and none over 2 s; saturation and staggered runs agreed (all passed the loss check). It is not merged: it adds a limit (`slot_wait`) and changes the ingest path, and the gate once failed on it unexplained.
+- The bounded wait for a slot (decision 88) was merged afterwards on the owner's word; see there.
 - R6, R7, R9, S4 to S8, the Snapshot patch, S2's message and S3 are as the table says.

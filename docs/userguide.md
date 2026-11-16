@@ -274,7 +274,10 @@ Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on th
   refusals cost each request a second or more. On a 2-vCPU, 3.9 GB host with about 100 senders at 30,000
   records a second in all, a limit of 64 refused bursts and some requests took over 2 s, while 256 refused
   none (measured in [benchmark-baselines.md](audits/benchmark-baselines.md)). For a fleet of more than a few
-  hundred senders, raise `limits.concurrent` to match, and size the memory for it.
+  hundred senders, raise `limits.concurrent` to match, and size the memory for it. A request that finds the relay
+  at the limit first waits up to `limits.slot_wait` (250 ms) for a place, which absorbs a burst after a stalled
+  `fsync` instead of sending its senders away for a second; with the old limit of 64 and 100 senders it left no
+  request over 2 s in the same runs.
 - **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
   them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
 - **File descriptors**: the connection limit defaults to 1024, or half the process's limit if that is lower.

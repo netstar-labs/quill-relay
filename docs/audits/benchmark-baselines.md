@@ -144,6 +144,18 @@ What this shows (verified from the result files unless marked):
 - **`concurrent: 256` removed every refusal and retry in all three runs** (p99 160 to 221 ms, longest request 864 ms). The memory cost is unmeasured here beyond the relay's peak resident size, 48 MB at saturation; the 1 GiB figure is the worst case at 256 requests of the 4 MiB body bound.
 - **The earlier reading in "What the tail is" needs one correction**: the tail is not caused by the herd's synchrony as such, since breaking it up did not shorten it; it follows the number of refusals and what each costs.
 
+**The bounded wait (decision 88), limit 64, same hosts and fleet, later the same day** (a relay that waits up to 250 ms for a place; the "fixed 1 s" rows above are the same limit without it):
+
+| Scenario | Records/s | p99 (ms) | p99.9 | max | Over 2 s | Retries |
+|---|---|---|---|---|---|---|
+| synchronized, 100 × 30 every 100 ms, 60 s | 29,933 | **186** | 407 | 1,573 | 0 | 14 |
+| synchronized | 29,938 | **262** | 859 | 1,799 | 0 | 36 |
+| saturation, 100 × 100 closed loop, 30 s | 178,907 | 271 | 653 | 2,841 | 3 | 39 |
+| saturation | 198,811 | 109 | 159 | 239 | 0 | 0 |
+| staggered, 100 × 30 every 100 ms, 60 s | 29,901 | 208 | 403 | 1,474 | 0 | 18 |
+
+All five passed the loss check. At the same limit the synchronized p99 was about 1,030 ms and 0.5 to 0.65% of requests were over 2 s without the wait, so the wait does what 256 did (p99 196 to 221 ms, no refusals) without raising the memory bound. Two runs per synchronized and saturation cell, one staggered; the jitter and 256 rows above are from the same day.
+
 ### Faults
 
 Under a fault only the loss threshold applies: the client backs off by design (decision 50), so a request in flight through an outage waits for it. Each fault is injected 20 s into a 60 s run (15 s into 40 s for the reboot), with `concurrent: 256`. Every run: **zero loss, PASS**.
