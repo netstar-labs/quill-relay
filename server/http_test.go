@@ -842,3 +842,24 @@ func TestAcquireAbsorbsABurst(t *testing.T) {
 		t.Errorf("with a wait of 5 s, %d of %d were refused", n, senders)
 	}
 }
+
+// Serve after Close returns nil, as it does after serving, and closes the listener it was
+// given, as it does then: the caller's listener is not left open and unserved.
+func TestServeAfterCloseClosesTheListener(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.tls = &tls.Config{}
+	s := start(t, cfg)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Serve(ln); err != nil {
+		t.Fatalf("Serve after Close = %v, want nil", err)
+	}
+	if err := ln.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Close of the listener Serve was given = %v, want net.ErrClosed: Serve left it open", err)
+	}
+}

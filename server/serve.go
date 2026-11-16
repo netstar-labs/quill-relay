@@ -18,7 +18,8 @@ import (
 )
 
 // Serve serves the relay's API on ln over TLS 1.3 until Close, and then
-// returns nil. It has no plaintext mode, and its TLS configuration is the
+// returns nil, also when Close came first. It closes ln when it returns after serving or
+// after a Close that came first. It has no plaintext mode, and its TLS configuration is the
 // Keys' own (Keys.TLSConfig). At most Limits.Conns connections are kept, and
 // Limits.ConnsPerAddress from one address; one that arrives beyond that is
 // closed at once, and one that makes no authenticated request within
@@ -56,7 +57,10 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return errClosed
+		// Close came first, as when a stop is requested before Serve has run: that is the
+		// end Serve promises, not a failure. ln is closed, as when Serve returns after serving.
+		ln.Close()
+		return nil
 	}
 	s.servers = append(s.servers, srv)
 	s.listens = append(s.listens, limited)
