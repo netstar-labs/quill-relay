@@ -184,6 +184,16 @@ func TestGapsOverTheWire(t *testing.T) {
 		t.Fatalf("segments: %v, %v", segments, err)
 	}
 	slices.Sort(segments)
+	// What was on disk when the middle segment went, for the message of a failure:
+	// one gate run, under load, met "the last valid sequence is 1900 but quill.tail
+	// says 2000 is durable" here and could not be repeated (90 runs since).
+	var onDisk []string
+	for _, sg := range segments {
+		fi, _ := os.Stat(sg)
+		onDisk = append(onDisk, fmt.Sprintf("%s %d", filepath.Base(sg), fi.Size()))
+	}
+	tail, _ := os.ReadFile(filepath.Join(r.root, testTopic, "quill.tail"))
+	t.Logf("segments before the removal of #%d: %v; quill.tail %s", len(segments)/2, onDisk, tail)
 	if err := os.Remove(segments[len(segments)/2]); err != nil {
 		t.Fatal(err)
 	}
