@@ -285,7 +285,9 @@ func retryAfter(v string, now time.Time) time.Duration {
 		if secs > int64(maxRetryAfter/time.Second) {
 			return maxRetryAfter
 		}
-		d = time.Duration(secs) * time.Second
+		// A negative number is no delay, and is not multiplied: below -9223372036 seconds
+		// the product wraps, and a Retry-After of "-10000000000" would be a long delay.
+		d = time.Duration(max(secs, 0)) * time.Second
 	} else if at, err := http.ParseTime(v); err == nil {
 		d = at.Sub(now)
 	}
