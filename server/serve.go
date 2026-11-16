@@ -93,6 +93,7 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		src := source(c.RemoteAddr().String())
 		l.mu.Lock()
 		full := l.open >= l.max || l.byAddr[src] >= l.perAddr
+		authTimeout := l.authTimeout // under the lock: Reload writes it there
 		if !full {
 			l.open++
 			l.byAddr[src]++
@@ -105,7 +106,7 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		}
 		lc := &limitConn{Conn: c, l: l, src: src}
 		// The timer's function must not read the field it is being assigned to.
-		lc.unauthenticated = time.AfterFunc(l.authTimeout, func() { lc.end() })
+		lc.unauthenticated = time.AfterFunc(authTimeout, func() { lc.end() })
 		return lc, nil
 	}
 }
