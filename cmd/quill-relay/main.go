@@ -801,6 +801,11 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 	if err != nil {
 		return err
 	}
+	// A client's key file names the relay it is enrolled with and the keys it pins; a
+	// relay's names neither. A token that pinned a client's key could never be redeemed.
+	if relay.Relay != "" || len(relay.Pins) > 0 {
+		return fmt.Errorf("-key: %s is a client's key file, not the relay's: the relay's is the one its configuration names as \"key\"", *key)
+	}
 	store, err := openStore(*root)
 	if err != nil {
 		return err

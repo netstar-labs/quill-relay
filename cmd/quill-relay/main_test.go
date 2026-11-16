@@ -222,6 +222,7 @@ func TestUsageAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := relay.Pin.String()
+	clientKey, _ := relay.Client(dir, "https://relay.example:1")
 	out := filepath.Join(dir, "new.key")
 	for name, c := range map[string]struct {
 		args []string
@@ -250,6 +251,7 @@ func TestUsageAndErrors(t *testing.T) {
 		"issue with a bad address":    {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example", "-principal", "edge"}, exitError, "host:port"},
 		"issue with a bad principal":  {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "Edge"}, exitError, "principal"},
 		"issue with a missing key":    {[]string{"enrol", "issue", "-root", dir, "-key", filepath.Join(dir, "none.key"), "-addr", "relay.example:1", "-principal", "edge"}, exitError, "no such file"},
+		"issue, a client's key":       {[]string{"enrol", "issue", "-root", dir, "-key", clientKey, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "a client's key file"},
 		"issue with no time":          {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge", "-ttl", "0"}, exitError, "at least a second"},
 		"issue, a name like a key":    {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", strings.Repeat("ab", 32)}, exitError, "64 hex digits"},
 		"bind, a name like a key":     {[]string{"enrol", "bind", "-root", dir, "-principal", strings.Repeat("ab", 32), pin}, exitError, "64 hex digits"},
