@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -277,7 +278,13 @@ func (c *Client) statusError(resp *http.Response, body []byte) *StatusError {
 // is no delay; a delay beyond maxRetryAfter is cut to it.
 func retryAfter(v string, now time.Time) time.Duration {
 	var d time.Duration
-	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if errors.Is(err, strconv.ErrRange) && secs > 0 && !strings.ContainsFunc(strings.TrimPrefix(v, "+"), func(r rune) bool { return r < '0' || r > '9' }) {
+		// A number too big for an int64 is a long delay, not none. (ParseInt reports
+		// the range before it reads on to a stray character, hence the check of v.)
+		return maxRetryAfter
+	}
+	if err == nil {
 		if secs > int64(maxRetryAfter/time.Second) {
 			return maxRetryAfter
 		}
