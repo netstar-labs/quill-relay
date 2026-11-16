@@ -73,6 +73,7 @@ type harness struct {
 	edges    []*edge
 	observer *client.Client // a client on this host that may read everything
 	obsKey   string
+	lastDial string // what the last dial of the relay did, for a failure's message
 
 	mu     sync.Mutex
 	cursor uint64                                // central records read so far
@@ -156,9 +157,40 @@ func match(process string) string { return "'^/qr/bin/" + process + "( |$)'" }
 // program is not running at that moment.
 func kill(container, process string) { sh(container, "pkill -KILL -f "+match(process)) }
 
-func running(container, process string) bool {
-	_, err := sh(container, "pgrep -f "+match(process))
-	return err == nil
+// probe reports whether the program runs in the container. pgrep exits 1 when
+// nothing matches; a probe that fails any other way (the container CLI, the
+// exec) could not look, and that is an error, not an answer: "not running"
+// read from a probe that was blind is how a flake looked like a dead program.
+func probe(container, process string) (bool, error) {
+	out, err := sh(container, "pgrep -f "+match(process))
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("the probe for %s in %s could not look: %w (output %q)", process, container, err, out)
+}
+
+// running is probe, with a probe error a failure of the test.
+func (h *harness) running(container, process string) bool {
+	h.t.Helper()
+	up, err := probe(container, process)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return up
+}
+
+// state is what a container's supervisors and programs were doing, for the
+// message of a failure: the processes and the exits the supervisors logged.
+func state(container string) string {
+	out, err := sh(container, "ps; echo --- exits; tail -8 /qr/data/exits; ls /qr/data | grep hold-")
+	if err != nil {
+		return fmt.Sprintf("(the state of %s could not be read: %v)", container, err)
+	}
+	return out
 }
 
 func pid(container, process string) string {
@@ -170,12 +202,18 @@ func pid(container, process string) string {
 func (h *harness) down(container, dir, program, process string) {
 	h.t.Helper()
 	// The probe must be able to see the program before its "gone" means anything.
-	if !running(container, process) {
-		h.t.Fatalf("%s is not running in %s before it is killed: the probe is blind, or the program is already down", process, container)
+	// A supervised program that ended a moment ago is started again within a
+	// fraction of a second: look for a few seconds before calling it down.
+	deadline := time.Now().Add(5 * time.Second)
+	for !h.running(container, process) {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%s is not running in %s before it is killed, after 5s of looking; the probe saw no process:\n%s", process, container, state(container))
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	h.hold(dir, program)
 	kill(container, process)
-	h.waitFor(process+" to be gone from "+container, 20*time.Second, func() bool { return !running(container, process) })
+	h.waitFor(process+" to be gone from "+container, 20*time.Second, func() bool { return !h.running(container, process) })
 }
 
 func address(t *testing.T, container string) string {
@@ -463,7 +501,19 @@ func (h *harness) check(what string, e *edge, upTo uint64) {
 // that is there.
 func (h *harness) refused() bool {
 	_, err := net.DialTimeout("tcp", h.addr, 3*time.Second)
+	h.lastDial = fmt.Sprint(err)
 	return err != nil && strings.Contains(err.Error(), "refused")
+}
+
+// waitRefused waits for a dial of the relay to be refused, and says what the
+// last dial did if none was.
+func (h *harness) waitRefused(limit time.Duration) {
+	h.t.Helper()
+	for deadline := time.Now().Add(limit); !h.refused(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timed out after %v waiting for a dial of the relay to be refused; the last dial: %s; the relay container:\n%s", limit, h.lastDial, state(h.relay))
+		}
+	}
 }
 
 func TestLive(t *testing.T) {
@@ -507,7 +557,7 @@ func TestLive(t *testing.T) {
 		before := map[*edge]uint64{}
 		h.down(h.relay, relayDir, "relayd", "quill-relayd")
 		// In effect: the host is there and nothing listens.
-		h.waitFor("a dial of the relay to be refused", 20*time.Second, h.refused)
+		h.waitRefused(20 * time.Second)
 		for _, e := range h.edges {
 			before[e] = h.edgeHead(e)
 		}
@@ -518,7 +568,7 @@ func TestLive(t *testing.T) {
 		if h.pull() {
 			t.Fatal("the relay answered a read while it was held down")
 		}
-		if running(h.relay, "quill-relayd") || !h.refused() {
+		if h.running(h.relay, "quill-relayd") || !h.refused() {
 			t.Fatal("the relay came back while it was held down")
 		}
 		h.release(relayDir, "relayd")
@@ -545,7 +595,7 @@ func TestLive(t *testing.T) {
 		head := h.edgeHead(e)
 		h.waitFor("the edge to write 300 more records with no shipper", 60*time.Second, func() bool { return h.edgeHead(e) >= head+300 })
 		// In effect: no shipper, and the relay has nothing new from this edge.
-		if running(e.container, "quill-ship") {
+		if h.running(e.container, "quill-ship") {
 			t.Fatal("the shipper is running while it is held down")
 		}
 		if now := h.mark(e); now != at {
@@ -835,7 +885,7 @@ func TestLive(t *testing.T) {
 		// two of its refusals, so there may be nothing to kill.
 		h.hold(e.dir, "ship")
 		kill(e.container, "quill-ship")
-		h.waitFor("the shipper to be down for the reset", 20*time.Second, func() bool { return !running(e.container, "quill-ship") })
+		h.waitFor("the shipper to be down for the reset", 20*time.Second, func() bool { return !h.running(e.container, "quill-ship") })
 		out, err := sh(e.container, "/qr/bin/quill-ship reset -dir /qr/data/log -identity /qr/data/edge.key -topic "+topic+" -reason 'live tier restore' 2>&1")
 		if err != nil {
 			t.Fatalf("quill-ship reset: %v\n%s", err, out)
