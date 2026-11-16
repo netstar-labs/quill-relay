@@ -533,6 +533,67 @@ func TestAnAppendThatTheRelayRefusesPartwayReportsWhatItStored(t *testing.T) {
 	}
 }
 
+// A client that cannot save the relay's next key works until the relay moves and is then locked
+// out, so the command says so when it happens, on standard error, and says nothing otherwise.
+func TestACommandSaysWhenItCannotSaveTheRelaysNextKey(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write a read-only directory")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	next := filepath.Join(dir, "next.key")
+	if _, err := keys.Create(next, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	access := filepath.Join(dir, "access.json")
+	keystest.WriteAccess(access, `{"edge":{"append":["events"]}}`)
+	auth, err := server.OpenKeys(server.KeysConfig{Root: root, KeyFile: relay.KeyFile, NextKeyFile: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authz, err := server.LoadRules(access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := server.New(server.Config{Root: root, Topics: []server.Topic{{Name: "events", Log: quill.Config{Retention: -1}}}, Authenticator: auth, Authorizer: authz})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.Serve(ln)
+	t.Cleanup(func() { s.Close(); auth.Close() })
+
+	identity := func(sub string, writable bool) string {
+		d := filepath.Join(dir, sub)
+		os.Mkdir(d, 0o700)
+		p, id := relay.Client(d, "https://"+ln.Addr().String())
+		keystest.Bind(root, id, "edge")
+		if !writable {
+			os.Chmod(d, 0o500)
+			t.Cleanup(func() { os.Chmod(d, 0o700) })
+		}
+		return p
+	}
+	writable, readOnly := identity("rw", true), identity("ro", false)
+
+	exit, _, stderr := cmd(t, "", "topics", "-identity", writable)
+	if exit != exitOK || stderr != "" {
+		t.Errorf("a key file that can be updated: exit %d, stderr %q", exit, stderr)
+	}
+	if f, err := keys.Load(writable); err != nil || len(f.Pins) != 2 {
+		t.Errorf("the writable key file after the announcement: %v, %v", f.Pins, err)
+	}
+	exit, _, stderr = cmd(t, "", "topics", "-identity", readOnly)
+	if exit != exitOK || !strings.Contains(stderr, "the key file could not be updated") || !strings.Contains(stderr, readOnly) {
+		t.Errorf("a key file that cannot be updated: exit %d, stderr %q", exit, stderr)
+	}
+}
+
 // A key file that is a symlink is rotated where it really is: the link stays, and the file a
 // consumer reads by its real path has the new key, not the old one it would lose access with.
 func TestRotateThroughASymlinkedKeyFileChangesTheTarget(t *testing.T) {
