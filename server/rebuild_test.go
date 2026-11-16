@@ -315,3 +315,64 @@ func TestCloseWritesItsCheckpointOnlyWhenTheCheckpointerIsDone(t *testing.T) {
 		}
 	}
 }
+
+// F25 (decision 42): a checkpoint that is ahead of the log is removed, and the
+// removal must be made durable (the directory synced) before the log serves.
+// After a power loss an unsynced removal can be undone; the checkpoint, valid
+// again once the log had grown past it, would make the retries of records it
+// never saw be dropped as duplicates. The call must come after the file is
+// gone, and a failure of it must keep the log out of service.
+func TestTheRemovalOfAnAheadCheckpointIsMadeDurable(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	mustAppend(t, s, "edge", sid(1), 1, 10)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logID := s.topics[testTopic].logID
+	forged := func(id [16]byte, central uint64) []byte {
+		b, err := wire.AppendCheckpoint(nil, &wire.Checkpoint{LogID: id, CentralSeq: central, Streams: []wire.Stream{
+			{Principal: "edge", ID: sid(1), HWM: 1 << 40, LastCentral: central},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if err := os.WriteFile(checkpointPath(cfg), forged(logID, 30), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	var goneAtTheCall []bool
+	cfg.syncDir = func(dir string) error {
+		_, err := os.Stat(checkpointPath(cfg))
+		calls, goneAtTheCall = append(calls, dir), append(goneAtTheCall, os.IsNotExist(err))
+		return nil
+	}
+	s = start(t, cfg)
+	if want := filepath.Dir(checkpointPath(cfg)); len(calls) != 1 || calls[0] != want || !goneAtTheCall[0] {
+		t.Fatalf("directory syncs: %v (checkpoint gone at the call: %v), want one of %s after the removal", calls, goneAtTheCall, want)
+	}
+	s.Close()
+
+	// A checkpoint that is not ahead is not removed, so nothing is synced.
+	calls = nil
+	s = start(t, cfg)
+	s.Close()
+	if len(calls) != 0 {
+		t.Errorf("a directory was synced without a removal: %v", calls)
+	}
+
+	// A sync that fails keeps the log out of service.
+	boom := errors.New("injected directory fsync error")
+	if err := os.WriteFile(checkpointPath(cfg), forged(logID, 30), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.syncDir = func(string) error { return boom }
+	if s, err := New(cfg); err == nil {
+		s.Close()
+		t.Fatal("New served a log whose checkpoint removal was not made durable")
+	} else if !errors.Is(err, boom) {
+		t.Fatalf("New: %v, want the fsync error", err)
+	}
+}

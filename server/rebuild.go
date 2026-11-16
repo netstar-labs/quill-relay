@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
@@ -75,6 +76,13 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		t.s.log.Warn("checkpoint ignored and removed: it is ahead of the log", "topic", t.name, "checkpoint", ck.CentralSeq, "head", head)
 		if err := os.Remove(t.ckPath); err != nil {
 			return nil, id, 0, fmt.Errorf("removing a checkpoint that is ahead of the log: %w", err)
+		}
+		// And the removal made durable: after a power loss an unsynced removal
+		// can be undone, and the checkpoint, valid-looking once the log has grown
+		// past it, would then make the retries of records it never saw be
+		// dropped as duplicates (F25).
+		if err := t.s.cfg.syncDir(filepath.Dir(t.ckPath)); err != nil {
+			return nil, id, 0, fmt.Errorf("making the removal of a checkpoint that is ahead of the log durable: %w", err)
 		}
 	default:
 		table.Load(&ck)

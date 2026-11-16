@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/logbudget"
@@ -91,6 +92,7 @@ type Config struct {
 	tls      *tls.Config                          // tests: what Serve listens with when the Authenticator is a fake
 	open     func(quill.Config) (topicLog, error) // the storage seam; quill.Open if nil
 	syncTail func(dir string) error               // makes a reopened log's newest segment durable; syncNewestSegment if nil
+	syncDir  func(dir string) error               // makes a file removed from dir stay removed; atomicfile.SyncDir if nil
 	now      func() time.Time                     // the clock; time.Now if nil
 	drain    time.Duration                        // how long Close waits for requests in flight; 30 s if zero
 }
@@ -200,6 +202,9 @@ func (c *Config) withDefaults() error {
 	}
 	if c.syncTail == nil {
 		c.syncTail = syncNewestSegment
+	}
+	if c.syncDir == nil {
+		c.syncDir = atomicfile.SyncDir
 	}
 	if c.now == nil {
 		c.now = time.Now
