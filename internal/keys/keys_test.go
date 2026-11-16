@@ -341,6 +341,53 @@ func TestUpdateChangesAKeyFileInOneStep(t *testing.T) {
 	}
 }
 
+// A key file that is a symlink, as one placed by a deployment tool is, is changed where it
+// really is: the link stays a link, the file it points to takes the change, and a program
+// that reads the real path sees the new key. A link that leads nowhere is an error.
+func TestUpdateChangesTheFileASymlinkPointsTo(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.key")
+	if _, err := Create(target, "https://relay.example:1", nil); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.key")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	_, pin := newKey(t)
+	if err := Update(link, func(f *File) (bool, error) { f.Pins = []ID{pin}; return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v, %v", fi, err)
+	}
+	got, err := Load(target)
+	if err != nil || len(got.Pins) != 1 || got.Pins[0] != pin {
+		t.Errorf("the target after Update: %+v, %v", got, err)
+	}
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o600 {
+		t.Errorf("the target has mode %v", fi.Mode())
+	}
+
+	change := func(*File) (bool, error) { return true, nil }
+	dangling := filepath.Join(dir, "dangling.key")
+	os.Symlink(filepath.Join(dir, "nowhere.key"), dangling)
+	if err := Update(dangling, change); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Update of a dangling link = %v", err)
+	}
+	loopA, loopB := filepath.Join(dir, "a.key"), filepath.Join(dir, "b.key")
+	os.Symlink(loopB, loopA)
+	os.Symlink(loopA, loopB)
+	if err := Update(loopA, change); err == nil {
+		t.Error("Update of a link loop succeeded")
+	}
+	for _, l := range []string{dangling, loopA, loopB} {
+		if fi, err := os.Lstat(l); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s was replaced by %v, %v", l, fi, err)
+		}
+	}
+}
+
 // A lock that is held does not hold UpdateContext past its context, and a lock
 // that is free is taken even by a context that is done.
 func TestUpdateContextStopsWaitingForTheLock(t *testing.T) {

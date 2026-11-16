@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -219,6 +220,12 @@ func redeem(ctx context.Context, c *Client, secret keys.Secret) (wire.EnrolRespo
 // moved into it only once the relay has bound it. A Rotate that was
 // interrupted is finished by running it again.
 func Rotate(ctx context.Context, path string) error {
+	// A key file that is a symlink is rotated where it really is: path + ".new" is made
+	// beside the file it leads to, and that file takes the new key, so the link survives.
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("relay client: key file: %w", err)
+	}
 	old, err := keys.Load(path)
 	if err != nil {
 		return fmt.Errorf("relay client: %w", err)

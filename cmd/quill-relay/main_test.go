@@ -531,6 +531,46 @@ func TestAnAppendThatTheRelayRefusesPartwayReportsWhatItStored(t *testing.T) {
 	}
 }
 
+// A key file that is a symlink is rotated where it really is: the link stays, and the file a
+// consumer reads by its real path has the new key, not the old one it would lose access with.
+func TestRotateThroughASymlinkedKeyFileChangesTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"]}}`)
+	target, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	link := filepath.Join(dir, "link.key")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := keys.Load(target)
+	ok(t, "", "rotate", "-identity", link)
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("rotate replaced the link: %v, %v", fi, err)
+	}
+	got, err := keys.Load(target)
+	if err != nil || got.Key.Equal(old.Key) {
+		t.Errorf("the target still has the old key: %v", err)
+	}
+	if _, err := topicsOf(t, target); err != nil {
+		t.Errorf("the key in the target, read by its real path: %v", err)
+	}
+	if _, err := os.Stat(target + ".new"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("rotate left %s.new: %v", target, err)
+	}
+	// A link that leads nowhere is an error, and makes nothing.
+	dangling := filepath.Join(dir, "dangling.key")
+	os.Symlink(filepath.Join(dir, "nowhere.key"), dangling)
+	if exit, _, stderr := cmd(t, "", "rotate", "-identity", dangling); exit != exitError || !strings.Contains(stderr, "no such file") {
+		t.Errorf("rotate of a dangling link: exit %d, %s", exit, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nowhere.key.new")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a dangling link made a key file: %v", err)
+	}
+}
+
 // A consumer left ahead of its log, as a restore of the topic leaves it, can
 // still be set back with commit: the command takes it with Rewind.
 func TestCommitSetsBackAConsumerAheadOfItsLog(t *testing.T) {

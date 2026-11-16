@@ -194,6 +194,34 @@ func TestThePinsFollowTheRelay(t *testing.T) {
 	}
 }
 
+// A key file that is a symlink keeps its pins where the file really is: the link stays, and
+// a program that reads the real path knows the relay's next key.
+func TestPinsLearnedThroughASymlinkedKeyFileAreSavedInTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	target, _ := testRelay.Client(dir, "https://relay.example:1")
+	link := filepath.Join(dir, "link.key")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := keys.Load(link)
+	id, err := newIdentity(f, link, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := keystest.NewRelay(t.TempDir())
+	id.learn(answered(200, testRelay, next.Pin.String()))
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v, %v", fi, err)
+	}
+	got, err := keys.Load(target)
+	if err != nil || !equal(got.Pins, []keys.ID{testRelay.Pin, next.Pin}) {
+		t.Errorf("the target's pins: %v, %v", got.Pins, err)
+	}
+	if id.unsaved.Load() {
+		t.Error("the pins are saved and still marked unsaved")
+	}
+}
+
 func equal(a, b []keys.ID) bool {
 	if len(a) != len(b) {
 		return false

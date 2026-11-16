@@ -186,6 +186,14 @@ func Update(path string, fn func(f *File) (changed bool, err error)) error {
 // when ctx is done, and returns ctx's error. Once it holds the lock it does
 // not look at ctx again: a change is made whole or not at all.
 func UpdateContext(ctx context.Context, path string, fn func(f *File) (changed bool, err error)) error {
+	// A key file may be a symlink. The change is made to the file it leads to, so that the
+	// link stays and a program that reads the real path sees the change; renaming a new
+	// file over the link would leave the target as it was. A link that leads nowhere, or
+	// in a circle, is an error. Load then checks the target's mode.
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("key file: %w", err)
+	}
 	lock, err := lockFileWithin(ctx, path)
 	if err != nil {
 		return fmt.Errorf("key file: %w", err)
