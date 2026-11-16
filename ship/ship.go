@@ -41,6 +41,13 @@ type Config struct {
 	BatchBytes int
 	// Logger receives the shipper's records. Nil discards them.
 	Logger *slog.Logger
+	// Rewind opens the consumer even when its offset is ahead of the edge log's
+	// head, as it is after a non-atomic copy of a live edge directory whose
+	// consumer file was taken after its segments. Open otherwise fails with
+	// quill.ErrAhead. A Shipper opened so can Reset and nothing else: Run refuses
+	// until the reset has put the consumer back inside the log. quill-ship's reset
+	// sets it.
+	Rewind bool
 
 	now      func() time.Time // the clock; time.Now if nil
 	progress time.Duration    // how often the progress line is written; 1 h if zero
@@ -134,8 +141,11 @@ func Open(cfg Config) (*Shipper, error) {
 		reader.Close()
 		return nil, fmt.Errorf("ship: log id %q is not 32 hex digits", reader.ID())
 	}
-	if s.consumer, err = reader.Consumer(cfg.Consumer, quill.ConsumerOptions{Protect: quill.ProtectOn}); err != nil {
+	if s.consumer, err = reader.Consumer(cfg.Consumer, quill.ConsumerOptions{Protect: quill.ProtectOn, Rewind: cfg.Rewind}); err != nil {
 		reader.Close()
+		if errors.Is(err, quill.ErrAhead) {
+			return nil, fmt.Errorf("ship: consumer %s: %w (the edge directory was copied while it was live? quill-ship reset recovers it)", cfg.Consumer, err)
+		}
 		return nil, fmt.Errorf("ship: consumer %s: %w", cfg.Consumer, err)
 	}
 	s.stat.Offset = s.consumer.Offset()
@@ -242,6 +252,13 @@ func (s *Shipper) Run(ctx context.Context) error {
 		}
 		return err
 	}
+	// A consumer ahead of the log (Config.Rewind) reads nothing now, and would skip
+	// the records between the head and its offset when the head caught up.
+	if head, err := s.reader.Head(); err != nil {
+		return &edgeError{err}
+	} else if off := s.consumer.Offset(); off > head+1 {
+		return fmt.Errorf("ship: consumer %s is at %d and the edge log's head is %d; reset it first: %w", s.cfg.Consumer, off, head, quill.ErrAhead)
+	}
 	lastLine := s.cfg.now()
 	progress := func(now time.Time) {
 		lastLine = now
@@ -337,14 +354,37 @@ func (s *Shipper) Run(ctx context.Context) error {
 // reason goes into the relay's log. It refuses a log that is not rewound.
 func (s *Shipper) Reset(ctx context.Context, reason string) (to, was uint64, err error) {
 	if err := s.rewound(ctx); err == nil {
+		if head, err := s.reader.Head(); err == nil && s.consumer.Offset() > head+1 {
+			return 0, 0, fmt.Errorf("%w: but the consumer is at %d, ahead of the edge log's head %d, and the relay's mark is not above the head, so a reset would change nothing: "+
+				"the user guide says how to recover", ErrNotRewound, s.consumer.Offset(), head)
+		}
 		return 0, 0, ErrNotRewound
 	} else if !errors.Is(err, ErrRewound) {
 		return 0, 0, err
 	}
+	head, err := s.reader.Head()
+	if err != nil {
+		return 0, 0, &edgeError{err}
+	}
+	off := s.consumer.Offset()
 	// Offset is the next sequence to ship; a hand-built consumer file can hold 0,
 	// where the offset minus one would wrap. Nothing was shipped: the mark goes to 0.
-	if off := s.consumer.Offset(); off > 0 {
+	if off > 0 {
 		to = off - 1
+	}
+	// A consumer ahead of the log (Config.Rewind) names records the log does not
+	// have. The mark never goes above the head: the records the log writes there
+	// are new, and a mark above them would skip them as duplicates. The consumer
+	// goes to the same place first, so that a reset that stops before the relay
+	// answers is the same reset to run again.
+	to = min(to, head)
+	if off > head+1 {
+		if err := s.consumer.Commit(to + 1); err != nil {
+			return 0, 0, fmt.Errorf("ship: commit %d: %w", to+1, err)
+		}
+		s.mu.Lock()
+		s.stat.Offset = to + 1
+		s.mu.Unlock()
 	}
 	if was, err = s.stream.Reset(ctx, to, reason); err != nil {
 		return 0, 0, err

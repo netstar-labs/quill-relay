@@ -193,6 +193,15 @@ may then be in the central log twice; none is skipped.
 
 - **Stop the shipper before restoring**: a restore replaces the directory the shipper has open.
 - **A wiped log is not a restored one.** A new log has a new ID, so it is a new stream and nothing is skipped.
+- **A copy of a live edge directory can leave the consumer ahead of the log.** If the consumer file
+  (`consumers/relay`) was copied after the segments, its offset is beyond the log's head, and `quill-ship run`
+  refuses to start with "consumer offset is ahead of the log". `quill-ship reset` (same command as above)
+  opens such a consumer, puts it and the relay's mark at the log's head, and no higher: the records the log
+  writes after that are new at those sequences, and a mark above the head would skip them as duplicates. Then
+  run the shipper again. If `reset` answers that the log is not rewound, the relay's mark is not above the head,
+  and there is nothing on the relay to lower: stop the shipper, delete `consumers/relay` under the edge log, and
+  run it again. It creates the consumer at the first retained record and ships from there; the relay skips
+  what it already has.
 
 ## Reading
 

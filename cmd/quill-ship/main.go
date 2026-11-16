@@ -80,7 +80,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer c.Close()
-	s, err := ship.Open(ship.Config{Dir: *dir, Client: c, Topic: *topic, Consumer: *consumer, BatchBytes: *batch, Logger: logger})
+	s, err := ship.Open(ship.Config{Dir: *dir, Client: c, Topic: *topic, Consumer: *consumer, BatchBytes: *batch, Logger: logger, Rewind: verb == "reset"})
 	if err != nil {
 		return fail(err)
 	}

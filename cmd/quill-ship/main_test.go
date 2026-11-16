@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,5 +57,59 @@ func TestUsageAndStartupErrors(t *testing.T) {
 	stderr.Reset()
 	if got := run(ctx, append([]string{"reset", "-reason", "test"}, base...), &stderr); got != exitError {
 		t.Errorf("reset with no relay: exit %d, stderr %q", got, stderr.String())
+	}
+}
+
+// A consumer offset ahead of the edge log (a copy of a live directory, its consumer
+// file taken after the segments) stops run, which says reset recovers it, and reset
+// opens the consumer anyway: it gets as far as asking the relay.
+func TestResetOpensAConsumerAheadOfTheLog(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "edge")
+	l, err := quill.Open(quill.Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		l.Append([]byte("x"))
+	}
+	if err := l.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := quill.OpenReader(dir, quill.ReaderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := r.Consumer("relay", quill.ConsumerOptions{Protect: quill.ProtectOn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	r.Close()
+	l.Close()
+	path := filepath.Join(dir, "consumers", "relay")
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(old))
+	if len(fields) != 3 {
+		t.Fatalf("consumer file %q", old)
+	}
+	if err := os.WriteFile(path, []byte(fields[0]+" 99 "+fields[2]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relay := keystest.NewRelay(t.TempDir())
+	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
+	base := []string{"-dir", dir, "-identity", identity, "-topic", "events"}
+
+	var stderr bytes.Buffer
+	if got := run(context.Background(), append([]string{"run"}, base...), &stderr); got != exitError ||
+		!strings.Contains(stderr.String(), "ahead of the log") || !strings.Contains(stderr.String(), "quill-ship reset") {
+		t.Errorf("run: exit %d, stderr %q; want exit %d, the consumer ahead of the log, and reset as the way out", got, stderr.String(), exitError)
+	}
+	stderr.Reset()
+	if got := run(context.Background(), append([]string{"reset", "-reason", "test"}, base...), &stderr); got != exitError ||
+		strings.Contains(stderr.String(), "ahead of the log") || !strings.Contains(stderr.String(), "reset failed") {
+		t.Errorf("reset: exit %d, stderr %q; want it past Open, failing at the relay", got, stderr.String())
 	}
 }
