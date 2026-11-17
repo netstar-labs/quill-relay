@@ -250,8 +250,15 @@ on the Linux host, on `v0.1.5` and on the tree after W1 alike). The rule, in the
 tier: a red step on one of these two tests is reported verbatim, then the test is run alone 50 times at the commit and
 at `v0.1.5`, interleaved, on the same host; if it fails on both at comparable rates it is a **known flake**, the gate
 is re-run, and the gate is **green if one of up to three consecutive runs passes in full** (all runs reported, red ones
-included). A failure of any other test, or of either of these at a clearly worse rate than the baseline, is red. A
-known flake is a finding for L1 and L2, never skipped, and no timeout is lengthened to hide it.
+included). One more failure is of this class: the crash tests (`client.TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce`,
+`server.TestAKilledRelayStoresEveryAcknowledgedRecordOnce`) failing with `bind: address already in use` under
+`go test ./...`, where another package's test took the port the test had just picked and was about to rebind (seen
+once on the Linux host at the close of W1, with the test file identical to `v0.1.5`; inferred from the error text, not
+reproduced). Run alone it cannot happen, so the 50 alone runs do not apply: report it verbatim and re-run under the
+same three-run rule. A failure of any other test, or of either timing test at a clearly worse rate than the baseline,
+is red, and a red that is not a flake is a defect in the tree: the close of W1 found one, a test of A1-32 that read
+the relay's own line "stopping: before serving" as proof that it had served, and fixed it. A known flake is a finding
+for L1 and L2, never skipped, and no timeout is lengthened to hide it.
 
 ## 5. Waves and lenses
 
