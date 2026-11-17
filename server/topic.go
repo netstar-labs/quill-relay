@@ -288,6 +288,22 @@ func (t *topic) checkpoint() {
 	}
 }
 
+// watch takes the topic's log out of service if quill has failed it with no
+// request in flight: its own maintenance can (a lost lock found by the
+// retention pass), and until something looks, Stat and head would report the
+// topic healthy. Err waits on quill's lock, so it is called outside t.mu.
+func (t *topic) watch() {
+	t.mu.Lock()
+	log := t.log
+	t.mu.Unlock()
+	if log == nil {
+		return
+	}
+	if err := log.Err(); errors.Is(err, quill.ErrFailed) {
+		t.fail(log, err)
+	}
+}
+
 // checkpointNow writes the topic's checkpoint if its table changed. The
 // snapshot is taken under the lock as of the last sequence assigned, and
 // written only once that sequence is durable, so the file never says more than

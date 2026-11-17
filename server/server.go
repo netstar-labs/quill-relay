@@ -404,7 +404,8 @@ func (s *Server) append(ctx context.Context, principal, topic string, req *wire.
 	return t.append(ctx, principal, req)
 }
 
-// checkpointer writes each changed topic's checkpoint once per interval.
+// checkpointer writes each changed topic's checkpoint once per interval, and
+// takes out of service a log that failed while idle.
 func (s *Server) checkpointer() {
 	defer s.bg.Done()
 	tick := time.NewTicker(s.cfg.CheckpointInterval)
@@ -416,6 +417,7 @@ func (s *Server) checkpointer() {
 		case <-tick.C:
 			for _, t := range s.allTopics() {
 				t.checkpoint()
+				t.watch()
 			}
 		}
 	}

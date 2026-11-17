@@ -80,7 +80,8 @@ request plus whatever is queued behind it. The effect is measured in
 [benchmark-baselines.md](audits/benchmark-baselines.md).
 
 **When storage fails.** A failed flush leaves the log in a state quill will not continue from. The relay
-takes the log out of service, answers 503 while it is away, closes it, opens it again and rebuilds the table
+takes the log out of service (a request that meets the failure does it, and so does the checkpoint timer, for a log
+that quill fails while no request is in flight), answers 503 while it is away, closes it, opens it again and rebuilds the table
 from what is actually on disk. Requests in flight get an error unless their records did reach the disk. Their
 senders retry, and the rebuilt table tells duplicates from new records. A storage error is always a 5xx: a
 4xx would tell the sender to drop the records.

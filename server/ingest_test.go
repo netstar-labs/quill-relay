@@ -480,3 +480,34 @@ func (c *fakeClock) Advance(seconds int64) {
 	c.now += seconds
 	c.mu.Unlock()
 }
+
+// A log that quill fails with no request in flight (its retention pass finds
+// the lock gone) is taken out of service by the relay's own timer, not by the
+// next append: until then Stat and head would report a failed topic as healthy
+// (G3, decision 53).
+func TestAnIdleLogThatFailsIsReopenedWithoutARequest(t *testing.T) {
+	f := &faults{}
+	cfg := testConfig(t)
+	cfg.CheckpointInterval = 5 * time.Millisecond
+	cfg.open = f.open
+	s := start(t, cfg)
+	mustAppend(t, s, "edge", sid(1), 1, 3)
+	tp := s.topic(testTopic)
+	waitFor(t, "the checkpoint, so that the topic is idle", func() bool {
+		tp.mu.Lock()
+		defer tp.mu.Unlock()
+		return !tp.dirty
+	})
+	tp.mu.Lock()
+	fl := tp.log.(*faultLog)
+	tp.mu.Unlock()
+	fl.mu.Lock()
+	fl.dead = true // the log failed on its own, as quill fails one in the background
+	fl.mu.Unlock()
+
+	waitFor(t, "the idle failed log to be reopened", func() bool { return s.Stat().Topics[testTopic].Reopens == 1 })
+	waitFor(t, "the topic to be back in service", func() bool { return !s.Stat().Topics[testTopic].Reopening })
+	if ack := mustAppend(t, s, "edge", sid(1), 4, 1); ack.Accepted != 1 || ack.HWM != 4 {
+		t.Fatalf("after the reopen: %+v", ack)
+	}
+}
