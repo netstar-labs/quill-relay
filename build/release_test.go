@@ -7,6 +7,7 @@ package build
 // and records the Go environment a real build would have seen, so no compilation happens.
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,11 +20,25 @@ type release struct {
 	out    string // combined output of the script
 	err    error  // non-nil when the script exited non-zero
 	builds string // what each stubbed `go build` saw: one "name=value" line per setting
+	repo   string // the throwaway repository the script ran in
 }
 
 // runRelease runs the script with --dev in a repository of its own. goenv is the content of the
 // go env file the builder would have (empty for none); env is added to the process environment.
 func runRelease(t *testing.T, goenv string, env ...string) release {
+	t.Helper()
+	return runScript(t, goenv, "", false, env...)
+}
+
+// runTagged runs the script without --dev, on a tree that carries the tag: annotated, or
+// lightweight when annotated is false.
+func runTagged(t *testing.T, tag string, annotated bool) release {
+	t.Helper()
+	return runScript(t, "", tag, annotated)
+}
+
+// runScript is runRelease and runTagged: a tag of "" runs the development build.
+func runScript(t *testing.T, goenv, tag string, annotated bool, env ...string) release {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the release script is a bash script")
@@ -97,6 +112,11 @@ exec ` + realGo + ` "$@"
 	git("init", "-q")
 	git("add", ".")
 	git("commit", "-q", "-m", "init")
+	if tag != "" && annotated {
+		git("tag", "-a", "-m", "notes", tag)
+	} else if tag != "" {
+		git("tag", tag)
+	}
 
 	environ := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "RECORD="+record,
 		"GOWORK=off", "GOFLAGS=", "GOEXPERIMENT=", "GOFIPS140=", "GOENV=")
@@ -112,12 +132,16 @@ exec ` + realGo + ` "$@"
 	}
 	environ = append(environ, env...)
 
-	cmd := exec.Command("bash", "build/quill-relay", "--dev")
+	args := []string{"build/quill-relay"}
+	if tag == "" {
+		args = append(args, "--dev")
+	}
+	cmd := exec.Command("bash", args...)
 	cmd.Dir = repo
 	cmd.Env = environ
 	out, err := cmd.CombinedOutput()
 	b, _ := os.ReadFile(record)
-	return release{out: string(out), err: err, builds: string(b)}
+	return release{out: string(out), err: err, builds: string(b), repo: repo}
 }
 
 // every checks that each of the settings has the same value in every recorded build.
@@ -173,6 +197,63 @@ func TestReleaseRefusesBuilderSettings(t *testing.T) {
 			}
 			if r.builds != "" || strings.Contains(r.out, "==>") {
 				t.Errorf("a build started before the refusal:\n%s", r.out)
+			}
+		})
+	}
+}
+
+func TestReleaseVersionIsAnAnnotatedTagOfTheExpectedShape(t *testing.T) {
+	// The version reaches file names, the linker flags and the SBOM's JSON strings unescaped, so
+	// a tag that is not v0.y.z (with an optional pre-release suffix) is refused, and so is a
+	// lightweight tag, which carries no release notes. Nothing is built or written first.
+	for _, tc := range []struct {
+		tag       string
+		annotated bool
+	}{
+		{"v0.2.0", false}, // lightweight
+		{`v1"x`, true},    // a quote breaks the SBOM
+		{"v0.2", true},
+		{"0.2.0", true},
+		{"v1.2.3", true},
+		{"v0.2.0$HOME", true},
+		{"v0.2.0-", true},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			r := runTagged(t, tc.tag, tc.annotated)
+			if r.err == nil {
+				t.Fatalf("the build of tag %q (annotated %v) succeeded; want a refusal\n%s", tc.tag, tc.annotated, r.out)
+			}
+			if r.builds != "" || strings.Contains(r.out, "==>") {
+				t.Errorf("a build started before the refusal:\n%s", r.out)
+			}
+		})
+	}
+}
+
+func TestReleaseBuildsAnAnnotatedTag(t *testing.T) {
+	for _, tag := range []string{"v0.2.0", "v0.2.0-rc.1"} {
+		t.Run(tag, func(t *testing.T) {
+			r := runTagged(t, tag, true)
+			if r.err != nil {
+				t.Fatalf("the script failed: %v\n%s", r.err, r.out)
+			}
+			sbom, err := os.ReadFile(filepath.Join(r.repo, "build", "install", "quill-relay_"+tag+".cdx.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Metadata struct {
+					Component struct{ Version string }
+				}
+			}
+			if err := json.Unmarshal(sbom, &doc); err != nil {
+				t.Fatalf("the SBOM is not JSON: %v\n%s", err, sbom)
+			}
+			if doc.Metadata.Component.Version != tag {
+				t.Errorf("the SBOM names version %q, want %q", doc.Metadata.Component.Version, tag)
+			}
+			if _, err := os.Stat(filepath.Join(r.repo, "build", "install", "quill-relay_"+tag+"_linux_amd64.tar.gz")); err != nil {
+				t.Error(err)
 			}
 		})
 	}
