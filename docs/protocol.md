@@ -375,6 +375,10 @@ the same principal and sets the key that asked for the rotation to expire `grace
 lasts five minutes; asking again replaces it. A principal that already has eight keys, retired ones included,
 gets 429 `principal_busy` until one expires.
 
+A principal may start at most six rotations a minute, counted in whole minutes and by principal, not by source
+address, and counting a call whether or not it then succeeds. The seventh call in a minute gets 429
+`rate_limited` with `Retry-After`, the seconds to the next minute (decision 83, F31).
+
 ### Key file (version 1)
 
 A private key, readable by its owner only (mode 0600), as JSON:
@@ -517,7 +521,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
 | 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys | Retry with backoff |
-| 429 | `rate_limited` | Too many enrolment attempts from this address this minute; `Retry-After` | Retry after `Retry-After` |
+| 429 | `rate_limited` | Too many enrolment attempts from this address this minute, or more than six key rotations by one principal this minute; `Retry-After` | Retry after `Retry-After` |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
 | 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |

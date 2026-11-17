@@ -129,6 +129,7 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | Connections | 1024, or half of `RLIMIT_NOFILE` if lower; 128 from one source address (decision 70) |
 | A connection with no authenticated request | closed after 20 s (decision 70) |
 | Enrolment attempts | 5 a minute from one source address, 60 a minute in all (decision 71) |
+| Key rotations | 6 a minute from one principal; the seventh is 429 `rate_limited` with `Retry-After` (decision 83, F31) |
 | Long-poll `wait` | at most 30 s |
 | Streams per principal | 1024. When full, the least recently used stream idle for at least 1 h is evicted; if none is, the new stream is refused with 503 and `Retry-After` (decision 14) |
 | `StreamTTL` | 7 days idle |
