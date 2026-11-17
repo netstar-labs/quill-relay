@@ -1,5 +1,7 @@
 # Stage 2 owner decisions: items held
 
+**Every entry of wave 1 was answered on 2026-11-17; the ones still open are listed here: none.** One answer is partial: A4-7 (applied in part; whether to rewrite the four attribution commits is still the owner's call, see its entry). The answer to each entry, and the commit that applied it, is the line "Owner's answer (2026-11-17)" under the entry; the "Answer" column of the summary says applied, applied in part or open.
+
 This file is the ledger of the items stage 2 of the audit holds for the owner. Later waves of stage 2 append to it; each wave adds its entries
 below the last one and updates the summary table and the coverage statement. This is the record of wave 1 (W1).
 
@@ -9,7 +11,7 @@ The earlier audit passes' own records are in [passes/a1-round1/](../passes/a1-ro
 
 **What held means.** A held item is a finding that the stage confirmed (or found plausible) and did not fix on its own, because the change
 alters behaviour, a numbered guarantee, a numbered decision, a configuration rule, an exit code or an output shape, or because a fixer's change
-was rejected and the correct one needs a call. Nothing here has been changed in the code or the specification. Each entry gives the claim, the
+was rejected and the correct one needs a call. Nothing here had been changed in the code or the specification when the wave wrote it (the entries are as of the wave; the owner's answers, added on 2026-11-17, record what was changed afterwards). Each entry gives the claim, the
 evidence, what it would change, a recommended answer, and the fix written out (files and the change) so that approving it is a matter of saying
 yes. Where the owner answers, record the answer and its date under the entry.
 
@@ -32,26 +34,26 @@ none is on the protected list).
 18 items are listed (17 held by the wave, plus A4-7, which the wave recorded only and which is listed because a public flip needs the owner's call). None was arbitrated (no skeptic disagreement on the existence of a defect was left unresolved by a vote; two items are
 PLAUSIBLE where no run was possible).
 
-| Id | Title | Kind | Filed | Skeptics (severity) | Final | Why held |
-|---|---|---|---|---|---|---|
-| A1-11 | A retired key can renew itself | security | high | medium, medium | CONFIRMED | new refusal on rotate/enrol; changes decision 68 |
-| A1-12 | A failed log's ReadWait error becomes an empty 200 | bug | medium | medium, medium | CONFIRMED | status 200 becomes 503 (or 416) |
-| A1-13 | A removed bindings file reads as empty (401, not 503) | bug | medium | medium, low | CONFIRMED | status 401 becomes 503; an existing test changes |
-| A1-15 | After an fsync failure the reopen counts page-cache data durable | gap | medium | low, medium | PLAUSIBLE | limit of G1/G2; touches decisions 6, 17, 42; part is quill's |
-| A1-17 | Duplicate-only stream activity lost at reload, then evicted | bug | low | low, low | CONFIRMED | checkpoint format change or decision 14/44 change |
-| A1-22 | `limits.wait` is not coupled to `write_timeout` | gap | low | low, low | CONFIRMED | new configuration rule |
-| A1-31 | `append` ignores the first SIGINT/SIGTERM | bug | low | low, low | CONFIRMED | changes the verb's behaviour on interrupt |
-| A1-33 | `-check` accepts a listen value start refuses | gap | low | low, low | CONFIRMED | configurations that load today would be refused |
-| A1-34 | Durations have no lower bound | perf | low | low, low | CONFIRMED | per-field floors in the configuration |
-| A1-35 | Integer flags parse in base 0 | bug | low | low, low | CONFIRMED | accepted CLI syntax narrows |
-| A1-38 | Docs advise setting `FlushBytes`, which the daemon cannot set | gap | medium | low, medium | CONFIRMED | new configuration field, or the advice is withdrawn (decision 75) |
-| A1-39 | `append` hedges and miscounts after a permanent refusal | degradation | low | low, low | CONFIRMED | changes CLI error output |
-| A1-43 | G2 and G4 are worded more broadly than the mechanism | doc | low | low, low | CONFIRMED | text of two numbered guarantees |
-| A1-51 | Register and delete consumer routes have no client or verb | gap | info | info, info | PLAUSIBLE | adding an API or documenting raw-HTTP only |
-| A4-3 | `quill-ship` carries no version | hygiene | low | low, low | CONFIRMED | new verb, flag or log line |
-| A4-7 | History carries 33 `Signed-off-by` and 4 attribution trailers | hygiene | info | info, info | CONFIRMED | accept the history as it is, or rewrite and re-tag before a public flip (a repository history and tag decision) |
-| A1-3 | The linger's "at most 1 ms" is nominal | doc | info | info, low | CONFIRMED | fix rejected; one doc hunk missing; decision 75 wording is the owner's |
-| A1-20 | One key cancels a sibling's rotation; re-binding an expired link key cuts revocation | bug | low | low, low | CONFIRMED | fix rejected (cap bypass); part 2 is decision 91 |
+| Id | Title | Kind | Filed | Skeptics (severity) | Final | Why held | Answer |
+|---|---|---|---|---|---|---|---|
+| A1-11 | A retired key can renew itself | security | high | medium, medium | CONFIRMED | new refusal on rotate/enrol; changes decision 68 | applied |
+| A1-12 | A failed log's ReadWait error becomes an empty 200 | bug | medium | medium, medium | CONFIRMED | status 200 becomes 503 (or 416) | applied |
+| A1-13 | A removed bindings file reads as empty (401, not 503) | bug | medium | medium, low | CONFIRMED | status 401 becomes 503; an existing test changes | applied |
+| A1-15 | After an fsync failure the reopen counts page-cache data durable | gap | medium | low, medium | PLAUSIBLE | limit of G1/G2; touches decisions 6, 17, 42; part is quill's | applied |
+| A1-17 | Duplicate-only stream activity lost at reload, then evicted | bug | low | low, low | CONFIRMED | checkpoint format change or decision 14/44 change | applied |
+| A1-22 | `limits.wait` is not coupled to `write_timeout` | gap | low | low, low | CONFIRMED | new configuration rule | applied |
+| A1-31 | `append` ignores the first SIGINT/SIGTERM | bug | low | low, low | CONFIRMED | changes the verb's behaviour on interrupt | applied |
+| A1-33 | `-check` accepts a listen value start refuses | gap | low | low, low | CONFIRMED | configurations that load today would be refused | applied |
+| A1-34 | Durations have no lower bound | perf | low | low, low | CONFIRMED | per-field floors in the configuration | applied |
+| A1-35 | Integer flags parse in base 0 | bug | low | low, low | CONFIRMED | accepted CLI syntax narrows | applied |
+| A1-38 | Docs advise setting `FlushBytes`, which the daemon cannot set | gap | medium | low, medium | CONFIRMED | new configuration field, or the advice is withdrawn (decision 75) | applied |
+| A1-39 | `append` hedges and miscounts after a permanent refusal | degradation | low | low, low | CONFIRMED | changes CLI error output | applied |
+| A1-43 | G2 and G4 are worded more broadly than the mechanism | doc | low | low, low | CONFIRMED | text of two numbered guarantees | applied |
+| A1-51 | Register and delete consumer routes have no client or verb | gap | info | info, info | PLAUSIBLE | adding an API or documenting raw-HTTP only | applied |
+| A4-3 | `quill-ship` carries no version | hygiene | low | low, low | CONFIRMED | new verb, flag or log line | applied |
+| A4-7 | History carries 33 `Signed-off-by` and 4 attribution trailers | hygiene | info | info, info | CONFIRMED | accept the history as it is, or rewrite and re-tag before a public flip (a repository history and tag decision) | applied in part |
+| A1-3 | The linger's "at most 1 ms" is nominal | doc | info | info, low | CONFIRMED | fix rejected; one doc hunk missing; decision 75 wording is the owner's | applied |
+| A1-20 | One key cancels a sibling's rotation; re-binding an expired link key cuts revocation | bug | low | low, low | CONFIRMED | fix rejected (cap bypass); part 2 is decision 91 | applied |
 
 Prior-classed items (prior-fixed, prior-refuted, prior-deliberate): none of the 17 is classed prior. Every one is class `new`. Two matched
 prior records only in part and are listed with what they matched: A1-17 (decision 89 / R3, R4 made the clock steady and kept `used = LastSeen` at
@@ -105,6 +107,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   k2, advance 30 min, `Issue(..., &k1)`, `Redeem(k3)`, advance 24 days, look up k1 and k3 (k1 not live, k3 live, `Expires:0`). Self re-bind:
   rotate k1 to k2, advance 58 min, `Issue(..., &k1)`, advance 3 min, `Redeem(k1, secret)` returns nil with `Expires:0`, k1 live 90 days later.
   `GOWORK=off go test ./internal/keys -run <name> -v -count=1`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 7ac3643 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-12 A failed or closed log's error from ReadWait becomes an empty 200
 
@@ -138,6 +141,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   reports `./server` passing with the change (reported, not re-run). Behaviour of `ErrClosed` while the relay is closing needs a stated answer
   in the test (inferred: 503 retry is the safe answer).
 - **Reproduction.** Test `TestReproA112` in a scratch copy, outline in Grounds; `GOWORK=off go test ./server -run TestReproA112 -v -count=1`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 3eb07f9 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-13 A bindings file removed after it was loaded reads as "nobody is enrolled" (401, not 503)
 
@@ -168,6 +172,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   removes the file alone and asserts 503 `busy` end to end in `server/auth_test.go`. State the clause in decision 66 and protocol.md.
 - **Reproduction.** `os.Remove` of `<dir>/bindings` after `Bind`; `GOWORK=off go test ./internal/keys -run TestVanish -v -count=1` prints
   `"" false <nil>`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in eac9cd3 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-15 After an fsync failure the in-process reopen syncs page-cache data on a fresh descriptor and counts it durable
 
@@ -212,6 +217,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   stop-until-restart. Applied in [scope.md](../../design/scope.md) ("What G1, G2 and G3 assume of the disk"), [architecture.md](../../architecture.md)
   ("When storage fails"), the user guide ("What it does not do"), decisions 6, 17 and 42 (amended), and the `syncNewestSegment` comment in
   `server/storage.go`. Fix item 4 (dropping clean pages before the reopen) is not done: it needs a raw syscall and a Linux fault-injection test.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 1520595 (fix-skeptic: FIXED-UNPROVEN).
 - **Held finding, addressed to quill (quill v0.2.1; quill is not changed here).**
   - *Request.* Either (a) have `Sync` or `Open` report a failure class, so a caller can tell that the log's last flush failed in fsync and that an
     adopted tail has not been proven durable, or (b) have `Open` cut or rewrite the unsynced tail of a log whose last flush failed, so that a log
@@ -261,6 +267,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   with and without a restart both keep A).
 - **Reproduction.** Scratch copy; `GOWORK=off go test ./server -run TestRepro -v -count=1` (steps above), or the table-level test in
   `internal/streams`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in d609408 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-22 `limits.wait` is not constrained by `write_timeout`
 
@@ -291,6 +298,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   `limits.write_timeout`. Alternative: in `handleRecords`, extend the deadline with `http.NewResponseController(w).SetWriteDeadline(now+wait+margin)`;
   this copes with a raised `wait` with no comparison, but needs an h1 and an h2 test (inferred, not run).
 - **Reproduction (not re-run).** Relay with `limits.wait` 5m and default `write_timeout`, empty topic, `GET records?wait=300000` over mTLS.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in fb2cd44 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-31 `quill-relay append` ignores the first SIGINT/SIGTERM and keeps reading its input
 
@@ -317,6 +325,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   non-zero (the owner names it). Test: a pipe left open, SIGTERM-equivalent cancel, assert the report and exit.
 - **Reproduction.** Build the commands in a scratch copy, run `append` with a held-open pipe, signal it, observe it alive; a second signal kills it
   silently.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 7c64885 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-33 `-check` accepts a listen address that start refuses
 
@@ -337,6 +346,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   port; accept an empty host. Table test for `:8443`, `[::]:443`, `:https`, `127.0.0.1`, `nonsense`, ` `. `Reload` goes through `Load`, so it
   refuses the same values.
 - **Reproduction.** Config with `"listen": "127.0.0.1"`, valid root, key and access; `quill-relayd -config FILE -check`, then without `-check`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 0da7dd2 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-34 Durations have no lower bound
 
@@ -364,6 +374,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   [reference.md](../../reference.md) `checkpoint_interval`.
 - **Reproduction.** Server test building `Config` with one topic and `CheckpointInterval: time.Nanosecond`, measuring process CPU (via
   `syscall.Getrusage`) against wall time for 3 s.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in df0349e (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-35 Integer flags are parsed in base 0
 
@@ -388,6 +399,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   accepted (leading zeros: the owner chooses between refusing and reading them as decimal; recommend reading as decimal, since the tool prints
   zero-padded-compatible plain decimal and refusing would still surprise the spreadsheet user).
 - **Reproduction.** Live relay in a scratch copy; commands and output in Grounds.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in a0048b0 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-38 Docs tell a daemon operator to set the topic's `FlushBytes`, which the daemon's configuration cannot set
 
@@ -420,6 +432,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
     and add a load test for the field.
 - **Reproduction.** Scratch copy; `config.Load` on a file with `topics.events.flush_bytes`; or `quill-relayd -config FILE -check` (inferred
   to exit 1).
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in e71da97 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-39 `append` reports a permanently refused record as "appended ... may or may not be stored" and never says how many are stored
 
@@ -446,6 +459,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   rest were refused: <status>" from that mark; keep the hedge for transient errors. Test: a mixed file ending in a 413 line, and a read-only
   identity, asserting the stored count. Without the accessor, `Close`'s joined error text could be parsed, which is not recommended.
 - **Reproduction.** `TestRepro` in a scratch copy of `cmd/quill-relay` reusing `serveRelayWith`, `cmd` and `keystest`; output in Grounds.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 6d1bc4f (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-43 G2 and G4 are stated more broadly than the mechanism provides
 
@@ -475,6 +489,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   reproduction).
 - **Reproduction (not run).** Read the lines cited; or a streams test: `New(1, 3600)`, advance A, advance B at `+3600` (evicts A, `Evicted=1`),
   advance A again from 1 (stored again).
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 52245ec (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-51 The register and delete consumer routes have no client method and no `quill-relay` verb
 
@@ -501,6 +516,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   its lock file is removed. Alternative: `client/consumer.go` `Reader.DeleteConsumer(name)`, a `quill-relay consumers delete` verb, tests, and a
   line in decisions.md recording why.
 - **Reproduction.** Read-only greps listed by both skeptics.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 2d25f36 (fix-skeptic: FIXED-VERIFIED).
 
 ## A4-3 `quill-ship` carries no version
 
@@ -525,6 +541,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   [reference.md](../../reference.md)); a `version` attribute on the first `run` log line. Test next to the existing reference-versus-flags test.
   Alternative: drop the stamp for this command and say in the user guide that the shipper reports no version.
 - **Reproduction.** `GOWORK=off go build -ldflags "-X main.version=v9.9.9" -o <scratch>/quill-ship ./cmd/quill-ship`, run `version` and `--version`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in cc22349 (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-3 The linger's "at most 1 ms" is nominal (held after a rejected fix)
 
@@ -557,6 +574,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   Making it exact (a deadline with a clamped sleep) would shorten the linger roughly 11-fold on Linux; it needs the decision 75 ingest
   measurement repeated first.
 - **Reproduction.** A standalone program running the loop 200 times with `time.Since` around each, on each platform.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in 55888dc (fix-skeptic: FIXED-VERIFIED).
 
 ## A1-20 One key can cancel another key's pending rotation; re-binding an expired link key cuts revocation (held after a rejected fix)
 
@@ -597,6 +615,7 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   binding) or refuse when the expired entry is a parent of another binding; amend decision 91 and its protocol text.
 - **Reproduction.** `a120_test.go` in a scratch copy of `internal/keys`: `TestA120SiblingCancel` and `TestA120LinkLost`;
   `GOWORK=off go test ./internal/keys -run A120 -v`.
+- **Owner's answer (2026-11-17).** Approved as recommended. Applied in a682703 (fix-skeptic: FIXED-VERIFIED): part 1 (the code) and part 2 (one sentence in decisions 68 and 91).
 
 ---
 
@@ -614,6 +633,7 @@ public flip publishes that history, so the choice has to be made before it. The 
 - **Fix written out.** Documents only, for the reconciliation: change `build-prompt.md:30` to say what the audit prompt says. For a rewrite (not applied):
   in a fresh clone, `git rebase --exec` or `git filter-repo --message-callback` to drop the four trailers, re-create the six tags, compare trees
   (`git diff <old> <new>` must be empty), and publish only the clone.
+- **Owner's answer (2026-11-17).** The reconciliation of the build prompt with the convention was applied (commit f41a9a3). The 33 sign-off commits are accepted. The four attribution commits are left as they are: rewriting tagged history is outside what this stage may do, so whether to rewrite them in a fresh clone before a public flip is still the owner's call.
 
 ## Coverage statement (wave 1)
 

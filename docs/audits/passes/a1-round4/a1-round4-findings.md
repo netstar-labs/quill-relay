@@ -2,6 +2,8 @@
 
 *A point-in-time record. The audit examined the tree at `9be05ef` (`v0.1.5-1`, tag `v0.1.5` plus documentation commits); the fixes below then landed on `main` and this record describes HEAD `254e6d5`, which contains all 30 of them and is the tree the gate ran on; the commit that adds the records changes only `docs/audits/`. The records of the earlier A1 passes are in [../a1-round1/](../a1-round1/) (the first pass) and [../a1-rounds-2-and-3/](../a1-rounds-2-and-3/) (the second and third). This is wave W1 of stage 2 ([audit-prompt.md](../../../design/audit-prompt.md) section 5); W2 has not started.*
 
+Update 2026-11-17: the owner answered every held item; the applied fixes and the open ones are in ../../decisions/stage2-owner-decisions.md. The tables below are as of the audit and are not revised.
+
 Per-dimension records, each with the full argument for every finding (claim, grounds, warrant, backing, rebuttal, scenario), each skeptic's verdict and reproduction, and the arbiter where there was one:
 
 | Dimension | Record |
