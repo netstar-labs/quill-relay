@@ -9,10 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/netstar-labs/quill-relay/internal/atomicfile"
 	"github.com/netstar-labs/quill-relay/internal/codec"
@@ -32,6 +35,8 @@ const (
 	// own key: a rotation is refused while the principal has this many keys,
 	// the retired ones that have not yet expired included.
 	MaxKeysPerPrincipal = 8
+	// maxBy bounds the by of a token or a binding, in bytes.
+	maxBy = 200
 	// DefaultGrace is how long a key stays valid after a rotation retired it.
 	DefaultGrace = 24 * time.Hour
 )
@@ -323,10 +328,24 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
+	// What the reader would refuse is not written: a file over its limit makes every
+	// verb that reads it fail, the ones that could shrink it included.
+	if len(out)+1 > codec.MaxFile {
+		return fmt.Errorf("the bindings file would be %d bytes, over the %d it can be read at", len(out)+1, codec.MaxFile)
+	}
 	if err := atomicfile.WriteFile(s.path, append(out, '\n'), ""); err != nil {
 		return err
 	}
 	return s.load().err
+}
+
+// checkBy refuses a by that is long or is not printable text: it is kept for the
+// record, and read back by the operator.
+func checkBy(by string) error {
+	if len(by) > maxBy || !utf8.ValidString(by) || strings.ContainsFunc(by, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return fmt.Errorf("by: at most %d bytes of printable text", maxBy)
+	}
+	return nil
 }
 
 // Issue adds a token for principal that expires after ttl and returns its
@@ -345,6 +364,9 @@ func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Sec
 	}
 	if ttl < time.Second {
 		return Secret{}, errors.New("a token must last at least a second")
+	}
+	if err := checkBy(by); err != nil {
+		return Secret{}, err
 	}
 	secret, err := NewSecret()
 	if err != nil {
@@ -417,6 +439,9 @@ func (s *Store) Bind(key ID, principal, by string) error {
 		return fmt.Errorf("principal %q: %s", principal, codec.NameRule())
 	}
 	if err := notAKey(principal); err != nil {
+		return err
+	}
+	if err := checkBy(by); err != nil {
 		return err
 	}
 	return s.change(func(d *stored, now time.Time) error {

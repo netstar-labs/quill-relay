@@ -436,7 +436,7 @@ it and renaming it over the old one. It is readable by its owner only.
 | Field | Meaning |
 |---|---|
 | `bindings[].key`, `principal` | The key is that principal. A key appears once; a principal may have several keys |
-| `at`, `by` | When it was bound, in Unix seconds, and who issued the token or bound it by hand |
+| `at`, `by` | When it was bound, in Unix seconds, and who issued the token or bound it by hand. `by` is at most 200 bytes of printable text when it is written |
 | `expires` | When the binding ends; absent for never. Set when a rotation retires the key |
 | `rotated_from` | The key whose holder rotated to this one; absent otherwise. Revoking that key removes this one too |
 | `tokens[].hash` | SHA-256 of the token's secret, 64 hex digits |
@@ -445,7 +445,7 @@ it and renaming it over the old one. It is readable by its owner only.
 
 The file holds at most 4096 bindings and tokens together. Expired entries are dropped whenever the file is
 written. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
-the next request with no reload. **A file the relay cannot read or decode is never treated as empty**: every
+the next request with no reload. A change that would leave the file over 4 MiB, which is as much as is read of it, is refused and the file is left as it was. **A file the relay cannot read or decode is never treated as empty**: every
 request then gets 503 `busy`, which clients retry, until the file is put right.
 
 ### Access file (version 1)

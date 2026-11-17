@@ -2,6 +2,7 @@ package keys
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -606,5 +607,78 @@ func TestABindingsFileOverFourMiBIsUnavailable(t *testing.T) {
 		if got := strings.HasSuffix(err.Error(), ": too large"); got != tc.tooLarge {
 			t.Errorf("a bindings file of %d bytes: error %q", tc.size, err)
 		}
+	}
+}
+
+// who issued a token, or bound a key by hand, is for the record, and bounded: a
+// by of any length would let a few operator calls fill the file past what the
+// reader accepts.
+func TestTheByOfATokenOrABindingIsBounded(t *testing.T) {
+	c := newClock()
+	s := openStore(t, t.TempDir(), c)
+	_, k := newKey(t)
+	for _, by := range []string{strings.Repeat("x", 201), "a\nb", "a\x00b", "\xff"} {
+		if _, err := s.Issue("p", by, time.Hour, nil); err == nil {
+			t.Errorf("Issue with by %q: no error", by)
+		}
+		if err := s.Bind(k, "p", by); err == nil {
+			t.Errorf("Bind with by %q: no error", by)
+		}
+	}
+	if _, tokens, err := s.List(); err != nil || len(tokens) != 0 {
+		t.Fatalf("after the refusals: %d tokens, %v", len(tokens), err)
+	}
+	for _, by := range []string{strings.Repeat("x", 200), "uid 1000", "Émile.O'Neil", "root"} {
+		if _, err := s.Issue("p", by, time.Hour, nil); err != nil {
+			t.Errorf("Issue with by %q: %v", by, err)
+		}
+	}
+	if err := s.Bind(k, "p", strings.Repeat("x", 200)); err != nil {
+		t.Errorf("Bind with a by of 200 bytes: %v", err)
+	}
+}
+
+// A change that would leave a file the reader refuses is not made: the file
+// stays as it was, and the store can still be used, to revoke among the rest.
+func TestAChangeThatWouldOverflowTheFileIsRefusedAndWritesNothing(t *testing.T) {
+	c := newClock()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bindings")
+	// A file an earlier version could have written: one token whose by brings it to
+	// 100 bytes under the limit.
+	seed := stored{Version: FileVersion, Bindings: []Binding{}, Tokens: []Pending{{
+		Hash: strings.Repeat("0", 64), Principal: "old", At: c.now().Unix(), Expires: c.now().Add(time.Hour).Unix(),
+	}}}
+	base, err := json.MarshalIndent(&seed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed.Tokens[0].By = strings.Repeat("x", 4<<20-100-len(base)-1)
+	out, err := json.MarshalIndent(&seed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, '\n')
+	if len(out) != 4<<20-100 {
+		t.Fatalf("seed is %d bytes", len(out))
+	}
+	if err := atomicfile.WriteFile(path, out, ""); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, dir, c)
+	if _, err := s.Issue("new", "op", time.Hour, nil); err == nil {
+		t.Fatal("Issue that overflows the file: no error")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, out) {
+		t.Fatalf("the file changed: %d bytes, %v", len(got), err)
+	}
+	if _, tokens, err := s.List(); err != nil || len(tokens) != 1 {
+		t.Fatalf("List after the refusal: %d tokens, %v", len(tokens), err)
+	}
+	if n, err := s.Revoke("old"); err != nil || n != 1 {
+		t.Fatalf("Revoke after the refusal: %d, %v", n, err)
+	}
+	if _, err := s.Issue("new", "op", time.Hour, nil); err != nil {
+		t.Fatalf("Issue once there is room: %v", err)
 	}
 }
