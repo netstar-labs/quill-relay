@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -63,7 +64,7 @@ const (
 func verbs() []verb {
 	return []verb{
 		{"topics", "", onClient, "List the topics this key may append to or read.", topics},
-		{"append", "[FILE]", onClient, "Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable. A trailing carriage return is removed from each line, and a blank line is an empty record. Every invocation is a new stream: run from cron many times an hour, it fills the principal's table of 1024 streams per topic (the user guide says what then).", appendLines},
+		{"append", "[FILE]", onClient, "Append each line of FILE, or of standard input, as one record, and return when the relay has made them durable. A trailing carriage return is removed from each line, and a blank line is an empty record. The first SIGINT or SIGTERM ends it without waiting for more input: what was read is delivered, and the error, with exit status 1, says how many records are stored and on which stream. Every invocation is a new stream: run from cron many times an hour, it fills the principal's table of 1024 streams per topic (the user guide says what then).", appendLines},
 		{"read", "", onClient, "Print records from a central sequence. A range the relay no longer has is an error that names it.", read},
 		{"tail", "", onClient, "Print records as they arrive, until interrupted. With -consumer, read as that consumer and commit each record once it is printed.", tail},
 		{"stat", "", onClient, "Print a topic's head, first retained sequence, size and holes.", stat},
@@ -255,11 +256,21 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 	}
 	p := c.Topic(*topic)
 	last, feedErr := appendEach(ctx, p, in)
+	// The first signal ends the reading, not the delivery of what was read: that is
+	// waited for as long as Close would, with the context's cancellation set aside. A
+	// second signal ends the program at once, as it does for every verb.
+	interrupted := feedErr != nil && ctx.Err() != nil && errors.Is(feedErr, ctx.Err())
+	syncCtx := ctx
+	if interrupted {
+		var cancel context.CancelFunc
+		syncCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), client.DefaultCloseTimeout)
+		defer cancel()
+	}
 	// What was buffered is delivered whether or not reading stopped on an error, so it
 	// is waited for either way, and the error says how much of it the relay has.
 	var syncErr error
 	if last > 0 {
-		syncErr = p.Sync(ctx, last)
+		syncErr = p.Sync(syncCtx, last)
 	}
 	// Close's error is not dropped; it is left out only where it repeats the producer's
 	// error that is already in the message.
@@ -271,9 +282,13 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 	switch {
 	case syncErr != nil:
 		err = fmt.Errorf("%d records were appended on stream %x and the relay has not acknowledged every one; they may or may not be stored: %w", last, stream, syncErr)
-		if feedErr != nil && !errors.Is(syncErr, feedErr) {
+		if feedErr != nil && !interrupted && !errors.Is(syncErr, feedErr) {
 			err = errors.Join(fmt.Errorf("line %d: %w", last+1, feedErr), err)
 		}
+	case interrupted && last > 0:
+		err = fmt.Errorf("interrupted; the %d records appended are stored on stream %x", last, stream)
+	case interrupted:
+		err = errors.New("interrupted before any record was appended")
 	case feedErr != nil && last > 0:
 		err = fmt.Errorf("line %d: %w; the %d records before it are stored on stream %x", last+1, feedErr, last, stream)
 	case feedErr != nil:
@@ -285,14 +300,42 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 }
 
 // appendEach appends each line of in as one record and returns how many it appended,
-// which is the stream sequence of the last, and the error that stopped it.
+// which is the stream sequence of the last, and the error that stopped it, ctx's if
+// that is done first. A read that blocks cannot be interrupted, so the lines are read in
+// a goroutine that is left behind, blocked, when ctx is done: the program is ending.
 func appendEach(ctx context.Context, p *client.Producer, in io.Reader) (last uint64, err error) {
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
+	lines := make(chan []byte)
+	var scanErr error // set before lines is closed, read after it is seen closed
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(in)
+		sc.Buffer(make([]byte, 64<<10), 4<<20)
+		for sc.Scan() {
+			select {
+			case lines <- bytes.Clone(sc.Bytes()): // the scanner reuses its buffer
+			case <-ctx.Done():
+				return
+			}
+		}
+		scanErr = sc.Err()
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return last, err
+		}
+		var line []byte
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				return last, scanErr
+			}
+			line = l
+		case <-ctx.Done():
+			return last, ctx.Err()
+		}
 		// A full buffer is the relay not keeping up: wait for it, and try the line again.
 		for {
-			seq, err := p.Append(sc.Bytes())
+			seq, err := p.Append(line)
 			if err == nil {
 				last = seq
 				break
@@ -305,7 +348,6 @@ func appendEach(ctx context.Context, p *client.Producer, in io.Reader) (last uin
 			}
 		}
 	}
-	return last, sc.Err()
 }
 
 // printer writes records, as text or as one JSON object per line.

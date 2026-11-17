@@ -482,6 +482,63 @@ func TestAnAppendThatFailsPartwayReportsWhatItStored(t *testing.T) {
 	}
 }
 
+// The first SIGINT or SIGTERM ends an append that is waiting for more input: what was read
+// is delivered, and the error says how many records are stored and on which stream, with
+// a non-zero exit, as it does for any other end before the input's. The input is left open.
+func TestTheFirstSignalEndsAnAppendThatIsWaitingForInput(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pw.Close(); pr.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		exit        int
+		out, stderr string
+	}
+	done := make(chan result, 1)
+	go func() {
+		var out, errs bytes.Buffer
+		exit := run(ctx, []string{"append", "-identity", identity, "-topic", "events"}, pr, &out, &errs)
+		done <- result{exit, out.String(), errs.String()}
+	}()
+	if _, err := pw.WriteString("one\ntwo\n"); err != nil {
+		t.Fatal(err)
+	}
+	// The producer sends on its own interval: wait until the relay has both.
+	var got string
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(got, "two"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the two lines never reached the relay: %q", got)
+		}
+		_, got, _ = cmd(t, "", "read", "-identity", identity, "-topic", "events")
+	}
+	cancel()
+	select {
+	case r := <-done:
+		if r.exit != exitError || r.out != "" {
+			t.Errorf("exit %d, stdout %q, stderr %q", r.exit, r.out, r.stderr)
+		}
+		stream := strings.Fields(strings.Split(got, "\n")[0])[3][:8]
+		for _, want := range []string{"interrupted", "2 records", "are stored", "stream " + stream} {
+			if !strings.Contains(r.stderr, want) {
+				t.Errorf("stderr lacks %q: %q", want, r.stderr)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("append did not end after the first signal, with its input still open")
+	}
+}
+
 // A record the relay refuses for good, after good ones: the same.
 func TestAnAppendThatTheRelayRefusesPartwayReportsWhatItStored(t *testing.T) {
 	dir := t.TempDir()

@@ -152,7 +152,9 @@ CRLF line ends is stored without the CRs, and a blank line is stored as an empty
 under 4 MiB: the command's own reader refuses a line of 4 MiB or more, and the request that carries it must fit
 `limits.body_bytes` with about 30 bytes of framing, so the limit is the smaller of the two. If the command stops on an error after it has appended some records, it still waits for them and says
 in the error how many are stored and on which stream, so that a retry of the whole input does not store them
-twice.
+twice. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
+input: it stops reading, waits (up to 10 s) for the records it has appended, and exits with status 1 and an
+error that says how many are stored and on which stream. A second signal ends it at once.
 
 **Every invocation of `append` is a new stream**, and a principal's table holds 1024 streams per topic (see
 [What the relay remembers about a stream](#what-the-relay-remembers-about-a-stream)). A script that runs it many times an hour, from cron for example,
