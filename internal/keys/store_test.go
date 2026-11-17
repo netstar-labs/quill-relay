@@ -659,9 +659,41 @@ func TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantBound(t, s, k, "edge-07")
-	// Removed altogether, nobody is bound.
+	// Removed altogether, it cannot be read either: the file was there, so its
+	// absence is a fault and not a fresh start (A1-13).
 	os.Remove(path)
-	wantBound(t, s, k, "")
+	if _, ok, err := s.Lookup(k); ok || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("removed: Lookup = %v, %v", ok, err)
+	}
+	if _, err := s.Issue("edge-08", "op", time.Hour, nil); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("removed: Issue = %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("removed: the file was written back: %v", err)
+	}
+	// Put back, it is used again with no reopening.
+	if err := atomicfile.WriteFile(path, good, ""); err != nil {
+		t.Fatal(err)
+	}
+	wantBound(t, s, k, "edge-07")
+}
+
+// A store that has never seen a bindings file starts empty: there is nothing
+// bound and nothing wrong. Only a file that was there and is gone is a fault.
+func TestAStoreThatNeverSawAFileIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir, newClock())
+	_, k := newKey(t)
+	for range 2 {
+		wantBound(t, s, k, "")
+	}
+	if b, p, err := s.List(); err != nil || len(b) != 0 || len(p) != 0 {
+		t.Fatalf("List = %v, %v, %v", b, p, err)
+	}
+	if err := s.Bind(k, "edge-07", "op"); err != nil {
+		t.Fatal(err)
+	}
+	wantBound(t, s, k, "edge-07")
 }
 
 // The cap on the bindings file is 4 MiB: it is refused for its size, as a file

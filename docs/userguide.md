@@ -469,7 +469,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 416 | The records asked for are gone | Resume after the range given |
 | 429 | Too many requests, waiting reads, leases or keys for this principal; or too many enrolment attempts | Retry |
 | 500 | The relay could not store or read | Retry; look at the relay's log |
-| 503 | The relay is at a limit, reopening a log, unable to read its key bindings, or stopping | Retry after `Retry-After` |
+| 503 | The relay is at a limit, reopening a log, unable to read its key bindings (or they were there and are gone), or stopping | Retry after `Retry-After` |
 
 A connection closed with no answer at all is the connection limit, or 20 seconds without an authenticated
 request.

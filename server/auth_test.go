@@ -751,6 +751,37 @@ func TestUnreadableBindingsAreA503NotA401(t *testing.T) {
 	}
 }
 
+// The bindings file is gone while the relay runs (a volume unmounted, a restore
+// that left it out): 503 "try again", not 401, which a client takes as final
+// (G10, decision 66). Nothing else is done to the file, so this is the removed
+// state itself and not a removed-then-corrupt one.
+func TestRemovedBindingsAreA503NotA401(t *testing.T) {
+	k := startKeyed(t, `{"edge-07":`+everything+`}`, nil)
+	path, _ := k.client("edge-07")
+	c := k.http(certOf(t, path), true)
+	if status, _, body := k.call(c, "GET", base+"/head", nil); status != 200 {
+		t.Fatalf("before: %d %s", status, body)
+	}
+	bindings := filepath.Join(k.root, stateDir, "bindings")
+	good, err := os.ReadFile(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(bindings); err != nil {
+		t.Fatal(err)
+	}
+	status, h, body := k.call(c, "GET", base+"/head", nil)
+	if e, _ := wire.DecodeError(body); status != 503 || e.Code != wire.CodeBusy || h.Get("Retry-After") == "" {
+		t.Fatalf("with the bindings removed: %d %v %s", status, h, body)
+	}
+	if err := os.WriteFile(bindings, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := k.call(c, "GET", base+"/head", nil); status != 200 {
+		t.Fatalf("after: %d %s", status, body)
+	}
+}
+
 // T24, against the real implementation: a principal sees its own streams and
 // no other's, and the topics it may use and no other.
 func TestAKeyedPrincipalSeesOnlyItsOwnStreamsAndTopics(t *testing.T) {

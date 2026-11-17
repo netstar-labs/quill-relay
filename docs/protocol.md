@@ -460,8 +460,10 @@ The file holds at most 4096 bindings and tokens together. Expired entries are dr
 written, except an expired binding that another binding names in `rotated_from`: it stays as a link, so that
 revoking a key of a rotation chain still reaches the keys rotated from it, until no binding names it. A link is
 ignored by lookup and listing, but it counts towards the 4096. Binding again a key whose expired link is kept (by `enrol bind` or by redeeming a token) replaces the link, so revoking a key further up the chain no longer reaches the keys rotated from that key. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
-the next request with no reload. A change that would leave the file over 4 MiB, which is as much as is read of it, is refused and the file is left as it was. **A file the relay cannot read or decode is never treated as empty**: every
-request then gets 503 `busy`, which clients retry, until the file is put right.
+the next request with no reload. A change that would leave the file over 4 MiB, which is as much as is read of it, is refused and the file is left as it was. **A file the relay cannot read or decode is never treated as empty**, and neither is one that was read
+and is now gone (a volume unmounted, a restore that left it out): every
+request then gets 503 `busy`, which clients retry, until the file is put right or put back. Only a relay that has never seen
+the file starts with nobody enrolled.
 
 ### Access file (version 1)
 
@@ -538,7 +540,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys | Retry with backoff |
 | 429 | `rate_limited` | Too many enrolment attempts from this address this minute, or more than six key rotations by one principal this minute; `Retry-After` | Retry after `Retry-After` |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
-| 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
+| 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings (or they were read and are gone), or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
 | 503 | `consumers_full` | The topic is at its limit of consumer names, and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
 | 503 | `reopening` | The topic's log is being reopened after a failure, or a read that was waiting found it failed or closed. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
@@ -555,7 +557,7 @@ proved:
 1. **The connection limits.** A connection that arrives while the relay holds its limit, in all or from that
    address, is closed at once, before the TLS handshake, so there is no status: the client sees the connection
    end, and retries with backoff.
-2. **503 `busy`, 401.** The relay cannot read its key bindings (503); or the request did not arrive over
+2. **503 `busy`, 401.** The relay cannot read its key bindings, or they were read and are gone (503); or the request did not arrive over
    TLS 1.3, or its key is not bound to a principal (401). Nothing else is checked first: an unauthenticated
    caller cannot tell a route that exists from one that does not. The one exception is `POST /v1/enrol`, which
    a key with no principal reaches, and which answers as its own section says.

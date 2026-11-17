@@ -87,6 +87,7 @@ type stored struct {
 type snapshot struct {
 	file  *os.File    // kept open, so that no later file can be mistaken for this one; nil if there is none
 	info  os.FileInfo // of file
+	seen  bool        // a file has been opened here or by an earlier snapshot of the store: if it is gone, that is a fault, not a fresh start
 	byKey map[ID]Binding
 	data  stored
 	err   error // why the file could not be used
@@ -169,6 +170,9 @@ func (s *Store) Close() {
 // load reads the file and makes it the current snapshot. The caller holds mu.
 func (s *Store) load() *snapshot {
 	sn := &snapshot{byKey: map[ID]Binding{}, data: stored{Version: FileVersion}}
+	if old := s.snap.Load(); old != nil {
+		sn.seen = old.seen
+	}
 	sn.err = sn.read(s.path)
 	if old := s.snap.Swap(sn); old != nil && old.file != nil {
 		old.file.Close()
@@ -179,12 +183,18 @@ func (s *Store) load() *snapshot {
 func (sn *snapshot) read(path string) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if sn.seen {
+			// The file was there and is gone, as when its volume is unmounted or a
+			// restore leaves it out: nobody is known to be unenrolled, so this is
+			// not "nothing bound yet", and the answer is 503, never a 401 (decision 66).
+			return fmt.Errorf("%w: %s: the file that was read before is gone", ErrUnavailable, path)
+		}
 		return nil // nothing bound yet
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	sn.file = f
+	sn.file, sn.seen = f, true
 	if sn.info, err = f.Stat(); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
