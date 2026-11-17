@@ -162,7 +162,13 @@ func TestAResetSurvivesARebuild(t *testing.T) {
 	}
 	for name, checkpoint := range map[string][]byte{"no checkpoint": nil, "a checkpoint from before the reset": before} {
 		got := restart(checkpoint)
-		got.LastSeen, got.LastResetAt = want.LastSeen, want.LastResetAt // the relay's clock then, a record's time now
+		// The relay's clock then, a record's time now: a rebuilt stream takes the time quill
+		// stamped on its last record, which falls in a later second when the test crosses a
+		// second boundary. A use rebuilt from the log is never earlier than the live one.
+		if got.LastUsed < want.LastUsed {
+			t.Errorf("restarted with %s: last use %d is before the live %d", name, got.LastUsed, want.LastUsed)
+		}
+		got.LastSeen, got.LastResetAt, got.LastUsed = want.LastSeen, want.LastResetAt, want.LastUsed
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("restarted with %s:\n%+v\nwant\n%+v", name, got, want)
 		}
