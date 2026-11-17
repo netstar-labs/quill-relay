@@ -56,7 +56,8 @@ long as the mark is right. So the design is about keeping the mark right.
 its principal, stream and stream sequence. After any start, and after any storage failure, the relay rebuilds
 the table: it loads the checkpoint, which says "every central record up to N is reflected here", and folds
 every record after N into it. A record that is durable is therefore always in the table, and a record that
-was never durable is never in it. The checkpoint is only a shorter fold: it is written after a sync, through
+was never durable is never in it, as far as the disk's error reporting can be believed (see "When storage
+fails"). The checkpoint is only a shorter fold: it is written after a sync, through
 a temporary file and a rename, and one that is damaged, another log's, or ahead of the log is ignored and the
 whole log is folded instead.
 
@@ -90,6 +91,15 @@ that quill fails while no request is in flight), answers 503 while it is away, c
 from what is actually on disk. Requests in flight get an error unless their records did reach the disk. Their
 senders retry, and the rebuilt table tells duplicates from new records. A storage error is always a 5xx: a
 4xx would tell the sender to drop the records.
+
+**What the reopen cannot prove** (amended 2026-11-17 on the owner's approval of A1-15). quill adopts the
+intact frames a failed flush had written but not synced, and the relay fsyncs the newest segment on a new
+descriptor before it folds them into the table. That fsync shows only that the kernel reports no error to a
+descriptor opened after the failure. G1, G2 and G3 assume the kernel does not report success for pages that
+failed to reach the disk, and the relay cannot check it from inside quill's API: where the kernel does, a
+retry of those records is acknowledged as a duplicate, and a power loss before the pages are written again
+loses acknowledged records. The relay does not stay out of service until a restart, because a restart sees
+the same page cache. [scope.md](design/scope.md) states the limit.
 
 ## Reading and consumers
 

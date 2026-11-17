@@ -35,10 +35,12 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
    stream ID, stream sequence and source time. The central quill log assigns its own sequence and `At`.
 5. **Each stream record is stored at most once.** The relay keeps a high-water mark per stream; a record at or
    below it is a duplicate and is skipped; a record above `hwm + 1` is accepted and the jump is recorded as a
-   stream gap. That table is **rebuilt from the log itself** after any crash or failed flush, so it can never
-   disagree with what is on disk.
+   stream gap. That table is **rebuilt from the log itself** after any crash or failed flush, so it agrees with what
+   is on disk, as far as the disk's error reporting can be believed (see [What G1, G2 and G3 assume of the
+   disk](#what-g1-g2-and-g3-assume-of-the-disk); amended 2026-11-17 on the owner's approval of A1-15).
 6. **An acknowledgement means durable**: the relay answers only after quill's `Sync` covers every record of the
-   request, including records skipped as duplicates of an earlier, still-unsynced request.
+   request, including records skipped as duplicates of an earlier, still-unsynced request. "Durable" is as the
+   disk reports it ([limit](#what-g1-g2-and-g3-assume-of-the-disk)).
 7. **Remote reading** is by central sequence: read, wait, follow, stat, head, seek by time. Gaps are reported as
    quill reports them, never skipped.
 8. **Named consumers live on the relay** as ordinary quill consumer files in the topic's log. One remote client at
@@ -51,9 +53,9 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 
 | # | Guarantee |
 |---|---|
-| G1 | An acknowledged record is durable in the topic's log on the relay host (quill's fsync), and survives a relay process crash and a simulated power loss. |
-| G2 | **Effectively-once per stream.** A stream record is in the topic log at most once, across client retries, relay crashes and restarts, a failed flush and the log's reopen, provided the stream's state has not been forgotten: expired (`StreamTTL`), or evicted from a full table after `StreamIdle` (decision 14). A forgotten stream's records are stored again (amended 2026-11-17 on the owner's approval of A1-43). |
-| G3 | A request is never acknowledged unless every record it carries is durable, whether appended by this request or by an earlier one. A storage failure is a 5xx, never a 4xx. |
+| G1 | An acknowledged record is durable in the topic's log on the relay host (quill's fsync), and survives a relay process crash and a simulated power loss. G1 to G3 assume the kernel does not report success for pages a failed fsync lost: [What G1, G2 and G3 assume of the disk](#what-g1-g2-and-g3-assume-of-the-disk) (amended 2026-11-17 on the owner's approval of A1-15). |
+| G2 | **Effectively-once per stream.** A stream record is in the topic log at most once, across client retries, relay crashes and restarts, a failed flush and the log's reopen (see the G1 limit), provided the stream's state has not been forgotten: expired (`StreamTTL`), or evicted from a full table after `StreamIdle` (decision 14). A forgotten stream's records are stored again (amended 2026-11-17 on the owner's approval of A1-43). |
+| G3 | A request is never acknowledged unless every record it carries is durable, whether appended by this request or by an earlier one. A storage failure is a 5xx, never a 4xx. "Durable" is as the disk reports it (see the G1 limit). |
 | G4 | Within a stream, and between resets and re-stores, central order is stream-sequence order. Across streams, no order is promised beyond central sequence order. A reset (decision 9) or a re-store of a forgotten stream makes the stream's sequence fall in the log (decisions 14, 34) (amended 2026-11-17 on the owner's approval of A1-43). |
 | G5 | **Shipper:** every edge record is delivered to the central log, unless edge retention deletes it first. The shipper's edge consumer is **protected**, so only quill's caps (`MaxBytes`, `MinFreeBytes`, `MaxRecords`) and `ConsumerTTL` can delete unshipped records. Such a deletion is reported as a gap at both ends. A relay restored from an older backup is repaired from the edge for what the edge still holds (decision 93). |
 | G6 | **Rewind is never silent.** A **wiped** edge log is a new log with a new ID, hence a new stream: nothing is skipped. An edge **restored from an old copy** keeps its ID; the shipper detects it because the relay's high-water mark for the stream is above the edge head, or the record the relay stored at its mark differs from the edge log's record at that sequence (a CRC-32C compare, decision 58). It stops with a specific error and ships nothing until an operator runs an explicit, logged stream reset (decision 9). |
@@ -115,6 +117,21 @@ and errors.
 
 **Envelope bytes** (version 1): `version(1) | uvarint(len principal) | principal | stream_id(16) | uvarint(stream_seq) | varint(source_at) | payload`.
 It carries an explicit version byte from day one.
+
+### What G1, G2 and G3 assume of the disk
+
+(Added 2026-11-17 on the owner's approval of A1-15.) G1, G2 and G3 assume that when an fsync of a topic's log fails, the operating system does not afterwards report success for the pages that
+failed. The relay cannot verify that assumption from inside quill's API. After a failed flush quill's log is failed for good, and the relay
+reopens it in the same process: quill adopts the intact frames it had written but not synced, the relay fsyncs the newest segment on a new
+descriptor, folds those records into the stream table, and acknowledges a retry of them as duplicates. That fsync proves only that the kernel
+reports no error to a descriptor opened after the failure. On Linux a descriptor opened after a writeback error may not be told of it, and the
+failed pages may have been marked clean, so the fsync can succeed on data the disk never received. If power is then lost before the kernel
+writes those pages again, an acknowledged record is gone.
+
+The window is narrow: it needs a data-page writeback failure that does not take the filesystem down, followed by a loss of power. The relay does
+not close it. It does not stay out of service until a restart either, because a restart sees the same page cache. Not run: the kernel behaviour
+is inferred from Linux's error-reporting rules, not observed (it needs a failing block device and root). A filesystem that stops writing after an
+error (ext4 mounted `errors=remount-ro`, for one) may shut the window. The ledger entry A1-15 holds the request to quill that would close it.
 
 ## Configuration (daemon; strict JSON, unknown fields refused)
 

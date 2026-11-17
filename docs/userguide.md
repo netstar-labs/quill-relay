@@ -177,7 +177,9 @@ err = p.Sync(ctx, seq)                 // returns when the relay has made it dur
 
 What to know:
 
-- **An acknowledgement means durable** on the relay's disk. `Sync` returning an error means *unknown*, not
+- **An acknowledgement means durable** on the relay's disk, as the disk reports it: after a failed fsync a
+  kernel that reports success for lost pages can still lose an acknowledged record to a power cut (see "A disk
+  error that the kernel does not report", at the end of "What it does not do"). `Sync` returning an error means *unknown*, not
   lost: the producer keeps retrying, and a retry is never stored twice.
 - **A producer's buffer is in memory.** Records in a program that dies before they are acknowledged are gone.
   A producer that must not lose records writes a local quill log and ships it.
@@ -512,3 +514,13 @@ request.
 One relay: no replication, no failover, no relay forwarding to another relay. No consumer groups, no
 partitions. No topics created by clients. No exactly-once for consumers, and none across the crash of a
 producer that has no local log. See [scope.md](design/scope.md), "Non-goals".
+
+**A disk error that the kernel does not report.** An acknowledgement means the records were fsynced. After a
+failed fsync the relay reopens the topic's log in the same process, syncs what quill adopted from it on a new
+descriptor, and treats a retry of those records as a duplicate. On Linux that second fsync may succeed for
+pages that never reached the disk (inferred from the kernel's rules, not observed), so a power loss shortly after a log line `topic log failed; reopening`
+may lose records the relay had acknowledged. The window needs a failing write that does not take the filesystem
+down; mounting it so that it stops writing after an error (ext4 `errors=remount-ro`, for one) may close it.
+The relay cannot detect this itself and does not stay out of service until a restart, which would see the same
+page cache. Treat that log line followed by a power loss as a reason to compare the topic with its senders'
+logs. See [scope.md](design/scope.md).

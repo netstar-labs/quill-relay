@@ -208,6 +208,29 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
   mounted `errors=continue`, append, error the device for one fsync, let the relay log "topic log failed; reopening" and "topic log reopened",
   retry the same stream sequence (acked as duplicate with no re-store), drop the device's write cache, remount, check whether the acknowledged
   record is present.
+- **Owner's answer (2026-11-17).** Approved as recommended: the limit is documented, a finding is held for quill, and there is no automatic
+  stop-until-restart. Applied in [scope.md](../../design/scope.md) ("What G1, G2 and G3 assume of the disk"), [architecture.md](../../architecture.md)
+  ("When storage fails"), the user guide ("What it does not do"), decisions 6, 17 and 42 (amended), and the `syncNewestSegment` comment in
+  `server/storage.go`. Fix item 4 (dropping clean pages before the reopen) is not done: it needs a raw syscall and a Linux fault-injection test.
+- **Held finding, addressed to quill (quill v0.2.1; quill is not changed here).**
+  - *Request.* Either (a) have `Sync` or `Open` report a failure class, so a caller can tell that the log's last flush failed in fsync and that an
+    adopted tail has not been proven durable, or (b) have `Open` cut or rewrite the unsynced tail of a log whose last flush failed, so that a log
+    reopened after a failed flush adopts only frames an fsync has covered. Today a caller has no call that discards or re-flushes the adopted
+    tail.
+  - *Why it is quill's.* quill already treats a failed fsync as fatal because "a retried fsync can report success for lost data" (`flush.go:66-67`
+    in `$GOMODCACHE`); a reopen then adopts the frames that failed fsync covered and counts them durable.
+  - *The five reads.* (1) `flush.go:55-70`: a write error is truncated back, an fsync error is not, and the log is failed. (2) `load.go:259-290`
+    (`recoverSegment`): from the marker it keeps every intact frame and cuts only a torn tail. (3) `flush.go:299-303`: `Sync` returns nil at once
+    when `head >= seq`. In this repository: (4) `server/topic.go` `fail` reopens in process; (5) `server/rebuild.go` `load` calls `syncTail`
+    (`syncNewestSegment`, `server/storage.go`), which fsyncs the newest segment on a new descriptor, and then folds the adopted records into the
+    stream table, so a retry is acked as a duplicate and the checkpoint claims them.
+  - *Reproduction (not run; the kernel step is inferred).* As root on a Linux host, in a scratch copy: put a topic's directory on a dm-flakey or
+    dm-error device with a filesystem mounted `errors=continue`. Append a batch. Make the device error for one fsync and restore it. Let the relay
+    log "topic log failed; reopening" and "topic log reopened". Retry the same stream sequence: it is acked as duplicate with no re-store. Drop the
+    device's write cache (power-loss stand-in), remount, and check whether the acknowledged records are in the log. If they are missing, the
+    reopen's fsync succeeded for pages the disk never received.
+  - *Rebuttal to weigh.* Some filesystems keep failed pages dirty, so the later fsync fails again and the reopen retries; ext4
+    `errors=remount-ro` may stop writes first. The finding needs a writeback failure that does not take the filesystem down.
 
 ## A1-17 A stream touched only by duplicate retries loses that activity at a reopen or restart and can then be evicted
 

@@ -62,9 +62,17 @@ func openQuill(cfg quill.Config) (topicLog, error) {
 // quill's Open adopts the intact frames it finds past its marker without
 // fsyncing them, and from then on counts them durable: a Sync of one of their
 // sequences returns at once, and quill has no call that flushes an adopted
-// tail. The relay folds those records into its stream table, so it makes them
-// durable itself, before the log serves, or a duplicate ack and a checkpoint
-// would claim records that no fsync has covered (decisions 6, 17, 42).
+// tail. The relay folds those records into its stream table, so it fsyncs them
+// itself, before the log serves, or a duplicate ack and a checkpoint would
+// claim records that no fsync has covered (decisions 6, 17, 42).
+//
+// What this proves, and what it does not: after a restart or a crash it makes
+// the adopted frames durable. After an fsync failure it proves only that the
+// kernel reports no error to this new descriptor. A descriptor opened after a
+// writeback error may not be told of it, and the failed pages may have been
+// marked clean, so on Linux the fsync can succeed on data that never reached
+// the disk. The relay cannot tell, and quill has no call to cut or rewrite the
+// adopted tail (limit stated in docs/design/scope.md, A1-15).
 // Segment files are named by quill: ten decimal digits and ".log".
 func syncNewestSegment(dir string) error {
 	names, err := filepath.Glob(filepath.Join(dir, "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].log"))
