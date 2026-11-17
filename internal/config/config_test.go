@@ -210,7 +210,8 @@ func TestTheLoggerGivenToQuillNeverBlocks(t *testing.T) {
 	sink := &stuck{release: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	logger := Async(ctx, slog.New(slog.NewTextHandler(sink, nil)), 4).With("topic", "events")
+	async, _ := Async(ctx, slog.New(slog.NewTextHandler(sink, nil)), 4)
+	logger := async.With("topic", "events")
 	done := make(chan struct{})
 	go func() {
 		for i := range 100 {
@@ -238,5 +239,45 @@ func TestTheLoggerGivenToQuillNeverBlocks(t *testing.T) {
 	}
 	if logger.Enabled(ctx, slog.LevelDebug) {
 		t.Error("the level of the logger behind it is not kept")
+	}
+}
+
+// A record is written or counted as dropped, also at the end of the program:
+// flush writes what is still queued and says the count not yet said, so that a
+// stop with a slow output loses nothing unaccounted for.
+func TestAsyncFlushWritesTheQueueAndTheDroppedCount(t *testing.T) {
+	sink := &stuck{release: make(chan struct{})}
+	logger, flush := Async(context.Background(), slog.New(slog.NewTextHandler(sink, nil)), 4)
+	const sent = 12
+	for i := range sent {
+		logger.Info("record", "n", i)
+	}
+	close(sink.release)
+	flush(10 * time.Second)
+	flush(10 * time.Second) // a second call is harmless
+	out := sink.String()
+	written := strings.Count(out, "msg=record")
+	dropped := 0
+	// The count may be said more than once: the writer takes a record while the
+	// sender is still sending, and what is dropped after that is said later.
+	for _, part := range strings.Split(out, "dropped=")[1:] {
+		n, _ := strconv.Atoi(strings.Fields(part)[0])
+		dropped += n
+	}
+	if written+dropped != sent || written < 4 {
+		t.Fatalf("%d sent: %d written and %d counted as dropped:\n%s", sent, written, dropped, out)
+	}
+}
+
+// A stuck output must not hold the program: flush gives up after its timeout.
+func TestAsyncFlushIsBounded(t *testing.T) {
+	sink := &stuck{release: make(chan struct{})}
+	defer close(sink.release)
+	logger, flush := Async(context.Background(), slog.New(slog.NewTextHandler(sink, nil)), 4)
+	logger.Info("record")
+	start := time.Now()
+	flush(50 * time.Millisecond)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("flush waited %v on a stuck output", d)
 	}
 }

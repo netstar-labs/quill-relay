@@ -50,6 +50,10 @@ var newServer = server.New
 // opens; the process is ending, so only a test waits for it.
 var reaping sync.WaitGroup
 
+// flushLogWait is the longest a stop waits for quill's queued log records to
+// be written to stderr.
+const flushLogWait = 2 * time.Second
+
 // The exit statuses.
 const (
 	exitOK    = 0
@@ -94,7 +98,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 	}
 	logCtx, stopLog := context.WithCancel(context.Background())
 	defer stopLog()
-	quillLogger := config.Async(logCtx, logger, 1024)
+	quillLogger, flushLog := config.Async(logCtx, logger, 1024)
+	// Deferred after stopLog, so it runs first: the queue is written, and the
+	// count of what was dropped said, before logCtx ends the writer. The wait is
+	// bounded so that a stuck stderr cannot hold a stop.
+	defer flushLog(flushLogWait)
 
 	if *check {
 		// Nothing is opened or made: a running relay holds the logs and the bindings.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -218,22 +219,54 @@ func Fields() []Field {
 // log's lock held, so a logger that could block, on a full pipe for one,
 // would stop every append (quill.Config.Logger). The dropped count is logged
 // when records flow again. Records are written until ctx ends.
-func Async(ctx context.Context, next *slog.Logger, buffer int) *slog.Logger {
+//
+// The function it returns is for the end of the program: it writes the
+// records still waiting and the dropped count not yet said, then stops the
+// goroutine, waiting no longer than timeout for that, so that a stuck output
+// does not hold the program. Without it the tail of the queue is lost when
+// the program exits. It may be called more than once.
+func Async(ctx context.Context, next *slog.Logger, buffer int) (*slog.Logger, func(timeout time.Duration)) {
 	h := &asyncHandler{next: next.Handler(), queue: make(chan queued, buffer), dropped: new(atomic.Uint64)}
+	stop, done := make(chan struct{}), make(chan struct{})
+	reportDropped := func() {
+		if n := h.dropped.Swap(0); n > 0 {
+			next.Warn("log records dropped: the log's output was not keeping up", "dropped", n)
+		}
+	}
 	go func() {
+		defer close(done)
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case q := <-h.queue:
-				if n := h.dropped.Swap(0); n > 0 {
-					next.Warn("log records dropped: the log's output was not keeping up", "dropped", n)
+			case <-stop:
+				for {
+					select {
+					case q := <-h.queue:
+						reportDropped()
+						q.h.Handle(ctx, q.r)
+					default:
+						reportDropped()
+						return
+					}
 				}
+			case q := <-h.queue:
+				reportDropped()
 				q.h.Handle(ctx, q.r)
 			}
 		}
 	}()
-	return slog.New(h)
+	var once sync.Once
+	flush := func(timeout time.Duration) {
+		once.Do(func() { close(stop) })
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		select {
+		case <-done:
+		case <-t.C:
+		}
+	}
+	return slog.New(h), flush
 }
 
 type queued struct {
