@@ -44,6 +44,26 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
 }
 
+// flags are the values of the flags both verbs take.
+type flags struct {
+	dir, identity, relay, topic, consumer, reason *string
+	batch                                         *int
+}
+
+// declare declares the flags on fs. It is the one declaration of them: a test
+// holds the "quill-ship" section of docs/reference.md to it.
+func declare(fs *flag.FlagSet) flags {
+	return flags{
+		dir:      fs.String("dir", "", "the edge log's directory"),
+		identity: fs.String("identity", "", "this host's key file, written by quill-relay enrol"),
+		relay:    fs.String("relay", "", "the relay's address, https://host:port, if not the one in the key file"),
+		topic:    fs.String("topic", "", "the relay topic to deliver to"),
+		consumer: fs.String("consumer", ship.DefaultConsumer, "the shipper's consumer name in the edge log"),
+		batch:    fs.Int("batch-bytes", ship.DefaultBatchBytes, "the size after which one batch stops"),
+		reason:   fs.String("reason", "", "reset: why the stream is reset; it is logged on the relay"),
+	}
+}
+
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	usage := func() int {
 		fmt.Fprintln(stderr, "usage: quill-ship run|reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N] [-reason TEXT]")
@@ -55,16 +75,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	verb := args[0]
 	fs := flag.NewFlagSet("quill-ship "+verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var (
-		dir      = fs.String("dir", "", "the edge log's directory")
-		identity = fs.String("identity", "", "this host's key file, written by quill-relay enrol")
-		relay    = fs.String("relay", "", "the relay's address, https://host:port, if not the one in the key file")
-		topic    = fs.String("topic", "", "the relay topic to deliver to")
-		consumer = fs.String("consumer", ship.DefaultConsumer, "the shipper's consumer name in the edge log")
-		batch    = fs.Int("batch-bytes", ship.DefaultBatchBytes, "the size after which one batch stops")
-		reason   = fs.String("reason", "", "reset: why the stream is reset; it is logged on the relay")
-	)
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || *dir == "" || *identity == "" || *topic == "" || (verb == "reset" && *reason == "") {
+	f := declare(fs)
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 || *f.dir == "" || *f.identity == "" || *f.topic == "" || (verb == "reset" && *f.reason == "") {
 		return usage()
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
@@ -75,18 +87,18 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		return exitError
 	}
-	c, err := client.Dial(client.Options{Identity: *identity, Endpoint: *relay, Logger: logger})
+	c, err := client.Dial(client.Options{Identity: *f.identity, Endpoint: *f.relay, Logger: logger})
 	if err != nil {
 		return fail(err)
 	}
 	defer c.Close()
-	s, err := ship.Open(ship.Config{Dir: *dir, Client: c, Topic: *topic, Consumer: *consumer, BatchBytes: *batch, Logger: logger, Rewind: verb == "reset"})
+	s, err := ship.Open(ship.Config{Dir: *f.dir, Client: c, Topic: *f.topic, Consumer: *f.consumer, BatchBytes: *f.batch, Logger: logger, Rewind: verb == "reset"})
 	if err != nil {
 		return fail(err)
 	}
 	defer s.Close()
 	if verb == "reset" {
-		to, was, err := s.Reset(ctx, *reason)
+		to, was, err := s.Reset(ctx, *f.reason)
 		if err != nil {
 			return fail(err)
 		}

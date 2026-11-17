@@ -694,8 +694,10 @@ func TestTheDataVerbsRefuseWrongArguments(t *testing.T) {
 	}
 }
 
-// docs/reference.md is what the command prints: the usage, the flags and the
-// daemon's configuration fields all come from the declarations the programs use.
+// docs/reference.md is what the command prints. The quill-relay verbs, their
+// flags and the daemon's configuration fields come from the declarations this
+// command uses. The quill-ship and quill-relayd sections are text, which the
+// tests of those two programs (reference_test.go) hold to their declarations.
 func TestTheReferenceIsCurrent(t *testing.T) {
 	got := ok(t, "", "reference")
 	want, err := os.ReadFile("../../docs/reference.md")

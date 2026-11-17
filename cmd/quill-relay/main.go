@@ -1,7 +1,8 @@
 // Command quill-relay is the client's and the operator's tool for a relay:
 // it appends to and reads topics, looks at streams and consumers, and makes,
 // enrols, rotates and revokes keys. Run it with no arguments for its verbs;
-// docs/reference.md is generated from the same table.
+// docs/reference.md is generated from the same table; its quill-ship and
+// quill-relayd sections are text that the tests of those programs check.
 package main
 
 import (

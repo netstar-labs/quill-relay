@@ -61,15 +61,30 @@ const (
 	exitUsage = 2
 )
 
+// The signals the daemon handles. docs/reference.md has a row for each, and a
+// test holds it to these.
+var (
+	stopSignals  = []os.Signal{os.Interrupt, syscall.SIGTERM}
+	reloadSignal = syscall.SIGHUP
+	stateSignal  = syscall.SIGUSR1
+)
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
 	defer stop()
 	// The first signal ends ctx and gives the signals back: a second one ends the
 	// program, even while it is closing or in a request that ignores ctx.
 	go func() { <-ctx.Done(); stop() }()
 	signals := make(chan os.Signal, 4)
-	signal.Notify(signals, syscall.SIGHUP, syscall.SIGUSR1)
+	signal.Notify(signals, reloadSignal, stateSignal)
 	os.Exit(run(ctx, os.Args[1:], os.Stderr, signals, nil))
+}
+
+// declare declares the flags on fs. It is the one declaration of them: a test
+// holds the "quill-relayd" section of docs/reference.md to it.
+func declare(fs *flag.FlagSet) (path *string, check *bool) {
+	return fs.String("config", "", "the configuration file"),
+		fs.Bool("check", false, "check the configuration and exit")
 }
 
 // run is the daemon. It serves until ctx ends. serving, if not nil, is told
@@ -77,8 +92,7 @@ func main() {
 func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os.Signal, serving func(addr string)) int {
 	fs := flag.NewFlagSet("quill-relayd", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	path := fs.String("config", "", "the configuration file")
-	check := fs.Bool("check", false, "check the configuration and exit")
+	path, check := declare(fs)
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || *path == "" {
 		fmt.Fprintln(stderr, "usage: quill-relayd -config FILE [-check]")
 		return exitUsage
@@ -199,7 +213,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 		case <-reloading:
 			reloading = nil
 		case sig := <-in:
-			if sig == syscall.SIGUSR1 {
+			if sig == stateSignal {
 				logState(logger, s)
 				continue
 			}
