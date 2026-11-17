@@ -481,7 +481,11 @@ is refused whole: on a reload the rules in force stay as they were.
 
 ## Errors
 
-Every answer that is not a success has a JSON body:
+Every answer the relay itself writes that is not a success has a JSON body. A request the HTTP layer cannot
+parse, such as a header block over the 16 KiB limit or a malformed request line, is answered before the relay's
+handler runs: with a plain-text 4xx (431, 400), or, over HTTP/2, by closing the connection with no status. A
+client takes the status alone in that case, as the last paragraph of the status table says; it never needs the body.
+The relay's own answers look like this:
 
 ```json
 {"version":1,"code":"gap","message":"records 5 to 9 are unavailable","from":5,"to":9}
