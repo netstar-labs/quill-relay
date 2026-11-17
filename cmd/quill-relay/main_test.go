@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -748,6 +750,86 @@ func TestTheDataVerbsRefuseWrongArguments(t *testing.T) {
 		if exit, _, stderr := cmd(t, "", c.args...); exit != exitError || !strings.Contains(stderr, c.says) {
 			t.Errorf("%s: exit %d, %s", name, exit, stderr)
 		}
+	}
+}
+
+// A sequence, a count and a mark are plain decimal numbers: 0x10, 1_0 and 0b1
+// are refused, not read as 16, 10 and 1, and a number with leading zeros is the
+// decimal one (below), so that "0010" is ten, not eight. The refusal is the
+// command's usage error, before it dials anything.
+func TestIntegerFlagsAreDecimal(t *testing.T) {
+	relay := keystest.NewRelay(t.TempDir())
+	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
+	stream := strings.Repeat("ab", 16)
+	for _, form := range []string{"0x10", "0X10", "1_0", "0b1", "0o7", "1e2", "", " 1", "1 ", "+0x1", "--1", "99999999999999999999"} {
+		for name, args := range map[string][]string{
+			"commit -next": {"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-next", form},
+			"reset -to":    {"reset", "-identity", identity, "-topic", "t", "-stream", stream, "-reason", "x", "-to", form},
+			"read -from":   {"read", "-identity", identity, "-topic", "t", "-from", form},
+			"read -limit":  {"read", "-identity", identity, "-topic", "t", "-limit", form},
+			"tail -from":   {"tail", "-identity", identity, "-topic", "t", "-from", form},
+		} {
+			// A command that does not refuse goes on to the network, and `tail` to wait
+			// there: the context ends it, so that it is a failure and not a hang.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			var out, errs bytes.Buffer
+			exit := run(ctx, args, strings.NewReader(""), &out, &errs)
+			cancel()
+			if exit != exitUsage || !strings.HasPrefix(errs.String(), "usage: quill-relay "+args[0]) {
+				t.Errorf("%s %q: exit %d, %s", name, form, exit, errs.String())
+			}
+		}
+	}
+}
+
+// The three integer types the flags use read the same decimal numbers, and
+// refuse a value that does not fit.
+func TestDecimalFlagTypes(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	u := decimalFlag(fs, "u", uint64(7), "")
+	i := decimalFlag(fs, "i", 0, "")
+	s := decimalFlag(fs, "s", int64(-1), "")
+	if *u != 7 || *i != 0 || *s != -1 {
+		t.Fatalf("defaults %d %d %d", *u, *i, *s)
+	}
+	if err := fs.Parse([]string{"-u", "0100", "-i", "007", "-s", "-0012"}); err != nil || *u != 100 || *i != 7 || *s != -12 {
+		t.Fatalf("0100, 007, -0012: %v, %d %d %d", err, *u, *i, *s)
+	}
+	for _, bad := range [][]string{{"-u", "-1"}, {"-u", "18446744073709551616"}, {"-s", "9223372036854775808"}, {"-i", "0x1"}, {"-s", "0o1"}} {
+		if err := fs.Parse(bad); err == nil {
+			t.Errorf("%v was accepted", bad)
+		}
+	}
+	if *u != 100 || *s != -12 {
+		t.Errorf("a refused value changed a flag: %d %d", *u, *s)
+	}
+}
+
+// A number with leading zeros is the decimal one, in the verbs that move a
+// position and in the one that prints a range.
+func TestLeadingZerosAreDecimal(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	rl := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, rl.KeyFile, `{"edge":{"append":["events"],"read":["events"],"consume":{"events":["c"]}}}`)
+	id, key := rl.Client(dir, "https://"+addr)
+	keystest.Bind(root, key, "edge")
+	with := func(verb string, rest ...string) []string {
+		return append([]string{verb, "-identity", id, "-topic", "events"}, rest...)
+	}
+	var lines strings.Builder
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&lines, "line %d\n", i)
+	}
+	ok(t, lines.String(), with("append")...)
+	if got := ok(t, "", with("commit", "-consumer", "c", "-next", "0010")...); got != "c: offset 10, was 1" {
+		t.Errorf("commit -next 0010 said %q, not offset 10", got)
+	}
+	got := strings.Split(ok(t, "", with("read", "-from", "009", "-limit", "02")...), "\n")
+	if len(got) != 2 || !strings.HasPrefix(got[0], "9\t") || !strings.HasPrefix(got[1], "10\t") {
+		t.Errorf("read -from 009 -limit 02 printed %q", got)
 	}
 }
 

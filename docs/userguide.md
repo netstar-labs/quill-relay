@@ -265,6 +265,10 @@ Records are read by **central sequence**, the topic log's own. A range the relay
 retention or missing, is reported as a gap with its first and last sequence, never skipped silently; in the
 library it is quill's `*GapError`, and `Follow` can resume from `To + 1`.
 
+The numbers a command takes (`-from`, `-limit`, `-next` and `-to`) are plain decimal. Leading zeros are read as decimal
+(`0100` is a hundred), and a prefix or a separator (`0x10`, `0b1`, `1_0`) is refused as a usage error before the
+command dials, so a zero-padded sequence can never move a consumer's offset or a stream's mark to another place.
+
 A read that waits for records (`wait`, which `tail` and `Follow` use) holds no request slot while it waits, and takes
 one again when a record wakes it. If none is free it is refused, and the client asks again after `Retry-After`: 503
 `busy` when the relay is full, or 429 `principal_busy` when the principal's own limit (`limits.per_principal`, 8) is

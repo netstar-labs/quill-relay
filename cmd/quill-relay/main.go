@@ -189,6 +189,51 @@ func parse(fs *flag.FlagSet, args []string, positional int) error {
 	return nil
 }
 
+// decimal is an integer flag read in base 10 only. The flag package's own
+// integer flags read base 0, where 010 is 8, 0x10 is 16 and 1_0 is 10: a
+// sequence a person pastes with leading zeros would move a consumer's offset or
+// a stream's mark to the wrong place, and the command prints plain decimal.
+type decimal[T int | int64 | uint64] struct{ p *T }
+
+// decimalFlag declares the integer flag name on fs, with the default def.
+func decimalFlag[T int | int64 | uint64](fs *flag.FlagSet, name string, def T, usage string) *T {
+	p := new(T)
+	*p = def
+	fs.Var(decimal[T]{p}, name, usage)
+	return p
+}
+
+func (d decimal[T]) String() string {
+	if d.p == nil {
+		return ""
+	}
+	return fmt.Sprint(*d.p)
+}
+
+func (d decimal[T]) Set(s string) error {
+	switch p := any(d.p).(type) {
+	case *uint64:
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*p = v
+	case *int64:
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*p = v
+	case *int:
+		v, err := strconv.ParseInt(s, 10, strconv.IntSize)
+		if err != nil {
+			return err
+		}
+		*p = int(v)
+	}
+	return nil
+}
+
 // dialer declares the flags every verb that talks to a relay has, and
 // returns the function that dials once they are parsed. The client's warnings
 // and errors go to stderr, so that a key file that cannot be updated when the
@@ -424,8 +469,8 @@ func appendJSONString(b, s []byte) []byte {
 
 func read(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
-	from := fs.Uint64("from", 1, "the first central `sequence` to print")
-	limit := fs.Int("limit", 0, "stop after this `number` of records (all there are)")
+	from := decimalFlag(fs, "from", uint64(1), "the first central `sequence` to print")
+	limit := decimalFlag(fs, "limit", 0, "stop after this `number` of records (all there are)")
 	asJSON := fs.Bool("json", false, "one JSON object per line")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *limit < 0 {
 		return errUsage
@@ -452,7 +497,7 @@ func read(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 
 func tail(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
-	from := fs.Uint64("from", 0, "the first central `sequence` to print (the next one to arrive)")
+	from := decimalFlag(fs, "from", uint64(0), "the first central `sequence` to print (the next one to arrive)")
 	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed")
 	asJSON := fs.Bool("json", false, "one JSON object per line")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || (*consumer != "" && *from != 0) {
@@ -599,7 +644,7 @@ func consumers(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, 
 func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	consumer := fs.String("consumer", "", "required: the consumer's `name`")
-	next := fs.Uint64("next", 0, "the `sequence` the consumer reads next")
+	next := decimalFlag(fs, "next", uint64(0), "the `sequence` the consumer reads next")
 	at := fs.String("time", "", "or: the first record at or after this `time`, as 2006-01-02T15:04:05Z")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *consumer == "" || (*next == 0) == (*at == "") {
 		return errUsage
@@ -638,7 +683,7 @@ func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 func reset(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	stream := fs.String("stream", "", "required: the stream's `id`, 32 hex digits")
-	to := fs.Int64("to", -1, "required: the stream's new mark, a `sequence` below the present one")
+	to := decimalFlag(fs, "to", int64(-1), "required: the stream's new mark, a `sequence` below the present one")
 	reason := fs.String("reason", "", "required: why, as `text`; it is logged on the relay")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *reason == "" || *to < 0 {
 		return errUsage
