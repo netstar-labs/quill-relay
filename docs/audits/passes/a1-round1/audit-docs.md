@@ -125,7 +125,7 @@
 
 - **Verdict:** CONFIRMED. **Severity:** low. **Dimension:** docs. **Found by:** D-weighted, D-rest.
 - **Outcome:** fixed, `6300656`.
-- **Anchors** (at the audited tree `f235ae5`): `docs/executive-summary.md:8`, `docs/executive-summary.md:17`, `docs/executive-summary.md:19`, `docs/design/scope.md:49`, `docs/design/scope.md:59`, `docs/design/decisions.md:22`, `docs/design/decisions.md:66`, `docs/audits/untestable-without-x.md:17`, `ship/ship.go:189`, `ship/ship.go:210`, `server/read.go:244`.
+- **Anchors** (at the audited tree `f235ae5`): `docs/executive-summary.md:8`, `docs/executive-summary.md:17`, `docs/executive-summary.md:19`, `docs/design/scope.md:49`, `docs/design/scope.md:59`, `docs/design/decisions.md:22`, `docs/design/decisions.md:66`, `docs/audits/reference/untestable-without-x.md:17`, `ship/ship.go:189`, `ship/ship.go:210`, `server/read.go:244`.
 - **Decisions touched:** 14, 58, 57, 9.
 
 **Claim.** Summary says exactly once and restored backups are not mistaken, without stream_ttl, eviction, dedup-incomplete, reset, lost-buffer and identical-record-at-mark caveats.
@@ -191,13 +191,13 @@
 
 - **Verdict:** CONFIRMED. **Severity:** low. **Dimension:** docs. **Found by:** D-rest.
 - **Outcome:** fixed, `c1308d1`.
-- **Anchors** (at the audited tree `f235ae5`): `docs/audits/benchmark-baselines.md:38`, `client/bench_test.go:51`, `client/bench_test.go:54`, `server/http.go:141`.
+- **Anchors** (at the audited tree `f235ae5`): `docs/audits/reference/benchmark-baselines.md:38`, `client/bench_test.go:51`, `client/bench_test.go:54`, `server/http.go:141`.
 
 **Claim.** benchmark-baselines.md attributes latency to queueing for 64 slots, but the bench uses 256 and slots refuse rather than queue.
 
 **Basis.** Verified by reading the code at HEAD. The doc says that at 100 senders of 100 records "the requests are also queueing for the relay's 64 request slots". The benchmark's relay is built with Limits{Concurrent: 256}, so the bound is not 64 there. And the slot mechanism refuses rather than queues, so no request waits on a slot at any bound. 100 senders, each with one request in flight, are always under 256.
 
-**Recommended fix.** Edit docs/audits/benchmark-baselines.md lines 38-40. Drop the claim about queueing for 64 request slots, and either say nothing about slots or state that the benchmark lifts the bound to 256 and that slots refuse rather than queue. Suggested wording: "At 100 senders of 100 records the requests also contend for the topic's lock, which is where the rest of the 86 ms goes. (The benchmark lifts the relay's request bound to 256; a full bound refuses with 503, it does not queue.)" Do not extend the attribution beyond the lock unless it is measured, because the doc gives no measurement for it either.
+**Recommended fix.** Edit docs/audits/reference/benchmark-baselines.md lines 38-40. Drop the claim about queueing for 64 request slots, and either say nothing about slots or state that the benchmark lifts the bound to 256 and that slots refuse rather than queue. Suggested wording: "At 100 senders of 100 records the requests also contend for the topic's lock, which is where the rest of the 86 ms goes. (The benchmark lifts the relay's request bound to 256; a full bound refuses with 503, it does not queue.)" Do not extend the attribution beyond the lock unless it is measured, because the doc gives no measurement for it either.
 
 **Behaviour changing:** no. **Changes semantics:** no.
 
@@ -207,7 +207,7 @@
 
 - **Verdict:** REFUTED. **Severity:** low. **Dimension:** docs. **Found by:** D-weighted.
 - **Outcome:** refuted, no work.
-- **Anchors** (at the audited tree `f235ae5`): `README.md:7-9`, `docs/audits/benchmark-baselines.md:76`, `docs/design/decisions.md:90`.
+- **Anchors** (at the audited tree `f235ae5`): `README.md:7-9`, `docs/audits/reference/benchmark-baselines.md:76`, `docs/design/decisions.md:90`.
 - **Decisions touched:** 82.
 
 **Claim.** README, benchmark-baselines.md and decision 82 disagree on whether v0.1.0 is tagged.

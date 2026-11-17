@@ -1,7 +1,7 @@
 # quill-relay — test ledger
 
-*Which test can falsify which guarantee. The T-numbers are [build-prompt.md](../design/build-prompt.md)'s, the
-G-numbers [scope.md](../design/scope.md)'s. A test is named by its function; the package is in brackets. What
+*Which test can falsify which guarantee. The T-numbers are [build-prompt.md](../../design/build-prompt.md)'s, the
+G-numbers [scope.md](../../design/scope.md)'s. A test is named by its function; the package is in brackets. What
 no test can show is in [untestable-without-x.md](untestable-without-x.md).*
 
 ## By test number
@@ -32,7 +32,7 @@ no test can show is in [untestable-without-x.md](untestable-without-x.md).*
 | T22 | No plaintext, at either end | `TestTheClientRefusesPlaintext` [client]; `TestTheServerHasNoPlaintextPath` [server] |
 | T23 | Authentication: the oracle test with its control, TLS invariants, access per operation, revocation with no restart, refusals under a budget | `TestAForgedCertificateDoesNotRevealEnrolment`, `TestVerifyConnectionRunsBeforeProofOfPossession`, `TestTheTLSConfigurationInvariants`, `TestAccessRulesPerOperation`, `TestRulesAnswerEachQuestion`, `TestAnAccessFileIsStrict`, `TestRevocationNeedsNoRestart`, `TestUnenrolledKeysAreRefusedAlikeAndLoggedUnderABudget`, `TestUnreadableBindingsAreA503NotA401`, `TestNewRefusesAFakeAuthenticatorOutsideATest` [server]; `TestTheClientTLSConfigurationInvariants`, `TestTheClientRefusesAnImpostorShowingTheRelaysKey` [client]; `TestKeysOfSmallOrderAreRefused`, `TestThePeerCheckJudgesShapeOnly` [keys]; `TestABuiltProgramCannotUseAFakeAuthenticator` [quill-relayd] |
 | T24 | A principal sees its own streams and topics only | `TestAPrincipalSeesOnlyItsOwnStreamsAndTopics`, `TestAKeyedPrincipalSeesOnlyItsOwnStreamsAndTopics`, `TestTheConsumersAPrincipalIsShown` [server] |
-| T25 | The live tier | `TestLive` [live]; runs are recorded in [live-integration.md](live-integration.md) |
+| T25 | The live tier | `TestLive` [live]; runs are recorded in [live-integration.md](../passes/live-integration.md) |
 | T26 | Enrolment, all nine cases | `TestEnrolmentByToken`, `TestEveryTokenThatCannotBeRedeemedGetsTheSameAnswer`, `TestConcurrentEnrolmentsBindExactlyOneKey`, `TestTheBoundKeyIsTheHandshakeKey`, `TestATokenForAnotherRelayKeyIsNotSentToThisOne`, `TestAMissingKeyFileIsAnErrorNotANewKey`, `TestAClientRotatesItsKey`, `TestTheEnrolmentRateLimit`, `TestTheRelayKeyRotatesWithTwoPins` [server]; `TestATokenIsSingleUseAndExpires`, `TestARefusalIsUniformAndWritesNothing`, `TestConcurrentRedemptionsBindExactlyOneKey`, `TestRevocationIsSeenAtOnceByEveryStore`, `TestRotationRetiresTheOldKeyAfterTheGrace`, `TestRevokingAKeyRevokesTheKeysItWasRotatedTo`, `TestAKeyFileIsNeverMadeByAccident`, `TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne` [keys]; `TestEnrolWhenTheAnswerIsLost`, `TestThePinsFollowTheRelay` [client]; `TestTheLifeOfAKey` [quill-relay] |
 
 ## By guarantee

@@ -17,7 +17,7 @@ import (
 	"github.com/netstar-labs/quill-relay/server"
 )
 
-// The baselines of docs/audits/benchmark-baselines.md. Everything is real: a
+// The baselines of docs/audits/reference/benchmark-baselines.md. Everything is real: a
 // relay served over TLS on loopback, authenticated by key, each principal its
 // own client and connection, and quill's fsync under every acknowledgement.
 //

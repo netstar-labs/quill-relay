@@ -7,8 +7,9 @@ and `v0.1.5` is tagged. It follows the shape of quill's stage 2 prompt, re-cut f
 
 *Read first: [scope.md](scope.md) (G1–G10 and the limits), [decisions.md](decisions.md) (1 to 94),
 [protocol.md](../protocol.md), [auth-options.md](auth-options.md), and the record under `docs/audits/`:
-`audit-findings.md` (the first pass), `audit-second-pass.md` (the second and third passes, the owner's decisions on
-them, and what is open on purpose) and `benchmark-baselines.md` (the Linux runs).*
+`passes/a1-round1/audit-findings.md` (the first pass), `passes/a1-rounds-2-and-3/audit-second-pass.md` (the second and
+third passes, the owner's decisions on them, and what is open on purpose) and `reference/benchmark-baselines.md` (the
+Linux runs), all under `docs/audits/`.*
 
 The aim is a **sanity check with fresh eyes** before the repository goes public: find what the build and its first
 audit did not assert. A green gate certifies only what someone remembered to assert.
@@ -38,7 +39,7 @@ session's memory entry `linux-test-box` records them.
   to run `go test -race` there. Everything a run needs (binaries, keys, bindings, configurations, results) goes in
   one directory per host, `~/qr-run`, and **all of it is removed when the run ends, even on failure**; the report
   lists `ls ~` on each host before and after. A run's setup is rebuilt each time from the records:
-  `docs/audits/benchmark-baselines.md` and the driver, `docs/audits/linux-run/qrdrive.go.txt` (`qrdrive verify` checks
+  `docs/audits/reference/benchmark-baselines.md` and the driver, `docs/audits/reference/linux-run/qrdrive.go.txt` (`qrdrive verify` checks
   that every acknowledged record is stored once, in order).
 - **Allowed.** Building and running the release binaries; `setcap cap_net_bind_service` on a copy of the relay
   binary (to listen on 443); `iptables` or `tc` rules for a fault, removed afterwards; opening the relay's port in
@@ -183,7 +184,7 @@ Every audit pass has the same shape; only the lenses differ.
    fix-skeptic outcome, a coverage statement (checked and clean, not covered, any auditor that did not return) and
    no silent caps. Finding ids are the pass and a number (`A3-7`, `L3b-2`), cited as text.
 
-**Record layout.** Keep the layout the A1 record established. `docs/audits/` is flat at v0.1.5, so W1 moves it to
+**Record layout.** Keep the layout the A1 record established. `docs/audits/` was flat at v0.1.5, so W1 moved it to
 quill's layout in one documents-only commit, with every link updated (in `decisions.md`, the README, the user
 guide, the other audit records and this file): `README.md` and `summary.md`; `reference/`
 (threat model, format compatibility, benchmark baselines, test ledger, harness inventory, TLS exceptions,
@@ -274,7 +275,7 @@ Attack: modes and ownership of the root, `.relay`, the bindings file, checkpoint
 
 #### `A3-hostile-relay` — a client, shipper or CLI facing a hostile or impersonated relay
 
-Attack the client side: the pin check (a relay with another key, a man in the middle replaying the real certificate without its key, the two-pin window during rotation); `Relay-Next-Pin` (can anything but a relay that has proved a pinned key change the pins; a 200 from an intermediary; a malformed, repeated or oversized header; pins rolled back); the key file's update (atomic, locked, never left unusable, never downgraded); the enrolment token's embedded address and pin (a token crafted to send a client elsewhere); what a hostile relay can make a client do (a huge or endless response body, a Retry-After of years, redirects, a 413 loop that shrinks batches to nothing, acks for sequences never sent, a mark above the edge head to trigger a rewind stop, frames that decode to more than the limit); whether the shipper can be made to commit past records the relay never stored. Every `InsecureSkipVerify` in the module against docs/audits/tls-exceptions.md.
+Attack the client side: the pin check (a relay with another key, a man in the middle replaying the real certificate without its key, the two-pin window during rotation); `Relay-Next-Pin` (can anything but a relay that has proved a pinned key change the pins; a 200 from an intermediary; a malformed, repeated or oversized header; pins rolled back); the key file's update (atomic, locked, never left unusable, never downgraded); the enrolment token's embedded address and pin (a token crafted to send a client elsewhere); what a hostile relay can make a client do (a huge or endless response body, a Retry-After of years, redirects, a 413 loop that shrinks batches to nothing, acks for sequences never sent, a mark above the edge head to trigger a rewind stop, frames that decode to more than the limit); whether the shipper can be made to commit past records the relay never stored. Every `InsecureSkipVerify` in the module against docs/audits/reference/tls-exceptions.md.
 
 #### `A3-records-as-input` — record bytes crossing into output
 
@@ -318,7 +319,7 @@ Run vet, staticcheck and `deadcode -test` as the gate pins them, then look beyon
 
 #### `L1-operational` (not blind; macOS, then Linux)
 
-Run and report the real outcome of: the full suite under the race detector with a count of tests run, passed and skipped (every skip with its reason; `TestLive` skipping is expected and is run in W5); the suite at `-count=5`, and with GOMAXPROCS=1 and 8; coverage per package and the ten least covered non-trivial functions; `BenchmarkIngest`, `BenchmarkRead` and `BenchmarkFollow` at `-count=6` against docs/audits/benchmark-baselines.md; every fuzz target for three minutes, one at a time. A test that fails once is a finding with its output (run it 50 times). **On the Linux hosts, re-run the three benchmarks against the baseline already recorded on a real disk** (`benchmark-baselines.md`, decision 82), with the fsync time measured again, and say whether anything moved against decision 19's target and the 1 ms linger of decision 75.
+Run and report the real outcome of: the full suite under the race detector with a count of tests run, passed and skipped (every skip with its reason; `TestLive` skipping is expected and is run in W5); the suite at `-count=5`, and with GOMAXPROCS=1 and 8; coverage per package and the ten least covered non-trivial functions; `BenchmarkIngest`, `BenchmarkRead` and `BenchmarkFollow` at `-count=6` against docs/audits/reference/benchmark-baselines.md; every fuzz target for three minutes, one at a time. A test that fails once is a finding with its output (run it 50 times). **On the Linux hosts, re-run the three benchmarks against the baseline already recorded on a real disk** (`benchmark-baselines.md`, decision 82), with the fsync time measured again, and say whether anything moved against decision 19's target and the 1 ms linger of decision 75.
 
 #### `L1-optimisation` (not blind)
 
@@ -326,7 +327,7 @@ Profile, do not guess: ingest at 1, 10 and 100 senders with 1 and 100 records a 
 
 #### `L2-coverage-ledger` (not blind)
 
-Produce your own ledger from the code and compare it with docs/audits/test-ledger.md and T1–T26: function-level coverage per package on both platforms; for every uncovered non-trivial branch, whether it is an error path nothing triggers, a platform branch, a path needing a seam that does not exist, or dead. Findings are uncovered paths that carry risk to a guarantee, each with the exact test to write. Note that `client`'s enrolment and rotation are exercised from `server`'s tests, and say whether that leaves a gap. List every vacuous test.
+Produce your own ledger from the code and compare it with docs/audits/reference/test-ledger.md and T1–T26: function-level coverage per package on both platforms; for every uncovered non-trivial branch, whether it is an error path nothing triggers, a platform branch, a path needing a seam that does not exist, or dead. Findings are uncovered paths that carry risk to a guarantee, each with the exact test to write. Note that `client`'s enrolment and rotation are exercised from `server`'s tests, and say whether that leaves a gap. List every vacuous test.
 
 #### `L2-mutation` (not blind; four lenses: ingest, rebuild and streams; reads, leases, limits and reload; keys, enrolment and access; client, ship and the commands)
 

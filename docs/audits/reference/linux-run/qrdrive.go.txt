@@ -1,4 +1,4 @@
-// qrdrive is the load driver and verifier of the Linux runs in docs/audits/benchmark-baselines.md. It is kept
+// qrdrive is the load driver and verifier of the Linux runs in docs/audits/reference/benchmark-baselines.md. It is kept
 // here as text so that the repository's gate does not build it: to use it, copy it to cmd/qrdrive/main.go in a
 // checkout of v0.1.0 and build it with the relay's programs. It uses only the client library and quill.
 //

@@ -82,7 +82,7 @@ func (id *identity) tlsConfig() *tls.Config {
 		// signed it, so there is no chain and no name to verify. verify is the
 		// whole decision: the key must be pinned. TLS itself then checks that
 		// the relay holds that key, before anything is sent.
-		InsecureSkipVerify:    true, // tls-exception: #1 the relay is pinned by its key (docs/audits/tls-exceptions.md)
+		InsecureSkipVerify:    true, // tls-exception: #1 the relay is pinned by its key (docs/audits/reference/tls-exceptions.md)
 		VerifyPeerCertificate: id.verify,
 	}
 }

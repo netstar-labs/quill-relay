@@ -32,7 +32,7 @@ On `6ca60ae` with no fix applied: 3 failures in 5 runs, then 0 in 5 on a quiet m
 - `quill-ship is not running in qrlive-…-edge-N before it is killed: the probe is blind, or the program is already down`, in the scenarios "an edge restored from a copy" and "shipper killed and held down" (the probe in `down()` at `live/live_test.go`);
 - `timed out after 20s waiting for a dial of the relay to be refused`, in "relay killed and held down".
 
-Machine load seems to raise the rate (inferred from when the failures fell, not tested). **Not fixed.** A change to the probe or the supervisor is a test-harness change with its own decision. Until then [decision 84](../design/decisions.md) governs how a gate counts it.
+Machine load seems to raise the rate (inferred from when the failures fell, not tested). **Not fixed.** A change to the probe or the supervisor is a test-harness change with its own decision. Until then [decision 84](../../../design/decisions.md) governs how a gate counts it.
 
 ### The restore scenario's false failure, fixed in `022afd1` (verified)
 
@@ -78,7 +78,7 @@ The README's status line read "built, not yet audited or tagged". It was reworde
 
 ## Linux and network runs
 
-Done after the `v0.1.0` tag (decision 82), on the two Linode hosts the owner named, against the owner's thresholds (p99 ack at most 2 s, zero loss); recorded in [benchmark-baselines.md](benchmark-baselines.md) with decisions 85 and 86. Every run passed both thresholds. Left open:
+Done after the `v0.1.0` tag (decision 82), on the two Linode hosts the owner named, against the owner's thresholds (p99 ack at most 2 s, zero loss); recorded in [benchmark-baselines.md](../../reference/benchmark-baselines.md) with decisions 85 and 86. Every run passed both thresholds. Left open:
 
 - **`limits.concurrent` at 100 senders** (decision 86, now Accepted: 256). The default of 64 refuses bursts with 503 and the retries arrive together; p99 passed, a tail did not. The relay's `Retry-After: 1` for a busy refusal is fixed, and the client waits at least that long (its own backoff has jitter, which the fixed delay overrides), so a refused burst returns together. The owner decides whether the default changes. The relay jittering its `Retry-After` was built and measured and **rejected** (decision 87; the unmerged branch `busy-retry-jitter`): it took the synchronized-burst p99 from about 1.03 s to 2.01 s. `concurrent: 256` removed every refusal in the same runs, so the owner raised the default to 256 (decision 86, Accepted 2026-11-15; after the `v0.1.0` tag, so the tag still has 64). Not tried: a short bounded wait for a slot before refusing. This is not F15, which the skeptic refuted as a claim about the shipper's and the server's backoffs.
 - **Not tested:** a power loss (nothing shows the virtual disk honours `fsync`), a WAN (both hosts share a data centre; one run adds delay and loss in one direction), more than one run per network scenario, and many topics. The driver is kept as `linux-run/qrdrive.go.txt`; the setup was a relay key, an access file, `enrol bind` of generated keys, `setcap cap_net_bind_service` on a copy of `quill-relayd`, and the scenarios in the baselines file. No service unit was installed, so the reboot run restarted the relay by hand.

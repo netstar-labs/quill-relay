@@ -24,7 +24,7 @@ for the deduplication and recovery paths being right, not for features. It will 
   an interface over the quill calls the relay uses (`Append`, `AppendBatch`, `Sync`, `Read`, `ReadWait`,
   `Consumer`, `Stat`, `Err`, `Close`), so tests can fail any call at any point. Power-loss behaviour of the logs
   themselves is quill's, and is already tested there. What neither can show goes into
-  `docs/audits/untestable-without-x.md` with the reasoning.
+  `docs/audits/reference/untestable-without-x.md` with the reasoning.
 - **Nothing insecure ships.** There is no exported authenticator that trusts a header, a loopback address or
   nothing at all. Tests supply fakes in `_test.go` files. No daemon is built before phase 7 (decision 18).
 - Commit in small steps with Conventional Commits and `Signed-off-by`. **Do not push or create a remote** unless
@@ -118,14 +118,14 @@ These rules come from the reference's working tier and its audit, so use them un
   partition scenario skips, saying why. A cut edge's dial must **time out, not be refused**, while another edge
   still reaches the relay.
 - **Not available: `netem`** (no latency, loss, reordering or bandwidth shaping). Slow-link behaviour stays in the
-  hermetic suite (T13). List this in `docs/audits/untestable-without-x.md`.
+  hermetic suite (T13). List this in `docs/audits/reference/untestable-without-x.md`.
 - **Assert durability, not acknowledgement, where they differ.** The reference's tier first failed on its own
   harness by requiring every *acknowledged* append to survive a writer crash, when the library acknowledges before
   durability. Here a relay ack **is** durable (G1), but a direct client's `Append` is not: assert against
   `Sync` results.
 - **Teardown.** The harness owns its containers and removes them by run-scoped name, also on failure and on
   interrupt. A leftover container from an earlier run is removed at start, never reused.
-- **Record each run** in `docs/audits/live-integration.md`: date, edge count, `container` version, each
+- **Record each run** in `docs/audits/passes/live-integration.md`: date, edge count, `container` version, each
   scenario's result, and any harness bug found. A harness bug is reported as one, not as a product finding.
 
 ## Phased execution

@@ -39,7 +39,7 @@ were replaced in phase 7 with quill-relay's own measurements, or removed (decisi
   cannot reproduce the leak, so a probe that has gone blind cannot pass (verified). The same goes for
   golden-byte tests of every format and a fault seam under storage (verified; reported to have raised its handler's
   coverage substantially). quill-relay was built on such a seam from phase 2: its `server` package was at 92% of
-  statements (94.1% when measured again in the audit's second pass), and what is not covered is listed with the reason in `docs/audits/untestable-without-x.md`.
+  statements (94.1% when measured again in the audit's second pass), and what is not covered is listed with the reason in `docs/audits/reference/untestable-without-x.md`.
 - **The live topology tier**: one collector and 3 and 8 edges in containers, real kills, partitions and
   connection floods, every fault asserted in effect before recovery is claimed (reported). One sensor hides
   isolation bugs.
@@ -69,7 +69,7 @@ were replaced in phase 7 with quill-relay's own measurements, or removed (decisi
   (reported). quill-relay holds a per-topic lock only for compare-and-append, then waits on quill's group
   commit outside it (decision 7). Measured in phase 7, that alone was not enough, and decision 75 made it so:
   on the build machine, where one fsync takes about 13 ms, 100 senders of 100 records each are acknowledged
-  in a median of 86 ms at about 114,000 records a second (`docs/audits/benchmark-baselines.md`).
+  in a median of 86 ms at about 114,000 records a second (`docs/audits/reference/benchmark-baselines.md`).
 - **Revocation needs a restart**, and a missing key path silently mints a new identity (reported). Both are
   inputs to phase 6 (auth-options.md).
 - **The envelope and the ack have no version.** quill-relay versions both (decision 4).

@@ -77,7 +77,7 @@ derived from `limits.body_bytes`, so that normally no append does an fsync of it
 lock. One default-sized request stays below it; several queued requests, or a `body_bytes` of 8 MiB or more,
 can still reach it. An operator who raises `body_bytes` should set the topic's `FlushBytes` above the largest
 request plus whatever is queued behind it. The effect is measured in
-[benchmark-baselines.md](audits/benchmark-baselines.md).
+[benchmark-baselines.md](audits/reference/benchmark-baselines.md).
 
 **When storage fails.** A failed flush leaves the log in a state quill will not continue from. The relay
 takes the log out of service (a request that meets the failure does it, and so does the checkpoint timer, for a log

@@ -97,7 +97,7 @@ func (r *Relay) ClientTLS(cert tls.Certificate) *tls.Config {
 	return &tls.Config{
 		Certificates:       []tls.Certificate{cert},
 		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true, // tls-exception: #1 the relay is pinned by its key (docs/audits/tls-exceptions.md)
+		InsecureSkipVerify: true, // tls-exception: #1 the relay is pinned by its key (docs/audits/reference/tls-exceptions.md)
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if key, err := keys.PeerKey(rawCerts); err != nil || key != r.Pin {
 				return fmt.Errorf("not the test relay's key: %v %v", key, err)

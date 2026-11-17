@@ -1,0 +1,56 @@
+# Audit records
+
+This directory holds the records of the audit sequence that quill-relay has been through, and will hold the records of the stage 2
+audit that follows: what each pass looked at, every candidate finding with the arguments for and against it, what was fixed, what
+was held back for the owner, and what was not run. The records are point-in-time documents. Each says which tree it examined and is
+not updated when the code moves on, except where a later pass added a dated note to a finding it resolved. A record that names
+another file by its path (for example `docs/audits/reference/benchmark-baselines.md`) names it where it is now, not where the file
+was when the record was written (the directory was flat until the stage 2 audit's first wave). The files under
+[reference/](reference/) are the ones the code and the other documents cite, so they are the ones to keep current.
+
+The one-page outcome of the whole sequence, `summary.md`, is written after the last wave of the stage 2 audit; it does not exist yet.
+
+## Layout
+
+```
+README.md                    this file
+reference/                   what the code and the other documents cite: benchmark baselines, test ledger, TLS exceptions,
+                             what the tests cannot show, and linux-run/ (the load driver's source). The threat model, the
+                             format compatibility audit and the harness inventory join them in later waves
+passes/                      one record per audit pass, in the order below
+decisions/                   the ledger of items held for the owner, with an index
+```
+
+## The passes, in the order they ran
+
+| Pass | What it examined | Dates | Record |
+|---|---|---|---|
+| First pass (A1, round 1) | Adversarial audit, in four lenses (simplify, dedup, correctness and security, docs), of the tree `f235ae5`. `audit-findings.md` is the synthesis; `audit-followups.md` says what was left open and records the first Linux run | 2026-11-14 to 15 | [passes/a1-round1/](passes/a1-round1/) |
+| Second and third pass (A1, rounds 2 and 3) | The code the first pass did not read, after `v0.1.1`; then the enrolment command and the producer; the owner's decisions on both; ten more fuzz targets; what is open on purpose. One record covers both passes, and it is not split | 2026-11-15 to 16 | [passes/a1-rounds-2-and-3/audit-second-pass.md](passes/a1-rounds-2-and-3/audit-second-pass.md) |
+| Live integration | The live tier (`live/`): a relay and several edge hosts as containers, with kills, a partition and a flood; what it proves and what it does not reach | 2026-11-13 | [passes/live-integration.md](passes/live-integration.md) |
+| Stage 2, this wave (W1) | Moving this record to the layout described above; no code is examined | 2026-11 | this directory |
+
+The stage 2 audit is run in waves by [docs/design/audit-prompt.md](../design/audit-prompt.md). `passes/a1-round4/` will hold the
+record of a fourth round of the A1 audit and is created when that record is written. The ledger of held items for stage 2 is
+`decisions/stage2-owner-decisions.md`, created when the first item is held (see [decisions/](decisions/)).
+
+Standing references: [benchmark baselines](reference/benchmark-baselines.md), [test ledger](reference/test-ledger.md),
+[TLS exceptions](reference/tls-exceptions.md), [what the tests cannot show](reference/untestable-without-x.md), and the
+[load driver's source](reference/linux-run/qrdrive.go.txt).
+
+## Finding ids
+
+Every candidate has an id made of the pass and a number (`F25`, `S1`, and `A3-7`, `L3b-2` in the stage 2 audit). Other records cite
+an id as text, not as a link. To find everything about one finding:
+
+```
+grep -rn 'F25' docs/audits docs/design
+```
+
+The numbered decisions the records cite ("decision 82") are a different list: [docs/design/decisions.md](../design/decisions.md).
+
+## Labels
+
+Statements in the records carry one of three labels: **verified** (run, or the exact lines read), **reported** (a named source says
+it) and **inferred** (constructed, with what it rests on). Findings carry a skeptic's verdict (CONFIRMED, PLAUSIBLE, REFUTED); the
+default verdict is refuted.

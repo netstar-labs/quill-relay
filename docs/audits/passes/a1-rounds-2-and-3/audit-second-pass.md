@@ -1,6 +1,6 @@
 # quill-relay audit: the second pass (2026-11-15 to 2026-11-16)
 
-*The first pass ([audit-findings.md](audit-findings.md)) listed what its auditors did not read. This pass read it, after `v0.1.1`. Method: three report-only auditors (one agent each, working on copies outside the repo), then one skeptic per substantive or arguable candidate with the default verdict "refuted". Every claim is marked verified (a test or command run this pass, seen in its output), reported (an agent's statement that I did not re-run) or inferred.*
+*The first pass ([audit-findings.md](../a1-round1/audit-findings.md)) listed what its auditors did not read. This pass read it, after `v0.1.1`. Method: three report-only auditors (one agent each, working on copies outside the repo), then one skeptic per substantive or arguable candidate with the default verdict "refuted". Every claim is marked verified (a test or command run this pass, seen in its output), reported (an agent's statement that I did not re-run) or inferred.*
 
 ## F25 and F02, the two the first pass deferred
 
@@ -117,7 +117,7 @@ Not made fuzzable, because there is no function boundary and adding one is a pro
 - Full gate (`FUZZTIME=20s hack/gate.sh`): green on the final commit, and on each batch before it was merged. It failed once on the last batch (the client test noted under Open) and passed twice on the same tree afterwards.
 - Live tier (`QUILL_RELAY_LIVE_NODES=3`): passed on the first run after each merge (the bounded wait, the pins change, the server batch, the ship and client batch).
 - `go test -race -count=1 ./...` on the Linux relay host (go1.27.4, 2 vCPU), on the same tree as the tag: every package `ok`.
-- Not rerun on Linux for this tag: the network scenarios (S1 to S11) and the benchmarks. Their last Linux figures are in [benchmark-baselines.md](benchmark-baselines.md), from `v0.1.0` and the same-day comparison that led to decision 88.
+- Not rerun on Linux for this tag: the network scenarios (S1 to S11) and the benchmarks. Their last Linux figures are in [benchmark-baselines.md](../../reference/benchmark-baselines.md), from `v0.1.0` and the same-day comparison that led to decision 88.
 
 ## Open
 

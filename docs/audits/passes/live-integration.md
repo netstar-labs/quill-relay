@@ -1,6 +1,6 @@
 # quill-relay — live topology runs (T25)
 
-*The tier in [`live/`](../../live/live_test.go): one relay and several edge hosts as containers, with real
+*The tier in [`live/`](../../../live/live_test.go): one relay and several edge hosts as containers, with real
 process kills, a partition and a flood. It is not part of the ordinary suite; CI compiles it and its tests
 skip. To run it:*
 
@@ -63,7 +63,7 @@ Whole run: 97 s at 3 edges, 124 s at 8.
 
 ## What this tier does not reach
 
-- **Slow links**: the platform has no traffic shaping. See [untestable-without-x.md](untestable-without-x.md).
+- **Slow links**: the platform has no traffic shaping. See [untestable-without-x.md](../reference/untestable-without-x.md).
 - **A real disk under the relay**: the data directories are bind mounts of the Mac's file system, so nothing
   here says anything about durability across power loss or about throughput.
 - **Clock steps, full disks, and hosts that are slow rather than dead.**

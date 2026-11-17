@@ -339,7 +339,7 @@ Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on th
 - **Throughput is bound by the disk's fsync**, because every acknowledgement waits for one. Requests that are
   in flight together share an fsync, so throughput grows with the number of concurrent senders and with the
   records per request, not with requests per second from one sender. The measured figures are in
-  [benchmark-baselines.md](audits/benchmark-baselines.md).
+  [benchmark-baselines.md](audits/reference/benchmark-baselines.md).
 - **Memory**: at the defaults, 256 requests of 4 MiB each can be held at once, 1 GiB in the worst case, plus
   up to 8 MiB (a fixed figure, not tied to `body_bytes`) of unflushed records per topic. A read's answer is
   held to `limits.read_bytes` (4 MiB) in the same way. The relay's peak
@@ -351,7 +351,7 @@ Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on th
   number fewer than `limits.concurrent`; at the limit it answers 503 `busy` with `Retry-After`, and the
   refusals cost each request a second or more. On a 2-vCPU, 3.9 GB host with about 100 senders at 30,000
   records a second in all, a limit of 64 refused bursts and some requests took over 2 s, while 256 refused
-  none (measured in [benchmark-baselines.md](audits/benchmark-baselines.md)). For a fleet of more than a few
+  none (measured in [benchmark-baselines.md](audits/reference/benchmark-baselines.md)). For a fleet of more than a few
   hundred senders, raise `limits.concurrent` to match, and size the memory for it. A request that finds the relay
   at the limit first waits up to `limits.slot_wait` (250 ms) for a place, which absorbs a burst after a stalled
   `fsync` instead of sending its senders away for a second; with the old limit of 64 and 100 senders it left no

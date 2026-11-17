@@ -4,11 +4,11 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: built and audited** (the tags are in `git tag`; the latest is named in [the second pass](docs/audits/audit-second-pass.md)). All seven phases of the
+> **Status: built and audited** (the tags are in `git tag`; the latest is named in [the second pass](docs/audits/passes/a1-rounds-2-and-3/audit-second-pass.md)). All seven phases of the
 > [build prompt](docs/design/build-prompt.md) are done, every gate is green, and the adversarial audit has run:
-> 48 findings fixed, 2 deferred (both fixed since), 12 refuted ([the ledger](docs/audits/audit-findings.md), and what was left
-> open in [the followups](docs/audits/audit-followups.md)); a second pass over the code the first did not read has
-> fixed the rest it could verify and recorded the two decisions it left to the owner ([the second pass](docs/audits/audit-second-pass.md)). The benchmark figures are from the build machine;
+> 48 findings fixed, 2 deferred (both fixed since), 12 refuted ([the ledger](docs/audits/passes/a1-round1/audit-findings.md), and what was left
+> open in [the followups](docs/audits/passes/a1-round1/audit-followups.md)); a second pass over the code the first did not read has
+> fixed the rest it could verify and recorded the two decisions it left to the owner ([the second pass](docs/audits/passes/a1-rounds-2-and-3/audit-second-pass.md)). The benchmark figures are from the build machine;
 > the first run on a relay's own host is recorded beside them as it is made (decision 82).
 
 ```
@@ -37,11 +37,11 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
   [executive summary](docs/executive-summary.md).
 - **Operations**: [user guide](docs/userguide.md); the generated [command reference](docs/reference.md).
 - **Deep dive**: [architecture](docs/architecture.md); [examples](examples/README.md).
-- **Audits**: [test ledger](docs/audits/test-ledger.md) (which test can falsify which guarantee),
-  [what the tests cannot show and why](docs/audits/untestable-without-x.md),
-  [benchmark baselines](docs/audits/benchmark-baselines.md),
-  [live topology runs](docs/audits/live-integration.md), and
-  [where TLS verification is replaced, and by what](docs/audits/tls-exceptions.md).
+- **Audits**: [test ledger](docs/audits/reference/test-ledger.md) (which test can falsify which guarantee),
+  [what the tests cannot show and why](docs/audits/reference/untestable-without-x.md),
+  [benchmark baselines](docs/audits/reference/benchmark-baselines.md),
+  [live topology runs](docs/audits/passes/live-integration.md), and
+  [where TLS verification is replaced, and by what](docs/audits/reference/tls-exceptions.md).
 
 ## Layout
 

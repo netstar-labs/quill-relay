@@ -28,8 +28,8 @@ loses what it had buffered if it dies; a producer that cannot afford that writes
 guarantee has a test that could prove it false: process kills at random points, storage failures injected
 under the log, and a container tier with real hosts, kills, partitions and floods. Each phase's code was then
 deliberately broken in dozens of ways to check that a test noticed. What the tests cannot show is listed,
-with the reason, in [untestable-without-x.md](audits/untestable-without-x.md).
+with the reason, in [untestable-without-x.md](audits/reference/untestable-without-x.md).
 
 **Where to read more.** [Introduction](introduction.md) for a first run, [user guide](userguide.md) to operate
-it, [architecture](architecture.md) for how it works, [benchmark baselines](audits/benchmark-baselines.md)
+it, [architecture](architecture.md) for how it works, [benchmark baselines](audits/reference/benchmark-baselines.md)
 for what it does on real hardware.
