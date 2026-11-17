@@ -270,6 +270,10 @@ used up. The second can happen to a client that follows a topic and appends to i
 `per_principal` is small: the append that woke the read may still hold the slot the read needs. The library retries
 it; a command or a loop of your own should treat it as "ask again", not as a failure.
 
+A read that waits on a topic whose log has failed is not answered with "no records yet": it is 503 `reopening`, and the
+read starts the reopening if nothing else has. The library retries it; a loop of your own should ask again after
+`Retry-After`.
+
 **Named consumers** keep a position on the relay:
 
 ```sh

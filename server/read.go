@@ -98,6 +98,7 @@ func (s *Server) handleRecords(c *call) error {
 		ctx, cancel := context.WithTimeout(c.r.Context(), wait)
 		stop := context.AfterFunc(s.ctxQuit, cancel) // a closing relay answers its waiting reads at once
 		_, err = log.ReadWait(ctx, from, 1)
+		over := ctx.Err() != nil // taken before cancel: only the wait running out or the relay closing is an empty answer
 		stop()
 		cancel()
 		switch {
@@ -113,9 +114,11 @@ func (s *Server) handleRecords(c *call) error {
 			body, n, stopped, err = scan(log, from, int(limit), int(maxBytes))
 		case c.r.Context().Err() != nil:
 			return nil // the client has gone; there is nobody to answer
-		case ctx.Err() != nil:
+		case over:
 			err = nil // the wait ran out, or the relay is closing: an empty answer
 		}
+		// Any other error is the log's own: a failed log reaches t.fail below and is
+		// reopened, a closed one is a 503 and a gap a 416, as on every other route.
 	}
 	if err != nil {
 		if errors.Is(err, quill.ErrFailed) {

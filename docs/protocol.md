@@ -175,7 +175,9 @@ refused**. A read made under a lease (`consumer`) is also cut to two thirds of t
 30 s), so that the renewal when it ends finds the lease alive. The answer is [record frames](#record-frames-version-1). It holds no records when `from` is past
 the head and no wait was asked, or the wait ran out, or the relay is shutting down; a client that follows a
 topic asks again. If the record at `from` is unavailable the answer is 416 `gap`. Records before a gap are
-returned without it; the next read, starting at the gap, gets the 416.
+returned without it; the next read, starting at the gap, gets the 416. A read that waits and finds the topic's
+log failed or closed is not an empty answer: it is 503 `reopening` (a failed log is taken out of service by the
+read that finds it, and reopened), and a client retries it after `Retry-After`.
 
 A read that is waiting holds no request slot, so waiting readers do not keep appends out. It holds a place among
 the waiting reads, which have their own two limits (16 for a principal, 256 overall), refused as 429 and 503
@@ -539,7 +541,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
 | 503 | `consumers_full` | The topic is at its limit of consumer names, and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
-| 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
+| 503 | `reopening` | The topic's log is being reopened after a failure, or a read that was waiting found it failed or closed. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
 
 Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date, and need not wait
 longer than five minutes whatever it says. A status that is not in the table is permanent if it is 4xx, retried

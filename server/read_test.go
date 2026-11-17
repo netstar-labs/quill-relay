@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1044,5 +1045,87 @@ func TestRegisterAndDeleteEndALeasePastItsTimeBeforeItsTimerRuns(t *testing.T) {
 				t.Fatal("the expired lease is still in the table")
 			}
 		})
+	}
+}
+
+// waitErrLog is a log whose first ReadWait fails at once with err, as quill's
+// does for a log that has failed or been closed: it returns the condition at
+// the head instead of waiting. A log opened after it is the real one.
+type waitErrLog struct {
+	topicLog
+	err error
+}
+
+func (l *waitErrLog) ReadWait(ctx context.Context, offset uint64, limit int) ([]quill.Record, error) {
+	return nil, l.err
+}
+
+// A1-12 (G10): an error from the wait is the answer, not an empty 200. A log
+// that failed is a 503 reopening, and the topic is reopened by the read; a log
+// that was closed under the read is the same 503, which a client retries; a
+// gap is a 416. Only the wait running out is an empty answer, after the full
+// wait.
+func TestAWaitThatFailsIsNotAnEmptyAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		err     error
+		status  int
+		code    string
+		retry   string
+		reopens uint64
+	}{
+		{"failed", fmt.Errorf("%w: injected", quill.ErrFailed), 503, wire.CodeReopening, "1", 1},
+		{"closed", quill.ErrClosed, 503, wire.CodeReopening, "1", 0},
+		{"gap", &quill.GapError{From: 1, To: 3}, 416, wire.CodeGap, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			opened := 0
+			cfg.open = func(q quill.Config) (topicLog, error) {
+				l, err := openQuill(q)
+				if opened++; opened == 1 && err == nil {
+					return &waitErrLog{topicLog: l, err: c.err}, nil
+				}
+				return l, err
+			}
+			s := start(t, cfg)
+			ts := serveHandler(t, s)
+			begun := time.Now()
+			status, h, out := rawCall(t, ts, "GET", base+"/records?from=1&wait=5000", "reader", "", nil)
+			e, derr := wire.DecodeError(out)
+			if status != c.status || derr != nil || e.Code != c.code || h.Get("Retry-After") != c.retry {
+				t.Fatalf("a wait that failed with %v: got %d %q Retry-After %q (%s), want %d %q Retry-After %q",
+					c.err, status, out, h.Get("Retry-After"), derr, c.status, c.code, c.retry)
+			}
+			if took := time.Since(begun); took > 2*time.Second {
+				t.Errorf("the failed wait took %v", took)
+			}
+			if c.status == 416 && (e.From != 1 || e.To != 3) {
+				t.Errorf("the gap is %d to %d, want 1 to 3", e.From, e.To)
+			}
+			waitFor(t, "the topic to be in service", func() bool { return !s.Stat().Topics[testTopic].Reopening })
+			if got := s.Stat().Topics[testTopic].Reopens; got != c.reopens {
+				t.Errorf("%d reopens, want %d", got, c.reopens)
+			}
+		})
+	}
+}
+
+// A1-12: a wait that runs out, on a healthy log, is still an empty 200 and
+// still takes the whole wait.
+func TestAWaitThatRunsOutIsAnEmptyAnswer(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{Wait: 300 * time.Millisecond}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	begun := time.Now()
+	if seqs, _ := frames(t, ts, base+"/records?from=1&wait=30000", "reader", ""); len(seqs) != 0 {
+		t.Fatalf("a wait at the head returned %v", seqs)
+	}
+	if took := time.Since(begun); took < 250*time.Millisecond {
+		t.Fatalf("the wait ended after %v, before its limit of 300 ms", took)
+	}
+	if got := s.Stat().Topics[testTopic].Reopens; got != 0 {
+		t.Errorf("%d reopens after a timeout", got)
 	}
 }
