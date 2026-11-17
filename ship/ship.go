@@ -249,6 +249,38 @@ func (s *Shipper) check(ctx context.Context) error {
 	}
 }
 
+// commitAfterAck commits the offset after an acknowledged batch. The edge's caps
+// can delete past that offset while the batch was on the wire (G5): the batch is
+// shipped, so what the edge deleted beyond it is a gap, said here as it is when
+// the consumer is found behind the log's first record, and the commit goes to the
+// first record the log retains. It returns the offset committed. The relay
+// records the same gap when the next record arrives.
+func (s *Shipper) commitAfterAck(next uint64) (uint64, error) {
+	from := next
+	for {
+		err := s.consumer.Commit(next)
+		if !errors.Is(err, quill.ErrOffsetRange) {
+			if err == nil && next > from {
+				s.log.Warn("the edge log deleted records before they were shipped; they are lost", "from", from, "to", next-1)
+				s.mu.Lock()
+				s.stat.Gaps++
+				s.mu.Unlock()
+			}
+			return next, err
+		}
+		st, serr := s.reader.Stat()
+		if serr != nil {
+			return 0, &edgeError{serr}
+		}
+		if st.First <= next {
+			// Not retention: the offset is above the head, or the log is not as
+			// it was a moment ago. Nothing here to fix by moving forward.
+			return 0, err
+		}
+		next = st.First
+	}
+}
+
 // Run ships until the context ends, and then returns nil. It returns earlier
 // with an error matching ErrRewound, with a refusal from the relay that no
 // retry can change, or with an error from the edge log. While the relay cannot
@@ -361,7 +393,8 @@ func (s *Shipper) Run(ctx context.Context) error {
 		}
 		// Only now: a crash before this line resends the batch, and the relay
 		// skips what it has.
-		if err := s.consumer.Commit(last + 1); err != nil {
+		next, err := s.commitAfterAck(last + 1)
+		if err != nil {
 			return fmt.Errorf("ship: commit %d: %w", last+1, err)
 		}
 		if ack.Gap > 0 {
@@ -370,7 +403,7 @@ func (s *Shipper) Run(ctx context.Context) error {
 		s.mu.Lock()
 		s.stat.Shipped += ack.Accepted
 		s.stat.Duplicates += ack.Duplicates
-		s.stat.Offset = last + 1
+		s.stat.Offset = next
 		s.mu.Unlock()
 		if now := s.cfg.now(); now.Sub(lastLine) >= s.cfg.progress {
 			progress(now)
