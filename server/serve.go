@@ -54,10 +54,6 @@ func (s *Server) Serve(ln net.Listener) error {
 			return context.WithValue(ctx, connKey{}, c.(*tls.Conn).NetConn())
 		},
 	}
-	limited := &limitListener{
-		Listener: ln, max: lim.Conns, perAddr: lim.ConnsPerAddress, authTimeout: lim.AuthTimeout,
-		refused: &s.connsRefused, byAddr: map[netip.Addr]int{},
-	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -65,6 +61,15 @@ func (s *Server) Serve(ln net.Listener) error {
 		// end Serve promises, not a failure. ln is closed, as when Serve returns after serving.
 		ln.Close()
 		return nil
+	}
+	// The listener's limits are read here, under s.mu, and not with the server's above:
+	// Reload stores the limits and then copies s.listens under s.mu, so a listener
+	// registered before that copy is updated by it and one registered after it reads
+	// what was stored. Read earlier, a listener registered between the two kept stale limits.
+	cur := s.limits()
+	limited := &limitListener{
+		Listener: ln, max: cur.Conns, perAddr: cur.ConnsPerAddress, authTimeout: cur.AuthTimeout,
+		refused: &s.connsRefused, byAddr: map[netip.Addr]int{},
 	}
 	s.servers = append(s.servers, srv)
 	s.listens = append(s.listens, limited)

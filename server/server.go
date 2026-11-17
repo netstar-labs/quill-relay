@@ -273,7 +273,7 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	s.reload.Lock()
 	defer s.reload.Unlock()
 	s.mu.Lock()
-	closed, listens := s.closed, s.listens
+	closed := s.closed
 	s.mu.Unlock()
 	if closed {
 		return errClosed
@@ -309,6 +309,12 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	}
 	s.tmu.Unlock()
 	s.lim.Store(&limits)
+	// The listeners are copied after the limits are stored: Serve reads the
+	// limits when it registers a listener, under s.mu, so every listener is
+	// either in this copy or was built from the new limits.
+	s.mu.Lock()
+	listens := slices.Clone(s.listens)
+	s.mu.Unlock()
 	for _, l := range listens {
 		l.mu.Lock()
 		l.max, l.perAddr, l.authTimeout = limits.Conns, limits.ConnsPerAddress, limits.AuthTimeout
