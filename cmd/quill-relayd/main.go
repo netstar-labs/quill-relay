@@ -15,7 +15,9 @@
 //	         relay's keys change, with no restart
 //	SIGUSR1  log the relay's state: topics, connections, refusals
 //	SIGTERM, SIGINT   stop: finish the requests in flight, write the
-//	         checkpoints, close the logs
+//	         checkpoints, close the logs. While the logs are still opening at
+//	         start, the stop ends the process at once, without waiting for them;
+//	         during a reload, it stops the reload after the topic it is opening
 package main
 
 import (
@@ -30,6 +32,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/netstar-labs/quill-relay/internal/config"
@@ -39,6 +42,13 @@ import (
 
 // version is stamped by the build script.
 var version = "dev"
+
+// newServer opens the topics; the tests replace it with one that waits.
+var newServer = server.New
+
+// reaping counts the openings run left behind on a stop, each closing what it
+// opens; the process is ending, so only a test waits for it.
+var reaping sync.WaitGroup
 
 // The exit statuses.
 const (
@@ -106,9 +116,36 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 	}
 	sc := cfg.Server(logger, quillLogger)
 	sc.Authenticator, sc.Authorizer = auth, rules
-	s, err := server.New(sc)
-	if err != nil {
-		return fail("starting", err)
+	// Opening the logs is not interruptible: server.New takes no context. A stop
+	// during it ends the process without waiting, as a kill would, which quill's
+	// logs survive; nothing is in flight, and nothing but the logs is open.
+	opened := make(chan opening, 1)
+	go func() { s, err := newServer(sc); opened <- opening{s, err} }()
+	var s *server.Server
+	select {
+	case o := <-opened:
+		if o.err != nil {
+			return fail("starting", o.err)
+		}
+		s = o.s
+	case <-ctx.Done():
+		logger.Info("stopping: the logs were still opening; not waiting for them")
+		reaping.Add(1)
+		go func() {
+			defer reaping.Done()
+			if o := <-opened; o.s != nil {
+				o.s.Close()
+			}
+		}()
+		return exitOK
+	}
+	if ctx.Err() != nil {
+		logger.Info("stopping: before serving")
+		if err := s.Close(); err != nil {
+			return fail("closing", err)
+		}
+		logger.Info("stopped")
+		return exitOK
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -121,11 +158,22 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 	if serving != nil {
 		serving(ln.Addr().String())
 	}
+	// A reload runs beside the loop, so that a stop is heard while it opens
+	// topics: Close makes the reload stop after the topic it is on.
+	var reloading chan struct{}
 	for {
+		in := signals
+		if reloading != nil {
+			in = nil // one reload at a time; a signal waits in the channel
+		}
 		select {
 		case <-ctx.Done():
 			logger.Info("stopping: finishing the requests in flight")
-			if err := s.Close(); err != nil {
+			err := s.Close()
+			if reloading != nil {
+				<-reloading
+			}
+			if err != nil {
 				return fail("closing", err)
 			}
 			if err := <-served; err != nil {
@@ -135,15 +183,30 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 			return exitOK
 		case err := <-served:
 			s.Close()
+			if reloading != nil {
+				<-reloading
+			}
 			return fail("serving", errors.Join(err, errors.New("the listener ended")))
-		case sig := <-signals:
+		case <-reloading:
+			reloading = nil
+		case sig := <-in:
 			if sig == syscall.SIGUSR1 {
 				logState(logger, s)
 				continue
 			}
-			reload(logger, *path, cfg, s, auth, rules, quillLogger, setLevel)
+			reloading = make(chan struct{})
+			go func(done chan struct{}) {
+				defer close(done)
+				reload(logger, *path, cfg, s, auth, rules, quillLogger, setLevel)
+			}(reloading)
 		}
 	}
+}
+
+// opening is what server.New returned.
+type opening struct {
+	s   *server.Server
+	err error
 }
 
 // checkFiles reads everything the daemon would read at start, and returns

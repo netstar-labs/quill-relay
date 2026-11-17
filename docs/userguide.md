@@ -72,7 +72,8 @@ an edge log, and `envelope` to decode records read straight from a topic's log o
    ceiling, is refused when the relay starts.
 
 The relay writes its log to standard error. `SIGTERM` stops it cleanly: requests in flight finish, each
-topic's checkpoint is written and the logs are closed.
+topic's checkpoint is written and the logs are closed. A stop while the logs are still opening at start ends
+the relay without waiting for them; one during a reload stops that reload after the topic it is opening.
 
 ## Enrolling a client
 

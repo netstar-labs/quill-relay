@@ -294,7 +294,7 @@ checked when each log opens at start.
 |---|---|
 | `SIGHUP` | Read the configuration, the access file and the key files again. Topics are added and removed; limits, access rules and the relay's keys change. A part that cannot be applied is logged and left as it was |
 | `SIGUSR1` | Log the relay's state: connections, refusals, and each topic's head, streams and reopens |
-| `SIGTERM`, `SIGINT` | Stop: finish the requests in flight, write the checkpoints, close the logs |
+| `SIGTERM`, `SIGINT` | Stop: finish the requests in flight, write the checkpoints, close the logs. A stop while the logs are still opening at start ends the relay without waiting for them, and one during a reload stops that reload after the topic it is opening |
 
 ### The configuration file
 

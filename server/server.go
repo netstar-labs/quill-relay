@@ -272,10 +272,7 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	}
 	s.reload.Lock()
 	defer s.reload.Unlock()
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
+	if s.isClosed() {
 		return errClosed
 	}
 	declared := map[string]bool{}
@@ -284,6 +281,14 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 		declared[tc.Name] = true
 		switch old := s.topic(tc.Name); {
 		case old == nil:
+			// A Close that began while topics were opening is not held for the
+			// rest of them: the ones opened so far are closed, none is registered.
+			if s.isClosed() {
+				for _, opened := range added {
+					opened.close()
+				}
+				return errClosed
+			}
 			t := newTopic(s, tc)
 			if err := t.load(); err != nil {
 				for _, opened := range added {
@@ -385,6 +390,13 @@ func (s *Server) streamNow() int64 {
 	return s.wall0 + int64(s.cfg.now().Sub(s.t0)/time.Second)
 }
 
+// isClosed reports whether Close has begun.
+func (s *Server) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
 // enter admits one request, unless the server is closing.
 func (s *Server) enter() bool {
 	s.mu.Lock()
@@ -451,9 +463,10 @@ func (s *Server) Close() error {
 	}
 	cancel()
 	s.inflight.Wait()
-	// A Reload that passed its closed check is still opening topics: let it
-	// register them before the snapshot below, so they are closed too. One
-	// that starts after this sees closed and returns errClosed.
+	// A Reload that passed its closed check is still opening topics: it sees
+	// closed before the next one, closes those it opened and returns errClosed,
+	// and the lock is taken once it has. One that starts after this sees closed
+	// and returns errClosed.
 	s.reload.Lock()
 	defer s.reload.Unlock()
 	s.cancel()
