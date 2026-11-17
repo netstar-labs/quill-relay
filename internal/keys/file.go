@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -107,20 +108,66 @@ func (f File) encode() []byte {
 	return append(b, '\n')
 }
 
+// beforePublish is called, in tests, once the new file is durable under a temporary
+// name and before it is given its own.
+var beforePublish = func() {}
+
 // Create makes a new key and writes its file, readable by its owner only and
 // synced before it returns. It fails if anything is already at path: a key is
 // never overwritten.
+//
+// The file is written and synced under a temporary name beside path and then linked
+// to path, which fails if anything is there, so that a crash leaves nothing at path
+// or the whole file, never an empty or short one that Create would refuse as existing
+// and Load could not read. A crash leaves at most the temporary file, holding a key
+// that was never given to anyone. Where the directory cannot hold a hard link, the
+// file is made at path itself.
 func Create(path, relay string, pins []ID) (File, error) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return File{}, err
 	}
 	f := File{Key: priv, Relay: relay, Pins: pins}
+	data := f.encode()
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*") // mode 0600
+	if err != nil {
+		return File{}, fmt.Errorf("key file: %w", err)
+	}
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return File{}, fmt.Errorf("key file: %w", err)
+	}
+	beforePublish()
+	err = os.Link(tmp.Name(), path)
+	os.Remove(tmp.Name())
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		return File{}, fmt.Errorf("key file: %w", &fs.PathError{Op: "open", Path: path, Err: fs.ErrExist})
+	case err != nil:
+		return createInPlace(path, data, f)
+	}
+	if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
+		os.Remove(path)
+		return File{}, fmt.Errorf("key file: %w", err)
+	}
+	return f, nil
+}
+
+// createInPlace writes the file at path itself, for a directory that cannot hold a
+// hard link.
+func createInPlace(path string, data []byte, f File) (File, error) {
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return File{}, fmt.Errorf("key file: %w", err)
 	}
-	_, err = out.Write(f.encode())
+	_, err = out.Write(data)
 	if err == nil {
 		err = out.Sync()
 	}
