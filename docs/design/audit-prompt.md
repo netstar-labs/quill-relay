@@ -250,8 +250,7 @@ on the Linux host, on `v0.1.5` and on the tree after W1 alike). The rule, in the
 tier: a red step on one of these two tests is reported verbatim, then the test is run alone 50 times at the commit and
 at `v0.1.5`, interleaved, on the same host; if it fails on both at comparable rates it is a **known flake**, the gate
 is re-run, and the gate is **green if one of up to three consecutive runs passes in full** (all runs reported, red ones
-included). One more failure is of this class: the crash tests (`client.TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce`,
-`server.TestAKilledRelayStoresEveryAcknowledgedRecordOnce`) failing with `bind: address already in use` under
+included). One more failure is of this class: the client's crash test over the network (`client.TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce`) failing with `bind: address already in use` under
 `go test ./...`, where another package's test took the port the test had just picked and was about to rebind (seen
 once on the Linux host at the close of W1, with the test file identical to `v0.1.5`; inferred from the error text, not
 reproduced). Run alone it cannot happen, so the 50 alone runs do not apply: report it verbatim and re-run under the
