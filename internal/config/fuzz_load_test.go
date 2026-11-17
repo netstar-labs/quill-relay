@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -177,6 +178,9 @@ func FuzzLoad(f *testing.F) {
 			if need == "" {
 				t.Fatalf("accepted %q without a required field", b)
 			}
+		}
+		if _, port, err := net.SplitHostPort(cfg.Listen); err != nil || port == "" {
+			t.Fatalf("accepted %q with a listen value that is not host:port", b)
 		}
 		if _, err := cfg.Level(); err != nil {
 			t.Fatalf("accepted %q with a log level that is none: %v", b, err)

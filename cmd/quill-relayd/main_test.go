@@ -226,6 +226,23 @@ func TestUsageCheckAndStartupErrors(t *testing.T) {
 	}
 }
 
+// -check refuses a listen value that is not host:port, as a start does.
+func TestCheckRefusesAListenValueThatStartRefuses(t *testing.T) {
+	s := newSite(t)
+	for _, listen := range []string{"127.0.0.1", "nonsense", " "} {
+		content := fmt.Sprintf(`{"listen":%q,"root":%q,"key":%q,"access":%q}`, listen, s.root, s.relay.KeyFile, s.access)
+		if err := os.WriteFile(s.config, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"-config", s.config, "-check"}, {"-config", s.config}} {
+			var out bytes.Buffer
+			if code := run(context.Background(), args, &out, nil, nil); code != exitError || !strings.Contains(out.String(), "host:port") {
+				t.Errorf("listen %q %v: exit %d, %s", listen, args[2:], code, out.String())
+			}
+		}
+	}
+}
+
 // Decision 18, on a built program: server.New refuses an authenticator that
 // is not Keys when the program is not a test. The program is written here,
 // built with the go command and run; it exists nowhere else.

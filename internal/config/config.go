@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -31,7 +32,7 @@ func (d *Duration) UnmarshalText(b []byte) error {
 
 // File is the configuration file. A field left out takes its default.
 type File struct {
-	Listen  string           `json:"listen" doc:"The address to listen on, host:port. Required."`
+	Listen  string           `json:"listen" doc:"The address to listen on, host:port; the host may be left out (\":7443\"). Required; one that is not host:port is refused at start, under -check and on a reload."`
 	Root    string           `json:"root" doc:"The directory that holds one quill log per topic and the relay's own state in .relay/. Required. It changes only at a restart."`
 	Key     string           `json:"key" doc:"The relay's key file, made by 'quill-relay keygen'. Required."`
 	NextKey string           `json:"next_key" doc:"The key file the relay will use next. While it is set, the relay announces that key to its clients; see the user guide, 'Changing the relay's key'."`
@@ -106,6 +107,13 @@ func Load(path string) (*File, error) {
 		if need.value == "" {
 			return nil, fmt.Errorf("%w: %s: %q is required", ErrConfig, path, need.name)
 		}
+	}
+	// Only the syntax: whether the port is free, or a service name is known, is for the bind to say.
+	if _, port, err := net.SplitHostPort(f.Listen); err != nil || port == "" {
+		if err == nil {
+			err = errors.New("missing port")
+		}
+		return nil, fmt.Errorf("%w: %s: listen %q: want host:port: %v", ErrConfig, path, f.Listen, err)
 	}
 	if _, err := f.Level(); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrConfig, path, err)

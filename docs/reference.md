@@ -303,7 +303,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 
 | Field | Type | Meaning |
 |---|---|---|
-| `listen` | string | The address to listen on, host:port. Required. |
+| `listen` | string | The address to listen on, host:port; the host may be left out (":7443"). Required; one that is not host:port is refused at start, under -check and on a reload. |
 | `root` | string | The directory that holds one quill log per topic and the relay's own state in .relay/. Required. It changes only at a restart. |
 | `key` | string | The relay's key file, made by 'quill-relay keygen'. Required. |
 | `next_key` | string | The key file the relay will use next. While it is set, the relay announces that key to its clients; see the user guide, 'Changing the relay's key'. |

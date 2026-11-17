@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -184,6 +185,28 @@ func TestTheFileIsStrict(t *testing.T) {
 	for level, want := range map[string]slog.Level{"": slog.LevelInfo, "info": slog.LevelInfo, "debug": slog.LevelDebug, "error": slog.LevelError} {
 		if got, err := (&File{LogLevel: level}).Level(); err != nil || got != want {
 			t.Errorf("level %q: %v, %v", level, got, err)
+		}
+	}
+}
+
+// A listen value that net.Listen would refuse for its syntax is refused when the file is read, so
+// that -check and a reload say what a restart would. An empty host is the wildcard and stays valid.
+// Whether the port is a number or a known service name is for the bind to say.
+func TestListenIsHostAndPort(t *testing.T) {
+	for listen, ok := range map[string]bool{
+		":8443": true, "[::]:443": true, ":https": true, "127.0.0.1:7443": true, "0.0.0.0:7443": true, "localhost:0": true,
+		"127.0.0.1": false, "nonsense": false, " ": false, ":": false, "host:": false, "[::1]": false, "::1:80": false,
+	} {
+		b, err := json.Marshal(map[string]string{"listen": listen, "root": "/r", "key": "/k", "access": "/a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Load(write(t, string(b)))
+		if ok && err != nil {
+			t.Errorf("listen %q refused: %v", listen, err)
+		}
+		if !ok && !errors.Is(err, ErrConfig) {
+			t.Errorf("listen %q: %v, want ErrConfig", listen, err)
 		}
 	}
 }
