@@ -45,6 +45,25 @@ Commit `3e971a3` plus the fix described under "What it found". Apple M2 Pro, mac
 
 Whole run: 97 s at 3 edges, 124 s at 8.
 
+## Runs of 2026-11-17 (the close of W1)
+
+Commit `dfcb5b7`, which has the 17 owner-approved changes of wave 1 and the 30 fixes before them. Apple M2 Pro,
+macOS, `container` 1.7.1. Decision 84: each tier ran once and passed in full, so no second run was needed.
+
+| | 3 edges | 8 edges |
+|---|---|---|
+| Result | all 11 scenarios pass | all 11 scenarios pass |
+| Whole run | 277 s | 683 s |
+| Longest scenarios | consumer through relay restarts 157 s; partition 46 s | the same two, longer (the run is 5.5 times the 97 s and 124 s of 2026-11-13) |
+
+The runs are much slower than those of 2026-11-13, in the consumer scenario most of all. Another session was running
+`go test -race` on the same machine throughout (verified from the process list at the start of the runs), and the
+scenarios have timeouts but no figures to compare against; this is inferred from the load, not shown by a run on an
+idle machine. Nothing in either run failed, was cut short or needed a second attempt.
+
+An earlier attempt by a workflow agent was interrupted by that agent at about 30 s and is not counted: it observed no
+fault, it passed the first scenario, and it left four containers of a still earlier run, which were removed.
+
 ## What it found
 
 - **One product fault, fixed.** After the relay moved to its next key, a client's connection that was already
