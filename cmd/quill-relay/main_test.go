@@ -569,6 +569,88 @@ func TestAnAppendThatTheRelayRefusesPartwayReportsWhatItStored(t *testing.T) {
 	}
 }
 
+// After a refusal for good the command says how many records are stored, from the relay's
+// acknowledgements and not from what it handed to the sender, says the rest were refused, and
+// does not hedge: a user told "may or may not" reruns the whole input on a new stream and
+// stores the first records twice.
+func TestAnAppendThatTheRelayRefusesForGoodSaysHowManyAreStored(t *testing.T) {
+	stored := func(t *testing.T, identity string) int {
+		t.Helper()
+		got := ok(t, "", "read", "-identity", identity, "-topic", "events")
+		if got == "" {
+			return 0
+		}
+		return len(strings.Split(got, "\n"))
+	}
+	// parse reads "N of M records are stored on stream S; ..." and returns N and M.
+	parse := func(t *testing.T, stderr string) (n, m int) {
+		t.Helper()
+		msg := strings.TrimPrefix(stderr, "quill-relay append: ")
+		if _, err := fmt.Sscanf(msg, "%d of %d records are stored on stream", &n, &m); err != nil {
+			t.Fatalf("stderr does not begin with the count of stored records: %v: %q", err, stderr)
+		}
+		return n, m
+	}
+	t.Run("a record over the payload limit", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "root")
+		os.Mkdir(root, 0o700)
+		relay := keystest.NewRelay(dir)
+		addr := serveRelayWith(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`, quill.Config{Retention: -1, MaxPayloadBytes: 1 << 20})
+		identity, id := relay.Client(dir, "https://"+addr)
+		keystest.Bind(root, id, "edge")
+		exit, out, stderr := cmd(t, "ok1\nok2\n"+strings.Repeat("x", 2<<20)+"\nafter\n", "append", "-identity", identity, "-topic", "events")
+		if exit != exitError || out != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, stderr)
+		}
+		if got := stored(t, identity); got != 2 {
+			t.Fatalf("%d records stored, want the 2 before the long line", got)
+		}
+		n, m := parse(t, stderr)
+		if n != 2 || m < 3 || m > 4 {
+			t.Errorf("says %d of %d are stored, want 2 of 3 or 4: %q", n, m, stderr)
+		}
+		for _, want := range []string{"the rest were refused", "413", "too_large"} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr lacks %q: %q", want, stderr)
+			}
+		}
+		for _, bad := range []string{"may or may not", "were appended"} {
+			if strings.Contains(stderr, bad) {
+				t.Errorf("stderr still says %q: %q", bad, stderr)
+			}
+		}
+	})
+	t.Run("an identity that may not append", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "root")
+		os.Mkdir(root, 0o700)
+		relay := keystest.NewRelay(dir)
+		addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"read":["events"]}}`)
+		identity, id := relay.Client(dir, "https://"+addr)
+		keystest.Bind(root, id, "edge")
+		exit, out, stderr := cmd(t, "ok1\nok2\n", "append", "-identity", identity, "-topic", "events")
+		if exit != exitError || out != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, stderr)
+		}
+		if got := stored(t, identity); got != 0 {
+			t.Fatalf("%d records stored, want none", got)
+		}
+		n, m := parse(t, stderr)
+		if n != 0 || m != 2 {
+			t.Errorf("says %d of %d are stored, want 0 of 2: %q", n, m, stderr)
+		}
+		for _, want := range []string{"the rest were refused", "403", "forbidden"} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr lacks %q: %q", want, stderr)
+			}
+		}
+		if strings.Contains(stderr, "may or may not") {
+			t.Errorf("stderr still hedges: %q", stderr)
+		}
+	})
+}
+
 // A client that cannot save the relay's next key works until the relay moves and is then locked
 // out, so the command says so when it happens, on standard error, and says nothing otherwise.
 func TestACommandSaysWhenItCannotSaveTheRelaysNextKey(t *testing.T) {

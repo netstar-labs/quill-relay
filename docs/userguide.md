@@ -152,7 +152,11 @@ CRLF line ends is stored without the CRs, and a blank line is stored as an empty
 under 4 MiB: the command's own reader refuses a line of 4 MiB or more, and the request that carries it must fit
 `limits.body_bytes` with about 30 bytes of framing, so the limit is the smaller of the two. If the command stops on an error after it has appended some records, it still waits for them and says
 in the error how many are stored and on which stream, so that a retry of the whole input does not store them
-twice. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
+twice. When the relay refuses for good (a 403 or a 413, for example), the error reads "N of M records are stored
+on stream S; the rest were refused", with the relay's answer: N is what the relay acknowledged, and nothing of a
+refused request was stored, so the records after the first N are the ones to send again. When the relay cannot be
+reached or is not answering, the command cannot know, and says that the records appended "may or may not be
+stored"; see `Producer.Acked` below for what a program can ask. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
 input: it stops reading, waits (up to 10 s) for the records it has appended, and exits with status 1 and an
 error that says how many are stored and on which stream. A second signal ends it at once.
 
@@ -192,7 +196,8 @@ What to know:
   as before.
 - **A refusal no retry can change stops the producer.** When the relay answers a request with a status
   that is permanent (a 4xx other than 408 and 429: the key is revoked, the access file does not allow the topic), the producer
-  stops, and `Append` and `Sync` return that error. The records it still held were not delivered:
+  stops, and `Append` and `Sync` return that error. `Producer.Acked()` then says how many records of the stream
+  the relay stored (those up to that sequence; a refused request stored nothing). The records it still held were not delivered:
   `Close` returns the error joined with an `ErrUndelivered` that says how many and from which sequence, so
   `errors.Is(err, ErrUndelivered)` and `errors.As(err, &statusErr)` both hold. The next call of
   `Client.Topic` for that topic returns a **new producer on a new stream**, so a fixed relay (a key enrolled

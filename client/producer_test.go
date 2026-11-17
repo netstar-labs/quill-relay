@@ -185,6 +185,39 @@ func TestA4xxIsPermanent(t *testing.T) {
 	}
 }
 
+// Acked is the high-water mark of what the relay has acknowledged: it counts what a
+// request stored, stays there when a later request is refused for good, and is what a
+// caller reports as stored after the refusal.
+func TestAckedCountsWhatTheRelayAcknowledged(t *testing.T) {
+	s := &script{answer: func(n int, _ *wire.AppendRequest) (int, map[string]string) {
+		if n > 1 {
+			return http.StatusForbidden, nil
+		}
+		return http.StatusOK, nil
+	}}
+	c := dial(t, serveTLS(t, s), func(o *Options) { o.FlushInterval = time.Hour })
+	p := c.Topic(testTopic)
+	if got := p.Acked(); got != 0 {
+		t.Fatalf("Acked before anything was sent = %d", got)
+	}
+	p.Append([]byte("a"))
+	if err := p.Sync(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Acked(); got != 1 {
+		t.Fatalf("Acked after one acknowledged record = %d, want 1", got)
+	}
+	p.Append([]byte("b"))
+	p.Append([]byte("c"))
+	var se *StatusError
+	if err := p.Sync(context.Background(), 3); !errors.As(err, &se) || se.Status != http.StatusForbidden {
+		t.Fatalf("Sync after the refusal: %v", err)
+	}
+	if got := p.Acked(); got != 1 {
+		t.Fatalf("Acked after a refusal for good of the next two = %d, want 1", got)
+	}
+}
+
 // T13 (G10): a 5xx, a 429, a dropped connection and a 200 that is not an ack
 // are all retried, with a growing delay, until the relay acknowledges.
 func TestA5xxBacksOffAndIsRetried(t *testing.T) {

@@ -180,6 +180,16 @@ func (p *Producer) Gaps() uint64 {
 	return p.gaps
 }
 
+// Acked returns the highest stream sequence the relay has acknowledged as
+// durable, which is how many records of the stream are known to be stored. Once the
+// Producer has stopped because the relay refused for good, it is how many are
+// stored: a request refused for good stored nothing.
+func (p *Producer) Acked() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.acked
+}
+
 // StreamID returns the producer's stream ID.
 func (p *Producer) StreamID() envelope.StreamID { return p.id }
 

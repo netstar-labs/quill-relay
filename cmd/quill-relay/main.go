@@ -326,7 +326,13 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 	stream := p.StreamID()
 	switch {
 	case syncErr != nil:
-		err = fmt.Errorf("%d records were appended on stream %x and the relay has not acknowledged every one; they may or may not be stored: %w", last, stream, syncErr)
+		if refusedForGood(syncErr) {
+			// Nothing of a request refused for good was stored, so the relay's
+			// acknowledgements are exactly what is stored, and the count is not hedged.
+			err = fmt.Errorf("%d of %d records are stored on stream %x; the rest were refused: %w", p.Acked(), last, stream, syncErr)
+		} else {
+			err = fmt.Errorf("%d records were appended on stream %x and the relay has not acknowledged every one; they may or may not be stored: %w", last, stream, syncErr)
+		}
 		if feedErr != nil && !interrupted && !errors.Is(syncErr, feedErr) {
 			err = errors.Join(fmt.Errorf("line %d: %w", last+1, feedErr), err)
 		}
@@ -342,6 +348,12 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 		fmt.Fprintf(stdout, "%d records appended on stream %x\n", last, stream)
 	}
 	return errors.Join(err, closeErr)
+}
+
+// refusedForGood reports whether err is a refusal by the relay that no retry can change.
+func refusedForGood(err error) bool {
+	var se *client.StatusError
+	return errors.As(err, &se) && se.Permanent()
 }
 
 // appendEach appends each line of in as one record and returns how many it appended,
