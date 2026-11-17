@@ -262,7 +262,9 @@ func (s *Server) allTopics() []*topic {
 // four timeouts are the exception: a listener keeps the ones it started with.
 //
 // If anything given cannot be used, or a new topic cannot be opened, Reload
-// returns the error and nothing has changed.
+// returns the error and nothing has changed. Once the change is made Reload
+// returns nil: a removed topic whose log does not close cleanly is logged at
+// error level, not returned, because the change cannot then be undone.
 func (s *Server) Reload(topics []Topic, limits Limits) error {
 	if err := limits.withDefaults(); err != nil {
 		return err
@@ -325,17 +327,18 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 		l.max, l.perAddr, l.authTimeout = limits.Conns, limits.ConnsPerAddress, limits.AuthTimeout
 		l.mu.Unlock()
 	}
-	var errs []error
 	for _, t := range added {
 		s.log.Info("topic added", "topic", t.name)
 	}
 	for _, t := range removed {
 		s.log.Info("topic removed; its files are left on disk", "topic", t.name)
 		if err := t.close(); err != nil {
-			errs = append(errs, fmt.Errorf("relay: closing topic %s: %w", t.name, err))
+			// The change is in force and cannot be undone, so this is not
+			// returned: an error from Reload means that nothing changed.
+			s.log.Error("a removed topic's log did not close cleanly; the reload took effect and its checkpoint was not written", "topic", t.name, "err", err)
 		}
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // Check reports whether New would accept cfg under the relay's own rules, apart

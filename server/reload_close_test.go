@@ -2,6 +2,9 @@ package server
 
 import (
 	"errors"
+	"log/slog"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,5 +51,43 @@ func TestACloseDuringAReloadStopsItAfterTheTopicItIsOn(t *testing.T) {
 	}
 	if n := len(s.allTopics()); n != 1 {
 		t.Fatalf("%d topics registered, want only the declared one", n)
+	}
+}
+
+// failingClose is a log whose Close fails, after closing the log underneath.
+type failingClose struct {
+	topicLog
+	err error
+}
+
+func (f failingClose) Close() error { return errors.Join(f.err, f.topicLog.Close()) }
+
+// A removed topic whose log fails to close has already been removed, and the
+// new limits are already in force when that is known: Reload says so in the
+// log and returns nil, rather than returning an error that the daemon reports
+// as "not changed" while the change is live.
+func TestAReloadWhoseRemovedTopicFailsToCloseHasTakenEffect(t *testing.T) {
+	cfg := testConfig(t)
+	var logged keystest.Buffer
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	diskFull := errors.New("disk full")
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := openQuill(c)
+		if err != nil || filepath.Base(c.Dir) != "audit" {
+			return l, err
+		}
+		return failingClose{l, diskFull}, nil
+	}
+	cfg.Topics = append(cfg.Topics, topicNamed("audit"))
+	s := start(t, cfg)
+	if err := s.Reload([]Topic{topicNamed(testTopic)}, Limits{Conns: 7}); err != nil {
+		t.Fatalf("Reload: %v: the change had taken effect, so the error says the opposite", err)
+	}
+	if s.topic("audit") != nil || s.limits().Conns != 7 {
+		t.Fatalf("the change did not take effect: topic %v, conns %d", s.topic("audit"), s.limits().Conns)
+	}
+	out := logged.String()
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "audit") || !strings.Contains(out, "disk full") {
+		t.Fatalf("the failed close was not logged as an error:\n%s", out)
 	}
 }
