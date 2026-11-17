@@ -32,6 +32,8 @@ type Consumer struct {
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the renewing goroutine has ended
 
+	cmu sync.Mutex // held across a commit's round trip, so the relay applies commits in the order their answers are taken
+
 	mu        sync.Mutex
 	token     string
 	offset    uint64 // the committed offset
@@ -145,8 +147,15 @@ func (c *Consumer) Protected() bool {
 	return c.protected
 }
 
-// commit sends a commit or a seek and takes the offset the relay stored.
+// commit sends a commit or a seek and takes the offset the relay stored. Commits
+// are one at a time: the relay answers each with the offset it stored at that
+// moment, and answers to overlapping commits can arrive in either order, so the
+// cache would end at the last answer taken, not the relay's last commit. The
+// request is bounded by the client's request timeout, so a commit waits at most
+// that long behind another.
 func (c *Consumer) commit(req wire.CommitRequest) error {
+	c.cmu.Lock()
+	defer c.cmu.Unlock()
 	if err := c.usable(); err != nil {
 		return err
 	}
