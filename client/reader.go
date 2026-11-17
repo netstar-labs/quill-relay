@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"iter"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -288,11 +288,7 @@ func (c *Client) Streams(topic string) ([]StreamInfo, error) {
 	out := make([]StreamInfo, 0, len(resp.Streams))
 	for _, s := range resp.Streams {
 		info := StreamInfo{HWM: s.HWM, LastCentral: s.LastCentral, LastSeen: time.Unix(s.LastSeen, 0), GapsTotal: s.GapsTotal, Resets: s.Resets}
-		// The length first: hex.Decode panics on a source longer than its room.
-		if len(s.ID) != hex.EncodedLen(len(info.ID)) {
-			return nil, fmt.Errorf("relay client: unusable answer: stream id %q", s.ID)
-		}
-		if _, err := hex.Decode(info.ID[:], []byte(s.ID)); err != nil {
+		if !codec.DecodeHex(info.ID[:], s.ID) {
 			return nil, fmt.Errorf("relay client: unusable answer: stream id %q", s.ID)
 		}
 		for _, g := range s.Gaps {
