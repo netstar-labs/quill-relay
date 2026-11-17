@@ -394,6 +394,11 @@ checkpoints them every ten seconds, and after a crash rebuilds them from the che
   A stream is used by any request that names it, including a retry of records the relay already holds, and
   the checkpoint keeps that, so a restart does not make a stream look idle (only the last few seconds before a
   crash can be lost).
+- A principal's table holds `streams_per_principal` streams (1024) for each topic. When it is full, a new
+  stream takes the place of the one unused longest, if that has been unused for `stream_idle` (1 hour); if
+  none has, the new stream is refused with 503. A retry from the evicted stream is stored again, well
+  inside `stream_ttl`, and where the sequence falls the log holds the earlier copies too: order within a stream
+  is the stream's own between such points. `Stat` counts both kinds of forgetting (`Evicted`, `Expired`).
 - A relay reads the checkpoints of the earlier relay versions. An older relay does not read the newer
   checkpoint (version 2): after going back to it, the topic is rebuilt from the whole log, which takes longer,
   and a stream whose records retention has deleted is forgotten.

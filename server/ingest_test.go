@@ -357,6 +357,40 @@ func TestAFullStreamTableEvictsOnlyIdleStreams(t *testing.T) {
 	}
 }
 
+// G2 and G4 hold while the relay remembers a stream. A stream forgotten by
+// eviction from a full table, well inside StreamTTL, is stored again when it
+// returns (decision 14): the log then holds its sequences twice, and the
+// stream's sequence falls where the second copy begins. Within each
+// remembered stretch the order is the stream's own.
+func TestAnEvictedStreamIsStoredAgain(t *testing.T) {
+	clock := newFakeClock()
+	cfg := testConfig(t)
+	cfg.StreamsPerPrincipal = 1
+	cfg.now = clock.Now
+	s := start(t, cfg)
+
+	mustAppend(t, s, "edge", sid(1), 1, 3)
+	if ack := mustAppend(t, s, "edge", sid(1), 1, 3); ack.Duplicates != 3 || ack.Accepted != 0 {
+		t.Fatalf("a retry of a remembered stream: %+v", ack)
+	}
+	clock.Advance(60 * 60) // idle for StreamIdle, a small part of StreamTTL
+	mustAppend(t, s, "edge", sid(2), 1, 1)
+	clock.Advance(60 * 60)
+	ack := mustAppend(t, s, "edge", sid(1), 1, 3) // evicts stream 2, which had evicted stream 1
+	if ack.Accepted != 3 || ack.Duplicates != 0 {
+		t.Fatalf("the evicted stream's retry: %+v", ack)
+	}
+	if st := s.Stat().Topics[testTopic]; st.Evicted != 2 || st.Expired != 0 {
+		t.Fatalf("evicted and expired: %+v", st)
+	}
+	s.Close()
+	got := stored(t, cfg.Root)
+	if seqs := got["edge/01ee"]; fmt.Sprint(seqs) != "[1 2 3 1 2 3]" {
+		t.Fatalf("stream 1 stored as %v, want [1 2 3 1 2 3]", seqs)
+	}
+	wantOnce(t, got, "edge", sid(2), 1)
+}
+
 // Streams unused for StreamTTL are dropped at a checkpoint, and counted.
 func TestStreamsExpireAtTheCheckpoint(t *testing.T) {
 	clock := newFakeClock()
