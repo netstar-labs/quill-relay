@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/server"
 )
 
@@ -26,7 +27,7 @@ func TestAStopWhileTheLogsAreOpeningEndsTheRelayAtOnce(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	log := &lockedBuffer{}
+	log := &keystest.Buffer{}
 	exit := make(chan int, 1)
 	go func() { exit <- run(ctx, []string{"-config", s.config}, log, nil, nil) }()
 	<-entered
@@ -55,7 +56,7 @@ func TestAStopRequestedBeforeServingIsActedOnBeforeServing(t *testing.T) {
 	for range 20 {
 		ctx, stop := context.WithCancel(context.Background())
 		stop()
-		log := &lockedBuffer{}
+		log := &keystest.Buffer{}
 		served := false
 		code := run(ctx, []string{"-config", s.config}, log, nil, func(string) { served = true })
 		reaping.Wait()

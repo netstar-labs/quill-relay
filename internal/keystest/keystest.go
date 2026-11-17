@@ -1,8 +1,14 @@
 // Package keystest sets up real keys for this module's tests: a relay's key,
 // client key files that pin it, bindings and an access file. It weakens
 // nothing: a test relay made with it is authenticated exactly as a real one.
-// Its functions panic on failure, so that TestMain and helper processes can
+// Its key functions panic on failure, so that TestMain and helper processes can
 // use them.
+//
+// It also holds the two things several packages' tests need and that are not
+// about keys: Buffer, a log sink or output a test reads while the code under
+// test writes it, and WaitFor, a poll with a deadline. A test that must
+// print more than "timed out" when a poll fails, or that must stop when
+// something else ends, keeps its own loop.
 package keystest
 
 import (

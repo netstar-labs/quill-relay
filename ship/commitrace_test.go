@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
 
 // A1-19 (G5, decision 10): the edge's size cap can delete past a batch between
@@ -20,7 +21,7 @@ func TestRetentionOvertakingAnAckedBatchIsAGapAfterTheBatchOnly(t *testing.T) {
 	dir := edgeDir(t)
 	edge := openEdge(t, dir, quill.Config{Retention: -1, SegmentBytes: 4096, MaxBytes: 3 * 4096, ProtectedConsumers: []string{DefaultConsumer}})
 	write(t, edge, "a", 20)
-	var log syncBuffer
+	var log keystest.Buffer
 	var once bool
 	s, err := Open(Config{Dir: dir, Client: dial(t, r.ts.URL), Topic: testTopic, Logger: slog.New(slog.NewTextHandler(&log, nil)), afterAck: func() {
 		if once {

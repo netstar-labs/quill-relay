@@ -244,9 +244,5 @@ func ok(int, *wire.AppendRequest) (int, map[string]string) { return http.StatusO
 
 func waitFor(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
+	keystest.WaitFor(t, what, 10*time.Second, time.Millisecond, cond)
 }

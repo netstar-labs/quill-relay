@@ -1,7 +1,6 @@
 package ship
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,24 +60,6 @@ type allowAll struct{}
 
 func (allowAll) Authorize(server.Access) bool { return true }
 
-// syncBuffer is a log sink that tests read while the shipper writes.
-type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}
-
 // relay is a real relay behind a TLS test server, with a switch that makes it
 // unreachable: every request then dies without an answer.
 type relay struct {
@@ -87,7 +67,7 @@ type relay struct {
 	srv  *server.Server
 	ts   *httptest.Server
 	down atomic.Bool
-	log  syncBuffer
+	log  keystest.Buffer
 }
 
 func startRelay(t testing.TB) *relay {
@@ -171,7 +151,7 @@ func openEdge(t testing.TB, dir string, cfg quill.Config) *quill.Log {
 // running is a shipper running in the background.
 type running struct {
 	s    *Shipper
-	log  *syncBuffer
+	log  *keystest.Buffer
 	stop context.CancelFunc
 	done chan error
 }
@@ -179,7 +159,7 @@ type running struct {
 // start opens a shipper on dir and runs it. end stops it and returns Run's error.
 func start(t testing.TB, r *relay, dir string, edit func(*Config)) *running {
 	t.Helper()
-	run := &running{log: &syncBuffer{}, done: make(chan error, 1)}
+	run := &running{log: &keystest.Buffer{}, done: make(chan error, 1)}
 	cfg := Config{Dir: dir, Client: dial(t, r.ts.URL), Topic: testTopic, BatchBytes: 2048, Logger: slog.New(slog.NewTextHandler(run.log, nil))}
 	if edit != nil {
 		edit(&cfg)
@@ -271,11 +251,7 @@ func relayStream(t testing.TB, r *relay, id envelope.StreamID) (wire.StreamInfo,
 
 func waitFor(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
+	keystest.WaitFor(t, what, 30*time.Second, 5*time.Millisecond, cond)
 }
 
 // shippedTo waits until the shipper's offset has passed seq.

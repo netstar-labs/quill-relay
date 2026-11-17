@@ -28,30 +28,6 @@ import (
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
-// lockedBuffer is a log sink that a test reads while the relay writes.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
-func (l *lockedBuffer) Reset() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.b.Reset()
-}
-
 // keyed is a relay that authenticates as a real one does: by Keys and Rules,
 // served by Serve. Nothing in it is a fake but the clock.
 type keyed struct {
@@ -62,7 +38,7 @@ type keyed struct {
 	relay           *keystest.Relay
 	dir, root, addr string
 	clock           *fakeClock
-	log             *lockedBuffer
+	log             *keystest.Buffer
 }
 
 // everything is the access entry of a principal that may do all there is to
@@ -71,7 +47,7 @@ const everything = `{"append":["events"],"read":["events"],"consume":{"events":[
 
 func startKeyed(t testing.TB, rules string, edit func(*Config, *KeysConfig)) *keyed {
 	t.Helper()
-	k := &keyed{t: t, dir: t.TempDir(), root: filepath.Join(t.TempDir(), "root"), clock: newFakeClock(), log: &lockedBuffer{}}
+	k := &keyed{t: t, dir: t.TempDir(), root: filepath.Join(t.TempDir(), "root"), clock: newFakeClock(), log: &keystest.Buffer{}}
 	k.relay = keystest.NewRelay(k.dir)
 	keystest.WriteAccess(k.access(), rules)
 	kc := KeysConfig{Root: k.root, KeyFile: k.relay.KeyFile, Grace: time.Hour, now: k.clock.Now}

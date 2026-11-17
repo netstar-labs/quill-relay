@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,23 +17,6 @@ import (
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
-
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
 
 // site is a relay's files: its key, its access file, its configuration.
 type site struct {
@@ -65,7 +47,7 @@ func (s *site) write(rest string) {
 type daemon struct {
 	t       *testing.T
 	addr    string
-	log     *lockedBuffer
+	log     *keystest.Buffer
 	signals chan os.Signal
 	stop    context.CancelFunc
 	exit    chan int
@@ -74,7 +56,7 @@ type daemon struct {
 
 func (s *site) start() *daemon {
 	s.t.Helper()
-	d := &daemon{t: s.t, log: &lockedBuffer{}, signals: make(chan os.Signal, 4), exit: make(chan int, 1), done: make(chan struct{})}
+	d := &daemon{t: s.t, log: &keystest.Buffer{}, signals: make(chan os.Signal, 4), exit: make(chan int, 1), done: make(chan struct{})}
 	var ctx context.Context
 	ctx, d.stop = context.WithCancel(context.Background())
 	addr := make(chan string, 1)

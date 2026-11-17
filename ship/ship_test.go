@@ -24,6 +24,7 @@ import (
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/client"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -577,7 +578,7 @@ func TestARewindSeenInAnAckStopsTheShipperBeforeItCommits(t *testing.T) {
 	dir := edgeDir(t)
 	edge := openEdge(t, dir, quill.Config{})
 	write(t, edge, "a", 20)
-	var log syncBuffer
+	var log keystest.Buffer
 	s, err := Open(Config{Dir: dir, Client: dial(t, ts.URL), Topic: testTopic, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	if err != nil {
 		t.Fatal(err)

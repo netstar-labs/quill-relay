@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
 
 // A Close during a Reload that is opening topics stops the Reload after the
@@ -34,11 +35,7 @@ func TestACloseDuringAReloadStopsItAfterTheTopicItIsOn(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close() }()
 	// Close marks the relay closed before it waits for the Reload.
-	for deadline := time.Now().Add(5 * time.Second); !s.isClosed(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("Close did not mark the server closed")
-		}
-	}
+	keystest.WaitFor(t, "Close to mark the server closed", 5*time.Second, time.Millisecond, s.isClosed)
 	close(release)
 	if err := <-reloaded; !errors.Is(err, errClosed) {
 		t.Fatalf("Reload after a Close: %v, want errClosed", err)

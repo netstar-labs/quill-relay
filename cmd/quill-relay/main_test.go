@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -366,7 +365,7 @@ func TestAppendingAndReadingThroughTheCommand(t *testing.T) {
 
 	// tail as a consumer: from its offset, committing what it prints, until interrupted.
 	tail := func(args ...string) (peek, stop func() string) {
-		var buf lockedOut
+		var buf keystest.Buffer
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan int, 1)
 		go func() { done <- run(ctx, args, strings.NewReader(""), &buf, &buf) }()
@@ -380,11 +379,7 @@ func TestAppendingAndReadingThroughTheCommand(t *testing.T) {
 	}
 	until := func(what string, cond func() bool) {
 		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %s", what)
-			}
-		}
+		keystest.WaitFor(t, what, 10*time.Second, 5*time.Millisecond, cond)
 	}
 	_, stop := tail(with("tail", "-consumer", "tail-1")...)
 	until("the consumer to read what is there", func() bool {
@@ -450,24 +445,6 @@ func TestAppendingAndReadingThroughTheCommand(t *testing.T) {
 	if got := ok(t, "", "version"); got != "dev" {
 		t.Errorf("version: %q", got)
 	}
-}
-
-// lockedOut is an output a test reads while a command writes it.
-type lockedOut struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedOut) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedOut) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
 }
 
 // An append that fails after it buffered records still delivers them, and says how many

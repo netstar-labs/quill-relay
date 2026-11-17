@@ -23,6 +23,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -721,7 +722,7 @@ func (p panicAuth) Authorize(Access) bool { panic(p.v) }
 func TestAHandlerPanicIsAnswered500(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Authorizer = panicAuth{"authorizer boom"}
-	var logged lockedBuffer
+	var logged keystest.Buffer
 	cfg.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	s := start(t, cfg)
 	addr, clientTLS := serve(t, s)
@@ -766,7 +767,7 @@ func TestAHandlerPanicIsAnswered500(t *testing.T) {
 func TestAnAbortedHandlerIsNotAnswered(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Authorizer = panicAuth{http.ErrAbortHandler}
-	var logged lockedBuffer
+	var logged keystest.Buffer
 	cfg.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	s := start(t, cfg)
 	addr, clientTLS := serve(t, s)

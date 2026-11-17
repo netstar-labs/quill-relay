@@ -12,6 +12,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -137,11 +138,7 @@ func clip(s []uint64) []uint64 { return s[:min(len(s), 40)] }
 
 func waitFor(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
+	keystest.WaitFor(t, what, 10*time.Second, time.Millisecond, cond)
 }
 
 // The fault seam. faultLog sits between the relay and a real quill log and

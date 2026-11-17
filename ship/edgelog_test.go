@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
 
 // A failure to read the edge log's head at start-up is the edge's, and ends Run
@@ -23,7 +24,7 @@ func TestAnEdgeLogErrorAtStartUpEndsRunAndIsNotRetriedAsARelayOutage(t *testing.
 	edge := openEdge(t, dir, quill.Config{})
 	write(t, edge, "a", 10)
 	edge.Close()
-	var log syncBuffer
+	var log keystest.Buffer
 	s, err := Open(Config{Dir: dir, Client: dial(t, r.ts.URL), Topic: testTopic, Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	if err != nil {
 		t.Fatal(err)

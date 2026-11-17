@@ -13,6 +13,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -274,7 +275,7 @@ func TestACheckpointThatCannotBeWrittenIsOnlyAWarning(t *testing.T) {
 // wait its turn, or it renames a file the other writer has already renamed.
 func TestCloseWritesItsCheckpointOnlyWhenTheCheckpointerIsDone(t *testing.T) {
 	for i := range 40 {
-		logged := new(lockedBuffer)
+		logged := new(keystest.Buffer)
 		cfg := testConfig(t)
 		cfg.Logger = slog.New(slog.NewTextHandler(logged, nil))
 		s := start(t, cfg)

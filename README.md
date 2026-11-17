@@ -54,7 +54,7 @@ There is no root package. The import paths are `github.com/netstar-labs/quill-re
 | `internal/wire/` | Append request, ack, record frames, error body, checkpoint file; golden fixtures | 1 |
 | `internal/codec/` | What the encodings share: canonical varints, a bounds-checked reader, the name rule | 1 |
 | `internal/keys/` | Keys and how they are named, the key file, the enrolment token, the relay's key bindings | 6 |
-| `internal/keystest/` | Real keys for this module's tests; nothing in it weakens a check | 6 |
+| `internal/keystest/` | Real keys for this module's tests, and the buffer and the poll they share; nothing in it weakens a check | 6 |
 | `internal/config/` | The daemon's configuration file, each field declared with its documentation | 7 |
 | `internal/streams/` | The stream table: high-water marks, gaps, eviction, checkpoint, rebuild by scan | 2 |
 | `server/` | The relay: topic registry, ingest, reads, leases; `Keys` and `Rules`, which say who a client is and what it may do | 2–4, 6 |
