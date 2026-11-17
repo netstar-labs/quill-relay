@@ -268,6 +268,86 @@ func TestRevocationIsSeenAtOnceByEveryStore(t *testing.T) {
 	}
 }
 
+// A rotation token belongs to the key that asked for it: a sibling key of the
+// same principal asking for its own rotation does not cancel it, while the same
+// key asking again still replaces its own.
+func TestRotationTokenBelongsToTheKeyThatAskedForIt(t *testing.T) {
+	s := openStore(t, t.TempDir(), newClock())
+	_, a := newKey(t)
+	_, b := newKey(t)
+	_, nextA := newKey(t)
+	_, nextB := newKey(t)
+	for _, k := range []ID{a, b} {
+		if err := s.Bind(k, "edge-07", "op"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := s.Issue("edge-07", "rotation", time.Minute, &a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Issue("edge-07", "rotation", time.Minute, &a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretB, err := s.Issue("edge-07", "rotation", time.Minute, &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Redeem(nextA, first); !errors.Is(err, ErrRefused) {
+		t.Fatalf("the secret the same key replaced still redeems: %v", err)
+	}
+	if _, err := s.Redeem(nextA, again); err != nil {
+		t.Fatalf("a sibling's rotation cancelled this key's: %v", err)
+	}
+	if _, err := s.Redeem(nextB, secretB); err != nil {
+		t.Fatalf("a rotation was cancelled: %v", err)
+	}
+}
+
+// Rotation cannot take a principal past MaxKeysPerPrincipal, retired keys and
+// the rotations still waiting to be redeemed included: with one fewer than the
+// bound held, only one key at a time can be on its way to a successor, and
+// redeeming every secret handed out leaves the principal within the bound.
+func TestPendingRotationsCountAgainstTheBound(t *testing.T) {
+	s := openStore(t, t.TempDir(), newClock())
+	var held []ID
+	for range MaxKeysPerPrincipal - 1 {
+		_, k := newKey(t)
+		if err := s.Bind(k, "edge-07", "op"); err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, k)
+	}
+	var secrets []Secret
+	for i := range held {
+		secret, err := s.Issue("edge-07", "rotation", time.Minute, &held[i])
+		switch {
+		case i == 0 && err != nil:
+			t.Fatalf("the first rotation: %v", err)
+		case i > 0 && !errors.Is(err, ErrFull):
+			t.Fatalf("rotation %d with %d keys held and one waiting: %v", i, len(held), err)
+		case err == nil:
+			secrets = append(secrets, secret)
+		}
+	}
+	// The key that asks again replaces its own token and takes no second place.
+	again, err := s.Issue("edge-07", "rotation", time.Minute, &held[0])
+	if err != nil {
+		t.Fatalf("the same key asking again: %v", err)
+	}
+	secrets = append(secrets[1:], again)
+	for _, secret := range secrets {
+		_, k := newKey(t)
+		if _, err := s.Redeem(k, secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if bindings, _, _ := s.List(); len(bindings) > MaxKeysPerPrincipal {
+		t.Fatalf("%d keys for one principal, bound %d", len(bindings), MaxKeysPerPrincipal)
+	}
+}
+
 // T26: a rotation binds the new key and retires the old one after the grace
 // period, to the second.
 func TestRotationRetiresTheOldKeyAfterTheGrace(t *testing.T) {

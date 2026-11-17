@@ -372,7 +372,8 @@ A client replaces its own key. With its current key it sends `POST /v1/keys/rota
 
 It then connects with a **new key** and redeems `secret` at `POST /v1/enrol`. The relay binds the new key to
 the same principal and sets the key that asked for the rotation to expire `grace_s` seconds later. The secret
-lasts five minutes; asking again replaces it. A principal that already has eight keys, retired ones included,
+lasts five minutes; the same key asking again replaces it, and a sibling key's rotation is left alone. A principal
+that already has eight keys, retired ones included, counting each rotation still waiting to be redeemed as one,
 gets 429 `principal_busy` until one expires.
 
 Only a key that is bound and has no end can start a rotation. A key that a rotation has already retired, still
@@ -456,7 +457,7 @@ it and renaming it over the old one. It is readable by its owner only.
 The file holds at most 4096 bindings and tokens together. Expired entries are dropped whenever the file is
 written, except an expired binding that another binding names in `rotated_from`: it stays as a link, so that
 revoking a key of a rotation chain still reaches the keys rotated from it, until no binding names it. A link is
-ignored by lookup and listing, but it counts towards the 4096. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
+ignored by lookup and listing, but it counts towards the 4096. Binding again a key whose expired link is kept (by `enrol bind` or by redeeming a token) replaces the link, so revoking a key further up the chain no longer reaches the keys rotated from that key. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
 the next request with no reload. A change that would leave the file over 4 MiB, which is as much as is read of it, is refused and the file is left as it was. **A file the relay cannot read or decode is never treated as empty**: every
 request then gets 503 `busy`, which clients retry, until the file is put right.
 

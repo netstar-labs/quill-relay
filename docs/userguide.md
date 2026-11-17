@@ -436,6 +436,8 @@ quill-relay enrol revoke -root /var/lib/quill-relay CLIENT_KEY   # one key
 - **Revoking a key also revokes every key it was rotated to.** Someone who stole a key and rotated it keeps
   nothing. It also means: do not revoke a key that a rotation retired, unless you mean to cut off its
   successor. Retired keys expire by themselves and are not listed once they have.
+  Binding again a key that had expired (with `enrol bind`) cuts the chain at that key: revoking a key further
+  up no longer reaches the keys rotated from it, so revoke those by name.
 - To take away what a principal may do without touching its keys, edit the access file and send `SIGHUP`.
 
 ### A lost key

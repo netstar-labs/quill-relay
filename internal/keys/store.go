@@ -33,7 +33,8 @@ const (
 	MaxEntries = 4096
 	// MaxKeysPerPrincipal bounds what one principal can add by rotating its
 	// own key: a rotation is refused while the principal has this many keys,
-	// the retired ones that have not yet expired included.
+	// the retired ones that have not yet expired and the rotations still
+	// waiting to be redeemed included.
 	MaxKeysPerPrincipal = 8
 	// maxBy bounds the by of a token or a binding, in bytes.
 	maxBy = 200
@@ -351,7 +352,8 @@ func checkBy(by string) error {
 // Issue adds a token for principal that expires after ttl and returns its
 // secret, which is stored nowhere. by names who issued it. If retires is not
 // nil the token is a rotation: redeeming it retires that key, and it replaces
-// any rotation token the principal already has. Only a key that is bound and
+// any rotation token that key already has; a sibling key's is left alone, and
+// counts with the principal's keys against MaxKeysPerPrincipal. Only a key that is bound and
 // has no end can start a rotation: one that is already retiring, or has
 // retired, is ErrRefused and nothing is written.
 func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Secret, error) {
@@ -379,10 +381,18 @@ func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Sec
 			if !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *retires && b.Expires == 0 }) {
 				return ErrRefused
 			}
-			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Retires != nil && t.Principal == principal })
+			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool {
+				return t.Retires != nil && t.Principal == principal && *t.Retires == *retires
+			})
+			// A rotation still waiting to be redeemed will add a key, so it takes a place.
 			held := 0
 			for _, b := range d.Bindings {
 				if b.Principal == principal && !expired(b.Expires, now) {
+					held++
+				}
+			}
+			for _, t := range d.Tokens {
+				if t.Retires != nil && t.Principal == principal {
 					held++
 				}
 			}
