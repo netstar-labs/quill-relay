@@ -22,6 +22,10 @@ const envelopeOverhead = 1 + 2 + 16 + 10 + 10
 
 // syncLinger is the longest a request waits, after it has appended, for the
 // requests queued behind it to append too, before it asks for the flush.
+// Without the wait every request behind the first waits out a flush of its own:
+// no test result changes, and ingest under many concurrent senders slows
+// several-fold (decision 75). The wait is pinned by
+// TestTheSyncLingerLetsQueuedRequestsShareTheFlush.
 const syncLinger = time.Millisecond
 
 // relayFlushBytes is the topic logs' FlushBytes unless the topic sets one.
@@ -154,6 +158,9 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 	// that a request a few microseconds behind would miss this flush and wait
 	// out the next. So a request lets those already queued behind it append
 	// first, for at most syncLinger, and they all ask for the same flush.
+	// Removing this wait changes no result and divides ingest throughput under
+	// many concurrent senders (decision 75);
+	// TestTheSyncLingerLetsQueuedRequestsShareTheFlush fails if it is removed.
 	for waited := time.Duration(0); t.arriving.Load() > 0 && waited < syncLinger; waited += syncLinger / 10 {
 		time.Sleep(syncLinger / 10)
 	}
