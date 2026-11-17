@@ -2,8 +2,11 @@
 
 *The prompt of record for stage 2 of the release procedure in [build-prompt.md](build-prompt.md): the complete
 house audit sequence, run as a workflow by a session that did not build the code, ending at v0.2.0. It assumes stage
-1 is finished and more: the A1 audit has run three times (the first pass, the second and the third), its fixes are in,
-and `v0.1.5` is tagged. It follows the shape of quill's stage 2 prompt, re-cut for a network service.*
+1 is finished and more: the A1 audit has run four times (the first pass, the second, the third and W1's round 4), its
+fixes are in, and `v0.1.5` is tagged. W1 has run and the owner has answered every item it held, each answer applied in a
+commit of its own (the ledger names them); the checkpoint file is now version 2 (it carries each stream's last use, and
+a version 1 file is still read), so a lens that pins formats starts from `docs/protocol.md` as it stands, not from
+v0.1.5. It follows the shape of quill's stage 2 prompt, re-cut for a network service.*
 
 *Read first: [scope.md](scope.md) (G1–G10 and the limits), [decisions.md](decisions.md) (1 to 94),
 [protocol.md](../protocol.md), [auth-options.md](auth-options.md), and the record under `docs/audits/`:
