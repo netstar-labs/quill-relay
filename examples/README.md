@@ -1,7 +1,7 @@
 # Examples
 
-Three small programs. Each takes the path of a key file made by `quill-relay enrol`
-([introduction](../docs/introduction.md)); the relay's address is in the key file.
+Three small programs. `producer` and `consumer` each take the path of a key file made by `quill-relay enrol`
+([introduction](../docs/introduction.md)); the relay's address is in the key file. `local` takes a topic directory.
 
 | Program | Shows |
 |---|---|

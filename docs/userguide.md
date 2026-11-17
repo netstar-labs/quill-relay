@@ -148,8 +148,9 @@ some-producer | quill-relay append -identity /etc/quill/edge.key -topic events
 
 Each line is one record. The command returns when the relay has made every record durable. Reading a line
 works as Go's `bufio.ScanLines` does: a trailing carriage return is removed from each line, so a file with
-CRLF line ends is stored without the CRs, and a blank line is stored as an empty record. A line may be up to
-4 MiB. If the command stops on an error after it has appended some records, it still waits for them and says
+CRLF line ends is stored without the CRs, and a blank line is stored as an empty record. A line must be a little
+under 4 MiB: the command's own reader refuses a line of 4 MiB or more, and the request that carries it must fit
+`limits.body_bytes` with about 30 bytes of framing, so the limit is the smaller of the two. If the command stops on an error after it has appended some records, it still waits for them and says
 in the error how many are stored and on which stream, so that a retry of the whole input does not store them
 twice.
 
@@ -188,7 +189,7 @@ What to know:
   producer logs it at `Error` through the client's `Logger`, and `Producer.Gaps()` counts them. Delivery goes on
   as before.
 - **A refusal no retry can change stops the producer.** When the relay answers a request with a status
-  that is permanent (a 4xx but 429: the key is revoked, the access file does not allow the topic), the producer
+  that is permanent (a 4xx other than 408 and 429: the key is revoked, the access file does not allow the topic), the producer
   stops, and `Append` and `Sync` return that error. The records it still held were not delivered:
   `Close` returns the error joined with an `ErrUndelivered` that says how many and from which sequence, so
   `errors.Is(err, ErrUndelivered)` and `errors.As(err, &statusErr)` both hold. The next call of
@@ -443,9 +444,11 @@ The status alone says whether to try again. The library does this for you; the t
 | 403 | The access file does not allow it. A topic that does not exist answers the same | Edit the access file, `SIGHUP` |
 | 403 `enrol_refused` | The token was never issued, has expired or was already used | Issue another |
 | 404 | No such topic, consumer or route, for a principal allowed to know | |
+| 405 `method_not_allowed` | The path exists, for another method; `Allow` names it | Fix the caller |
 | 409 `lease_held` | Another client holds the consumer | Wait until the time given |
 | 409 `lease_lost` | The lease ran out, or the relay restarted | Take the consumer again |
 | 409 `consumer_ahead` | The consumer's offset is beyond the log, after a restore | `commit` it back |
+| 409 `not_rewound` | A reset whose preconditions do not hold: the caller has no such stream, or its mark is not above the point asked for | Fix the caller |
 | 408 | The body did not arrive before the relay's `read_timeout` (a slow upload) | The library sends the request again |
 | 413 | The request, or one record, is too large | The library halves its batches; a single record over the limit is permanent |
 | 416 | The records asked for are gone | Resume after the range given |
