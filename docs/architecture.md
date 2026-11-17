@@ -70,8 +70,10 @@ those it skipped as duplicates of an earlier request that may itself still be un
 
 `Sync` is where throughput comes from. quill shares one fsync among everyone waiting, but it starts the flush
 when the first waiter asks and holds its lock until the fsync is done. A request a few microseconds behind
-would miss that flush and wait out the next. So a request that has appended waits, for at most a millisecond,
-while the requests already queued behind it append too; then they all ask for the same flush. For the same
+would miss that flush and wait out the next. So a request that has appended waits, up to ten sleeps of a tenth of a
+millisecond and ending early when none is queued, while the requests already queued behind it append too; then they
+all ask for the same flush. Each sleep overshoots, so the wait is not a hard millisecond: ten sleeps took about 1.2 to 1.3 ms
+on a darwin machine and about 11 ms on the Linux hosts measured, in a bare loop on idle machines. For the same
 reason the relay sets quill's inline flush threshold to a fixed 8 MiB, twice the default body limit and not
 derived from `limits.body_bytes`, so that normally no append does an fsync of its own while holding the topic's
 lock. One default-sized request stays below it; several queued requests, or a `body_bytes` of 8 MiB or more,

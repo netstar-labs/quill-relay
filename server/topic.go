@@ -20,8 +20,12 @@ import (
 // principal: the version, the principal's length, the stream ID and two varints.
 const envelopeOverhead = 1 + 2 + 16 + 10 + 10
 
-// syncLinger is the longest a request waits, after it has appended, for the
-// requests queued behind it to append too, before it asks for the flush.
+// syncLinger is the nominal wait of a request, after it has appended, for the
+// requests queued behind it to append too, before it asks for the flush. The
+// wait is up to ten sleeps of a tenth of syncLinger, ending early when nothing
+// is queued, and each sleep overshoots, so syncLinger is not a bound on the
+// elapsed time: in a bare loop on idle machines the ten sleeps took about
+// 1.2 to 1.3 ms on darwin and about 11 ms on the Linux hosts measured.
 // Without the wait every request behind the first waits out a flush of its own:
 // no test result changes, and ingest under many concurrent senders slows
 // several-fold (decision 75). The wait is pinned by
@@ -165,7 +169,12 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 	// the moment the first Sync asks, and holds its lock through the fsync, so
 	// that a request a few microseconds behind would miss this flush and wait
 	// out the next. So a request lets those already queued behind it append
-	// first, for at most syncLinger, and they all ask for the same flush.
+	// first, for up to ten sleeps of a tenth of syncLinger (ending early when
+	// none is queued), and they all ask for the same flush. The loop adds the
+	// nominal tenth, not the time slept, so the elapsed wait is ten timer
+	// sleeps, longer than syncLinger (see its doc). Making it a deadline with a
+	// clamped sleep would shorten it, and needs decision 75's measurement
+	// repeated first.
 	// Removing this wait changes no result and divides ingest throughput under
 	// many concurrent senders (decision 75);
 	// TestTheSyncLingerLetsQueuedRequestsShareTheFlush fails if it is removed.
