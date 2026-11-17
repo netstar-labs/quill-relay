@@ -448,7 +448,9 @@ it and renaming it over the old one. It is readable by its owner only.
 | `retires` | A rotation's token: the key it will retire. Absent in an operator's token |
 
 The file holds at most 4096 bindings and tokens together. Expired entries are dropped whenever the file is
-written. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
+written, except an expired binding that another binding names in `rotated_from`: it stays as a link, so that
+revoking a key of a rotation chain still reaches the keys rotated from it, until no binding names it. A link is
+ignored by lookup and listing, but it counts towards the 4096. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
 the next request with no reload. A change that would leave the file over 4 MiB, which is as much as is read of it, is refused and the file is left as it was. **A file the relay cannot read or decode is never treated as empty**: every
 request then gets 503 `busy`, which clients retry, until the file is put right.
 
