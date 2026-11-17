@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,12 @@ func ownedBy(dir string, uid int) error {
 	return nil
 }
 
+// lockWait is how long a change waits for the bindings file's lock before it
+// gives up with ErrUnavailable. Holds last milliseconds; a holder that outlasts
+// this is stopped or stuck, and must not hold the relay's requests, or its
+// shutdown, with it.
+var lockWait = 5 * time.Second
+
 // Close releases the file the Store holds open.
 func (s *Store) Close() {
 	s.mu.Lock()
@@ -270,14 +277,23 @@ func (s *Store) List() ([]Binding, []Pending, error) {
 // change applies fn to the file's contents under the file lock and writes the
 // result. If fn fails, nothing is written.
 func (s *Store) change(fn func(d *stored, now time.Time) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := lockFile(s.path)
+	// The file lock is taken before mu, and for a bounded time: a holder that
+	// never lets go must not hold mu, which Close and a reload need, behind it.
+	// Two changes in this process still exclude each other here, as the lock is
+	// per open file.
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	lock, err := lockFileWithin(ctx, s.path)
+	cancel()
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: the bindings file is locked by another process", ErrUnavailable)
+		}
 		return err
 	}
 	defer lock.Close() // which releases the lock
-	sn := s.load()     // what is on disk now, whoever wrote it
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sn := s.load() // what is on disk now, whoever wrote it
 	if sn.err != nil {
 		return sn.err
 	}
