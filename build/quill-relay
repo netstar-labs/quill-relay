@@ -17,6 +17,20 @@ export GOTOOLCHAIN="$toolchain"
 # The architecture level is part of the binary: pin the toolchain's own baselines, so that a
 # builder's GOAMD64=v3 cannot ship instructions an older CPU dies on.
 export GOAMD64=v1 GOARM64=v8.0
+# Nor may the rest of the builder's Go environment change the bytes. GOFLAGS can carry -gcflags,
+# -tags, -overlay or -modfile, and GOEXPERIMENT changes the compiler and the runtime: both are
+# cleared. GOFIPS140 is pinned to its default, which also beats a value in the file `go env -w`
+# writes. An empty variable does not hide a value in that file, so a GOFLAGS or GOEXPERIMENT kept
+# there is refused, not ignored. (GOROOT is the toolchain, which the pin above and the SBOM name.)
+unset GOFLAGS GOEXPERIMENT
+export GOFIPS140=off
+for setting in GOFLAGS GOEXPERIMENT; do
+	value=$(go env "$setting") || exit 1
+	if [ -n "$value" ]; then
+		echo "build/quill-relay: $setting is set in the go env file ($(go env GOENV)) and would change the release bytes; run: go env -u $setting" >&2
+		exit 1
+	fi
+done
 # Nothing in the output depends on the clock or the builder: every time stamp is the commit's,
 # archive entries are sorted and owned by root with no names, and gzip writes no time.
 umask 022
