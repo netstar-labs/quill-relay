@@ -236,11 +236,11 @@ func TestCheckpointRefusals(t *testing.T) {
 	}
 	for name, b := range map[string][]byte{
 		"wrong magic":      seal(append([]byte("QRCX"), body[4:]...)),
-		"a stream dropped": seal(body[:len(body)-34]),
+		"a stream dropped": seal(body[:len(body)-41]), // the second stream is 41 bytes
 		"a byte added":     seal(append(bytes.Clone(body), 0)),
-		// The header is 25 bytes and the first stream 40: swap the two streams, then repeat one.
-		"streams swapped":       seal(append(append(bytes.Clone(body[:25]), body[65:]...), body[25:65]...)),
-		"the same stream twice": seal(append(append(bytes.Clone(body[:25]), body[25:65]...), body[25:65]...)),
+		// The header is 25 bytes and the first stream 45: swap the two streams, then repeat one.
+		"streams swapped":       seal(append(append(bytes.Clone(body[:25]), body[70:]...), body[25:70]...)),
+		"the same stream twice": seal(append(append(bytes.Clone(body[:25]), body[25:70]...), body[25:70]...)),
 	} {
 		if _, err := DecodeCheckpoint(b); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: %v", name, err)

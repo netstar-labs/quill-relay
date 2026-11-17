@@ -116,7 +116,9 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 	var hwm uint64
 	if st := t.table.Get(principal, req.StreamID); st != nil {
 		hwm = st.HWM
-		st.Touch(now)
+		if st.Touch(now) {
+			t.dirty = true // a retry that stores nothing is still use, and a checkpoint keeps it
+		}
 	} else if !t.table.Room(principal, now) {
 		t.mu.Unlock()
 		return wire.Ack{}, errStreamsFull

@@ -22,7 +22,7 @@ func snapshotBySorting(t *Table, logID [16]byte, centralSeq uint64, now, ttlSeco
 	c := wire.Checkpoint{LogID: logID, CentralSeq: centralSeq, IncompleteAt: t.IncompleteAt}
 	for principal, of := range t.byPrincipal {
 		for id, s := range of {
-			if now-s.used >= ttlSeconds {
+			if now-s.LastUsed >= ttlSeconds {
 				delete(of, id)
 				t.n--
 				t.Expired++

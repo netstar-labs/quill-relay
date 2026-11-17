@@ -171,6 +171,49 @@ func TestResetAndUndo(t *testing.T) {
 	}
 }
 
+// A1-17: a stream named only by retries of stored records (Touch, no Advance) is in
+// use, and a checkpoint keeps that: after Snapshot and Load a table at its limit
+// still evicts the stream that was idle. A checkpoint of version 1 has no use
+// of its own and decodes with LastUsed equal to LastSeen, which Load then takes.
+func TestLoadKeepsTheUseOfAStreamThatOnlyRetried(t *testing.T) {
+	tb := New(2, 60)
+	tb.Advance("edge", id(1), 1, 5, 1, 0)  // A at 0
+	tb.Advance("edge", id(2), 1, 1, 6, 10) // B at 10
+	tb.Get("edge", id(1)).Touch(50)        // a retry of A at 50
+	snap := tb.Snapshot([16]byte{}, 6, 50, 1000)
+	b, err := wire.AppendCheckpoint(nil, &snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck, err := wire.DecodeCheckpoint(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := New(2, 60)
+	back.Load(&ck, 50)
+	if got := back.Get("edge", id(1)).LastUsed; got != 50 {
+		t.Fatalf("A's use after a reload: %d, want 50", got)
+	}
+	back.Advance("edge", id(3), 1, 1, 7, 100) // a new stream at 100 takes B's place
+	if back.Get("edge", id(1)) == nil || back.Get("edge", id(2)) != nil || back.Evicted != 1 {
+		t.Fatalf("after the new stream: A %v, B %v, evicted %d; want A kept and B evicted", back.Get("edge", id(1)) != nil, back.Get("edge", id(2)) != nil, back.Evicted)
+	}
+
+	// A mark in the future is still taken as now.
+	ck.Streams[0].LastUsed = 1 << 40
+	fut := New(2, 60)
+	fut.Load(&ck, 70)
+	if got := fut.Get("edge", id(1)).LastUsed; got != 70 {
+		t.Fatalf("a use in the future loaded as %d, want 70", got)
+	}
+
+	// Touch reports whether it changed anything, and never moves a stream's use back.
+	s := back.Get("edge", id(1))
+	if s.Touch(40) || s.LastUsed != 50 || !s.Touch(51) || s.LastUsed != 51 {
+		t.Fatalf("Touch: use %d", s.LastUsed)
+	}
+}
+
 // A mark from the future (the wall clock was wrong when the checkpoint was
 // written) is loaded as now, so the stream can idle and be replaced, and the
 // principal at its limit is not locked out until that time arrives.

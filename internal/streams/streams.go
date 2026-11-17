@@ -15,10 +15,10 @@ import (
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
-// Stream is one stream's state. The embedded fields are what a checkpoint keeps.
+// Stream is one stream's state. The embedded fields are what a checkpoint keeps,
+// LastUsed, when a request last named the stream, among them: eviction goes by it.
 type Stream struct {
 	wire.Stream
-	used int64 // when a request last named the stream, Unix seconds; for eviction only
 }
 
 // Table holds every stream of one topic.
@@ -51,14 +51,21 @@ func (t *Table) Get(principal string, id envelope.StreamID) *Stream {
 	return t.byPrincipal[principal][id]
 }
 
-// Touch records that a request named s at now, so it is not idle.
-func (s *Stream) Touch(now int64) { s.used = max(s.used, now) }
+// Touch records that a request named s at now, so it is not idle. It reports
+// whether that changed what a checkpoint holds.
+func (s *Stream) Touch(now int64) bool {
+	if now <= s.LastUsed {
+		return false
+	}
+	s.LastUsed = now
+	return true
+}
 
 // oldest returns the principal's least recently used stream.
 func oldest(of map[envelope.StreamID]*Stream) *Stream {
 	var victim *Stream
 	for _, s := range of {
-		if victim == nil || s.used < victim.used || (s.used == victim.used && bytes.Compare(s.ID[:], victim.ID[:]) < 0) {
+		if victim == nil || s.LastUsed < victim.LastUsed || (s.LastUsed == victim.LastUsed && bytes.Compare(s.ID[:], victim.ID[:]) < 0) {
 			victim = s
 		}
 	}
@@ -70,7 +77,7 @@ func oldest(of map[envelope.StreamID]*Stream) *Stream {
 // unused for the idle period. It changes nothing.
 func (t *Table) Room(principal string, now int64) bool {
 	of := t.byPrincipal[principal]
-	return len(of) < t.limit || now-oldest(of).used >= t.idle
+	return len(of) < t.limit || now-oldest(of).LastUsed >= t.idle
 }
 
 // Advance folds n consecutive records of a stream into the table: stream
@@ -135,7 +142,7 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 		of := t.byPrincipal[principal]
 		live = live[:0]
 		for id, s := range of {
-			if now-s.used >= ttlSeconds {
+			if now-s.LastUsed >= ttlSeconds {
 				delete(of, id)
 				t.n--
 				t.Expired++
@@ -165,8 +172,10 @@ func (t *Table) Load(c *wire.Checkpoint, now int64) {
 	for i := range c.Streams {
 		// A mark from the future, left by a wall clock that was wrong while the
 		// checkpoint was written, is taken as now: kept, it would hold the stream
-		// in the table, and its principal's room, until that time arrived.
-		s := &Stream{Stream: c.Streams[i], used: min(c.Streams[i].LastSeen, now)}
+		// in the table, and its principal's room, until that time arrived. A
+		// checkpoint of version 1 has no use of its own; decoding gives it LastSeen.
+		s := &Stream{Stream: c.Streams[i]}
+		s.LastUsed = min(s.LastUsed, now)
 		s.Gaps = slices.Clone(s.Gaps)
 		of := t.byPrincipal[s.Principal]
 		if of == nil {

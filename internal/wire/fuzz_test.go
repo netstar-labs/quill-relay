@@ -107,6 +107,8 @@ func FuzzDecodeCheckpoint(f *testing.F) {
 	f.Add(golden)
 	f.Add(golden[:len(golden)-4])
 	f.Add(unhex(f, goldenCheckpointEmpty))
+	f.Add(unhex(f, goldenCheckpointV1))
+	f.Add(unhex(f, goldenCheckpointEmptyV1))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		// The fuzzer cannot guess a checksum, so each input is tried as it is and
 		// again as a body with the right checksum appended.
@@ -116,8 +118,10 @@ func FuzzDecodeCheckpoint(f *testing.F) {
 				typed(t, err)
 				continue
 			}
+			// A version 2 file encodes back to the same bytes. A version 1 file is read and
+			// written as version 2, with a last_used the file did not hold.
 			again, err := AppendCheckpoint(nil, &c)
-			if err != nil || !bytes.Equal(again, in) {
+			if err != nil || (in[4] == CheckpointVersion && !bytes.Equal(again, in)) {
 				t.Fatalf("accepted %x, re-encoded %x, %v", in, again, err)
 			}
 			if back, err := DecodeCheckpoint(again); err != nil || !reflect.DeepEqual(back, c) {

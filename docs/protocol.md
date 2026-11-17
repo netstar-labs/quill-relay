@@ -1,7 +1,7 @@
 # quill-relay — protocol
 
 *Normative. This is the wire protocol version 1 (`/v1`), the envelope version 1, the checkpoint file
-version 1, and version 1 of the enrolment token, the key file, the bindings file and the access file. Every
+version 2 (version 1 is still read), and version 1 of the enrolment token, the key file, the bindings file and the access file. Every
 byte layout here is frozen by a golden test (`envelope/envelope_test.go`, `internal/wire/golden_test.go`,
 `internal/keys/golden_test.go`) whose expected bytes were derived from this text, not from the code. A layout
 changes only with a new version number, a golden-test update and a note in [Changes](#changes).*
@@ -563,19 +563,23 @@ proved:
 7. **413, 400**: the body's size, then its content.
 8. **413, 503, 500** from storing it.
 
-## Checkpoint file (version 1)
+## Checkpoint file (version 2)
 
 One per topic, in `<root>/.relay/`, written by the relay to a temporary file, synced and renamed. It is a cache of
 what the log says: a **lower bound**. The relay loads it and folds the log from `central_seq + 1` to the head
 over it, and it ignores a file that fails any check below, or whose `log_id` is not the topic log's, and folds
 the whole log instead.
 
+The relay writes version 2 and reads versions 1 and 2. Version 1 is version 2 without `last_used`; each of its
+streams is read with `last_used` equal to its `last_seen`. A relay that knows only version 1 meets a `version`
+byte of 2, ignores the file as it does any file whose version it does not know, and folds the whole log.
+
 ```
 file   = "QRCK" | version(1) | log_id(16) | uvarint(central_seq) | varint(incomplete_at)
          | uvarint(streams) | stream*streams | crc32c(4)
 stream = uvarint(len(principal)) | principal | stream_id(16) | uvarint(hwm) | uvarint(last_central)
          | varint(last_seen) | uvarint(gaps_total) | uvarint(gaps) | gap*gaps
-         | uvarint(resets) | varint(last_reset_at)
+         | uvarint(resets) | varint(last_reset_at) | varint(last_used)
 gap    = uvarint(from) | uvarint(to)
 ```
 
@@ -589,10 +593,11 @@ gap    = uvarint(from) | uvarint(to)
 | `last_central`, `last_seen` | The central sequence and time of the stream's last stored record; `1 ≤ last_central ≤ central_seq` |
 | `gaps_total`, `gaps` | Every gap ever recorded, as a count, and the most recent of them, oldest first, at most 16. `1 ≤ from ≤ to ≤ 2^63 − 2` |
 | `resets`, `last_reset_at` | How many times the stream's sequence fell in the log, and when last: an operator's reset, or records stored again after the relay had forgotten the stream. Advisory |
+| `last_used` | When a request last named the stream, Unix seconds, even a request that stored nothing, such as a retry of records already stored. The relay evicts and expires streams by it (decisions 14 and 44). A time later than the relay's clock when it loads the file is read as that clock. Not in version 1 |
 
 Streams are in strictly ascending order of principal, then stream ID, compared as bytes; a stream appears once.
 The smallest file, for an all-zero log ID and no streams, is 28 bytes:
-`51 52 43 4b 01 00×16 00 00 00 bc d1 c1 35`.
+`51 52 43 4b 02 00×16 00 00 00 e5 15 d9 f2`.
 
 ## Changes
 
@@ -605,3 +610,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-13 | Phase 3. Codes added: `unknown_route`, `method_not_allowed`. `Retry-After` values, the order of checks, and the rule for a status outside the table stated |
 | 2026-11-13 | Phase 4. Reading and Consumers specified: the read parameters, the JSON bodies, the `Relay-Lease` header. Code added: `consumer_ahead` |
 | 2026-11-13 | Phase 5. Streams and reset specified: `?id=`, `last_sum`, the reset body and its refusals |
+| 2026-11-17 | Checkpoint version 2 (owner's approval of A1-17): each stream ends with `last_used`, the time a request last named it, so that a stream retried only with records already stored keeps its place after a restart. Version 1 files are still read, with `last_used` equal to `last_seen`; a relay that knows only version 1 ignores a version 2 file and folds the log. Only the checkpoint file changed; the wire, envelope and the other files are as they were |

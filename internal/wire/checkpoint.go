@@ -16,12 +16,18 @@ import (
 //	         | uvarint(streams) | stream*streams | crc32c(4, big-endian, of all before it)
 //	stream = uvarint(len) | principal | stream_id(16) | uvarint(hwm) | uvarint(last_central)
 //	         | varint(last_seen) | uvarint(gaps_total) | uvarint(gaps) | (uvarint(from) | uvarint(to))*gaps
-//	         | uvarint(resets) | varint(last_reset_at)
+//	         | uvarint(resets) | varint(last_reset_at) | varint(last_used)
 //
-// Streams are in ascending (principal, stream_id) order, each once.
+// Streams are in ascending (principal, stream_id) order, each once. Version 1,
+// which this package still reads, has no last_used: a stream's last use is then
+// its last_seen.
 
-// CheckpointVersion is the checkpoint file version this package writes.
-const CheckpointVersion = 1
+// CheckpointVersion is the checkpoint file version this package writes. Version 1
+// is also read.
+const CheckpointVersion = 2
+
+// checkpointV1 is the version before last_used was added.
+const checkpointV1 = 1
 
 // MaxGaps is how many of a stream's most recent gaps a checkpoint keeps; the
 // total is kept as a count.
@@ -44,6 +50,7 @@ type Stream struct {
 	HWM         uint64 // the highest stream sequence stored; lower only after a reset
 	LastCentral uint64 // the central sequence of the stream's last stored record
 	LastSeen    int64  // the central time of that record, Unix seconds
+	LastUsed    int64  // when a request last named the stream, even one that stored nothing, Unix seconds
 	GapsTotal   uint64 // every gap ever recorded for the stream
 	Gaps        []Gap  // the most recent, oldest first, at most MaxGaps
 	Resets      uint64 // how many times the stream's sequence fell in the log: a reset, or a forgotten stream's records stored again
@@ -111,11 +118,13 @@ func AppendCheckpoint(dst []byte, c *Checkpoint) ([]byte, error) {
 		}
 		dst = binary.AppendUvarint(dst, s.Resets)
 		dst = binary.AppendVarint(dst, s.LastResetAt)
+		dst = binary.AppendVarint(dst, s.LastUsed)
 	}
 	return binary.BigEndian.AppendUint32(dst, crc32.Checksum(dst[start:], castagnoli)), nil
 }
 
-// DecodeCheckpoint decodes a whole checkpoint file. An unknown version is
+// DecodeCheckpoint decodes a whole checkpoint file of version 1 or 2; a stream of
+// a version 1 file has LastUsed equal to LastSeen. An unknown version is
 // ErrVersion; a bad magic, a CRC mismatch or anything else is ErrMalformed.
 // Either way the caller drops the file and rebuilds from the log.
 func DecodeCheckpoint(b []byte) (Checkpoint, error) {
@@ -123,8 +132,9 @@ func DecodeCheckpoint(b []byte) (Checkpoint, error) {
 	if len(b) < head+4 || string(b[:len(checkpointMagic)]) != checkpointMagic {
 		return Checkpoint{}, fmt.Errorf("%w: not a checkpoint file", ErrMalformed)
 	}
-	if b[head-1] != CheckpointVersion {
-		return Checkpoint{}, fmt.Errorf("%w: checkpoint version %d", ErrVersion, b[head-1])
+	version := b[head-1]
+	if version != CheckpointVersion && version != checkpointV1 {
+		return Checkpoint{}, fmt.Errorf("%w: checkpoint version %d", ErrVersion, version)
 	}
 	end := len(b) - 4
 	if crc32.Checksum(b[:end], castagnoli) != binary.BigEndian.Uint32(b[end:]) {
@@ -155,6 +165,11 @@ func DecodeCheckpoint(b []byte) (Checkpoint, error) {
 		}
 		s.Resets = r.Uvarint()
 		s.LastResetAt = r.Varint()
+		if version == checkpointV1 {
+			s.LastUsed = s.LastSeen
+		} else {
+			s.LastUsed = r.Varint()
+		}
 		if !r.OK() || !s.valid(c.CentralSeq) || (n > 0 && !s.after(c.Streams[n-1].Principal, &c.Streams[n-1].ID)) {
 			return Checkpoint{}, fmt.Errorf("%w: checkpoint stream %d is invalid or out of order", ErrMalformed, n)
 		}

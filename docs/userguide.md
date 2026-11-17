@@ -366,6 +366,12 @@ For each stream the relay keeps a high-water mark, so that a retry is recognised
 checkpoints them every ten seconds, and after a crash rebuilds them from the checkpoint and the log.
 
 - A stream unused for `stream_ttl` (7 days) is forgotten. A retry that arrives later than that is stored again.
+  A stream is used by any request that names it, including a retry of records the relay already holds, and
+  the checkpoint keeps that, so a restart does not make a stream look idle (only the last few seconds before a
+  crash can be lost).
+- A relay reads the checkpoints of the earlier relay versions. An older relay does not read the newer
+  checkpoint (version 2): after going back to it, the topic is rebuilt from the whole log, which takes longer,
+  and a stream whose records retention has deleted is forgotten.
 - If a rebuild meets records that retention has already deleted, some streams may be missing. The topic's
   stat then says **dedup incomplete**, until `stream_ttl` has passed: a retry of records older than the gap
   may be stored twice.

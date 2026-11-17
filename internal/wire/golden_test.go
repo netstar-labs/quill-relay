@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/netstar-labs/quill-relay/envelope"
@@ -39,19 +40,39 @@ const (
 		"e90784c49fd50c15" + goldenEnvelopeMin
 	goldenErrorGap   = `{"version":1,"code":"gap","message":"records 5 to 9 are unavailable","from":5,"to":9}`
 	goldenErrorLease = `{"version":1,"code":"lease_held","message":"consumer billing is leased","expires":1700000030}`
-	goldenCheckpoint = "5152434b01" + "101112131415161718191a1b1c1d1e1f" + "e907" + "00" + "02" +
+	// Version 2: each stream ends with varint(last_used). The bytes are worked out by hand from
+	// docs/protocol.md: the first stream's last_used is 1700000010 (zigzag 3400000020, 94c49fd50c)
+	// and the second's 1700000005 (zigzag 3400000010, 8ac49fd50c).
+	goldenCheckpoint = "5152434b02" + "101112131415161718191a1b1c1d1e1f" + "e907" + "00" + "02" +
+		"07656467652d3037" + "000102030405060708090a0b0c0d0e0f" + "ad02" + "e907" + "84c49fd50c" + "01" + "01" + "2aab02" + "00" + "00" + "94c49fd50c" +
+		"03776562" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "07" + "8407" + "fec39fd50c" + "00" + "00" + "01" + "e0a79ed50c" + "8ac49fd50c" +
+		"efb8216d"
+	goldenCheckpointEmpty = "5152434b02" + "00000000000000000000000000000000" + "00" + "00" + "00" + "e515d9f2"
+	// Version 1, as the first release wrote it: no last_used. Still read, each stream's last use
+	// taken to be its last_seen.
+	goldenCheckpointV1 = "5152434b01" + "101112131415161718191a1b1c1d1e1f" + "e907" + "00" + "02" +
 		"07656467652d3037" + "000102030405060708090a0b0c0d0e0f" + "ad02" + "e907" + "84c49fd50c" + "01" + "01" + "2aab02" + "00" + "00" +
 		"03776562" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "07" + "8407" + "fec39fd50c" + "00" + "00" + "01" + "e0a79ed50c" +
 		"4b341033"
-	goldenCheckpointEmpty = "5152434b01" + "00000000000000000000000000000000" + "00" + "00" + "00" + "bcd1c135"
+	goldenCheckpointEmptyV1 = "5152434b01" + "00000000000000000000000000000000" + "00" + "00" + "00" + "bcd1c135"
 )
 
 var goldenCheckpointValue = Checkpoint{
 	LogID:      [16]byte{16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 	CentralSeq: 1001,
 	Streams: []Stream{
-		{Principal: "edge-07", ID: id1, HWM: 301, LastCentral: 1001, LastSeen: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}},
-		{Principal: "web", ID: idA, HWM: 7, LastCentral: 900, LastSeen: 1699999999, Resets: 1, LastResetAt: 1699990000},
+		{Principal: "edge-07", ID: id1, HWM: 301, LastCentral: 1001, LastSeen: 1700000002, LastUsed: 1700000010, GapsTotal: 1, Gaps: []Gap{{42, 299}}},
+		{Principal: "web", ID: idA, HWM: 7, LastCentral: 900, LastSeen: 1699999999, LastUsed: 1700000005, Resets: 1, LastResetAt: 1699990000},
+	},
+}
+
+// What version 1's bytes decode to: the file has no last_used, so each stream's last use is its last_seen.
+var goldenCheckpointV1Value = Checkpoint{
+	LogID:      goldenCheckpointValue.LogID,
+	CentralSeq: 1001,
+	Streams: []Stream{
+		{Principal: "edge-07", ID: id1, HWM: 301, LastCentral: 1001, LastSeen: 1700000002, LastUsed: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}},
+		{Principal: "web", ID: idA, HWM: 7, LastCentral: 900, LastSeen: 1699999999, LastUsed: 1699999999, Resets: 1, LastResetAt: 1699990000},
 	},
 }
 
@@ -158,6 +179,26 @@ func TestGoldenCheckpoint(t *testing.T) {
 	}
 }
 
+// A checkpoint of version 1, as the first release wrote it, is still read; the empty one too.
+// It is never written again: encoding what it decoded to gives version 2.
+func TestGoldenCheckpointVersion1IsStillRead(t *testing.T) {
+	for name, g := range map[string]struct {
+		hex string
+		c   Checkpoint
+	}{
+		"two streams": {goldenCheckpointV1, goldenCheckpointV1Value},
+		"empty":       {goldenCheckpointEmptyV1, Checkpoint{}},
+	} {
+		dec, err := DecodeCheckpoint(unhex(t, g.hex))
+		if err != nil || !reflect.DeepEqual(dec, g.c) {
+			t.Errorf("%s: decoded %+v, %v", name, dec, err)
+		}
+		if b, err := AppendCheckpoint(nil, &dec); err != nil || b[4] != CheckpointVersion {
+			t.Errorf("%s: re-encoded as version %d, %v", name, b[4], err)
+		}
+	}
+}
+
 // Every binary format refuses each proper prefix of a valid encoding and any
 // byte after it: a truncated or padded body is never read as a shorter one.
 func TestEveryPrefixAndEveryTrailingByteIsRefused(t *testing.T) {
@@ -169,6 +210,7 @@ func TestEveryPrefixAndEveryTrailingByteIsRefused(t *testing.T) {
 		"ack":            {goldenAck, func(b []byte) error { _, err := DecodeAck(b); return err }},
 		"frames":         {goldenFrames, func(b []byte) error { _, err := DecodeFrames(b); return err }},
 		"checkpoint":     {goldenCheckpoint, func(b []byte) error { _, err := DecodeCheckpoint(b); return err }},
+		"checkpoint v1":  {goldenCheckpointV1, func(b []byte) error { _, err := DecodeCheckpoint(b); return err }},
 	} {
 		good := unhex(t, c.hex)
 		if err := c.decode(good); err != nil {
@@ -182,14 +224,14 @@ func TestEveryPrefixAndEveryTrailingByteIsRefused(t *testing.T) {
 		if err := c.decode(append(bytes.Clone(good), 0)); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: a trailing byte: %v", name, err)
 		}
-		bad := bytes.Clone(good)
-		if name == "checkpoint" {
-			bad[4] = 2
+		bad, version := bytes.Clone(good), byte(2)
+		if strings.HasPrefix(name, "checkpoint") {
+			bad[4], version = 3, 3 // the checkpoint file is at version 2, and 1 is still read
 		} else {
 			bad[0] = 2
 		}
 		if err := c.decode(bad); !errors.Is(err, ErrVersion) {
-			t.Errorf("%s: version 2: %v", name, err)
+			t.Errorf("%s: version %d: %v", name, version, err)
 		}
 	}
 }
