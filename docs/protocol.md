@@ -252,6 +252,14 @@ flag if `protect` is true and leaves it otherwise, and takes no lease. The answe
 `{"offset":1,"protected":true}`. **`DELETE …/consumers/{name}`** removes it. Neither is allowed while the
 consumer is leased.
 
+These two routes have no method in the Go client and no `quill-relay` verb; a caller makes them as plain HTTPS
+requests with its client certificate. The caller needs `read` on the topic and the consumer's name under
+`consume`, and `protect` as well to register a protected consumer (the access file, as for a lease). A consumer
+is also created by its first lease, so register is rarely needed; delete is the only way to retire a consumer
+from a remote client. A deleted consumer's name still counts toward the topic's limit of consumer names (503
+`consumers_full`, below) until the operator removes its lock file from the topic's `consumers` directory on the
+relay host.
+
 | Refusal | When |
 |---|---|
 | 409 `lease_held` | Taking, registering or deleting a consumer that is leased; `expires` says until when. Also a consumer that a process on the relay host holds, with no `expires` |

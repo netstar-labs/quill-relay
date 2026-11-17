@@ -311,6 +311,13 @@ for rec, err := range cons.Follow(ctx) {
   the lease when it runs out.
   The client renews three times in the length the relay states (`ttl_ms`), but no oftener than every 100 ms,
   and it takes a length of 10 minutes at most and, if the relay gives none, 30 seconds.
+- **Register and delete have no client method or verb.** The relay also serves `POST` and `DELETE` on
+  `/v1/topics/{topic}/consumers/{name}` (create a consumer, optionally protected, without a lease; remove one),
+  and the Go client and `quill-relay` do not call them: use plain HTTPS with the client certificate, as
+  [the protocol](protocol.md#consumers) describes. The principal needs what a lease needs (`read` on the topic
+  and the name under `consume`, and `protect` to register a protected consumer), and neither route is allowed
+  while the consumer is leased. A deleted consumer's name still counts toward the topic's limit of consumer
+  names until you remove its lock file from the topic's `consumers` directory on the relay host.
 - **Consumers are at-least-once.** A commit survives the relay being killed; after the relay's host loses
   power it may roll back, never forward.
 - A consumer is an ordinary quill consumer file in the topic's log. A **protected** consumer holds retention
