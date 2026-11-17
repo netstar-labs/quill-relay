@@ -29,7 +29,7 @@ none is on the protected list).
 
 ## Summary
 
-17 items are held. None was arbitrated (no skeptic disagreement on the existence of a defect was left unresolved by a vote; two items are
+18 items are listed (17 held by the wave, plus A4-7, which the wave recorded only and which is listed because a public flip needs the owner's call). None was arbitrated (no skeptic disagreement on the existence of a defect was left unresolved by a vote; two items are
 PLAUSIBLE where no run was possible).
 
 | Id | Title | Kind | Filed | Skeptics (severity) | Final | Why held |
@@ -49,6 +49,7 @@ PLAUSIBLE where no run was possible).
 | A1-43 | G2 and G4 are worded more broadly than the mechanism | doc | low | low, low | CONFIRMED | text of two numbered guarantees |
 | A1-51 | Register and delete consumer routes have no client or verb | gap | info | info, info | PLAUSIBLE | adding an API or documenting raw-HTTP only |
 | A4-3 | `quill-ship` carries no version | hygiene | low | low, low | CONFIRMED | new verb, flag or log line |
+| A4-7 | History carries 33 `Signed-off-by` and 4 attribution trailers | hygiene | info | info, info | CONFIRMED | accept the history as it is, or rewrite and re-tag before a public flip (a repository history and tag decision) |
 | A1-3 | The linger's "at most 1 ms" is nominal | doc | info | info, low | CONFIRMED | fix rejected; one doc hunk missing; decision 75 wording is the owner's |
 | A1-20 | One key cancels a sibling's rotation; re-binding an expired link key cuts revocation | bug | low | low, low | CONFIRMED | fix rejected (cap bypass); part 2 is decision 91 |
 
@@ -576,9 +577,24 @@ docs only); A1-39 is an incomplete fix of CLI-F2; A1-31 follows F50. These are r
 
 ---
 
+## A4-7 History carries attribution trailers and Signed-off-by trailers (recorded only by the wave; the call is the owner's)
+
+The wave classed this recorded-only because acting on it means rewriting tagged history, which the stage's rules forbid. It is listed here because a
+public flip publishes that history, so the choice has to be made before it. The full argument is in [../passes/supply-chain.md](../passes/supply-chain.md).
+
+- **Claim.** The history holds 33 commits with a `Signed-off-by` trailer and 4 with an attribution trailer, all inside tags `v0.1.0` to `v0.1.5`. The
+  33 followed the rule in force when they were made ([build-prompt.md:30](../../design/build-prompt.md)); the 4 attribution trailers followed no rule
+  then or now. None of the commits since `v0.1.5` carries either (verified for this wave's commits: none).
+- **Changes.** No numbered decision. A rewrite would move six annotated tags.
+- **Recommended answer.** Accept the history as it is for the 33 `Signed-off-by` commits, and either accept or rewrite the 4 attribution commits in a
+  fresh clone and re-tag before the flip; in either case reconcile `build-prompt.md:30` with the current convention in one sentence.
+- **Fix written out.** Documents only, for the reconciliation: change `build-prompt.md:30` to say what the audit prompt says. For a rewrite (not applied):
+  in a fresh clone, `git rebase --exec` or `git filter-repo --message-callback` to drop the four trailers, re-create the six tags, compare trees
+  (`git diff <old> <new>` must be empty), and publish only the clone.
+
 ## Coverage statement (wave 1)
 
-- **What this file covers.** The 17 held items above. Everything in an entry comes from the finding data the workflow supplied (the auditors' claims,
+- **What this file covers.** The 18 items above (17 held, and A4-7). Everything in an entry comes from the finding data the workflow supplied (the auditors' claims,
   the skeptics' verdicts and reproductions, the fix skeptics' notes for A1-3 and A1-20). I re-read at `254e6d5` the lines marked verified in the
   entries, and used them to correct citations; I did not re-run any reproduction, and I did not re-read the quill sources.
 - **Differences found against the tree.** (1) Line numbers moved since the auditors read (for example `store.go` `Issue` and `Redeem`,

@@ -1,6 +1,6 @@
 # A1 round 4: synthesis (with A2's four dimensions and the supply-chain pass)
 
-*A point-in-time record. The audit examined the tree at `9be05ef` (`v0.1.5-1`, tag `v0.1.5` plus documentation commits); the fixes below then landed on `main` and this record was written at HEAD `254e6d5`, which contains all 30 of them. The records of the earlier A1 passes are in [../a1-round1/](../a1-round1/) (the first pass) and [../a1-rounds-2-and-3/](../a1-rounds-2-and-3/) (the second and third). This is wave W1 of stage 2 ([audit-prompt.md](../../../design/audit-prompt.md) section 5); W2 has not started.*
+*A point-in-time record. The audit examined the tree at `9be05ef` (`v0.1.5-1`, tag `v0.1.5` plus documentation commits); the fixes below then landed on `main` and this record describes HEAD `254e6d5`, which contains all 30 of them and is the tree the gate ran on; the commit that adds the records changes only `docs/audits/`. The records of the earlier A1 passes are in [../a1-round1/](../a1-round1/) (the first pass) and [../a1-rounds-2-and-3/](../a1-rounds-2-and-3/) (the second and third). This is wave W1 of stage 2 ([audit-prompt.md](../../../design/audit-prompt.md) section 5); W2 has not started.*
 
 Per-dimension records, each with the full argument for every finding (claim, grounds, warrant, backing, rebuttal, scenario), each skeptic's verdict and reproduction, and the arbiter where there was one:
 
@@ -12,7 +12,7 @@ Per-dimension records, each with the full argument for every finding (claim, gro
 | D docs | [a1-round4-docs.md](a1-round4-docs.md) |
 | Supply chain (A4) | [../supply-chain.md](../supply-chain.md) |
 
-This file is the synthesis only: it carries ids, verdicts, dispositions and commits, and it points at those records for the arguments. It does not restate them. When I last looked, four of the five records above existed beside this file and `a1-round4-correctness.md` did not yet (verified by `ls`; it is written by a separate task, and its link will not resolve until it lands).
+This file is the synthesis only: it carries ids, verdicts, dispositions and commits, and it points at those records for the arguments. It does not restate them. All five records above exist beside this file (verified by `ls` at `2f180d5`; they were written by separate tasks in parallel, so an earlier draft of this sentence, saying one was missing, was stale and is removed).
 
 Labels: **verified** (run, or the exact lines read, by the party named), **reported** (a record or a lens says it; the source is named), **inferred** (constructed; the basis is given). Unless a claim says otherwise it is *reported* from the lens or fix-skeptic that produced it. Four things I checked myself while writing: the earlier-record lines cited in section 3; every fix commit in section 4 exists and is an ancestor of HEAD (`git merge-base --is-ancestor`); the two rejected fix commits are not; and the counts below come from a script over the ledger, not from hand tallies.
 
