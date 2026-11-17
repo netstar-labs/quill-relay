@@ -27,7 +27,8 @@ for the deduplication and recovery paths being right, not for features. It will 
   `docs/audits/reference/untestable-without-x.md` with the reasoning.
 - **Nothing insecure ships.** There is no exported authenticator that trusts a header, a loopback address or
   nothing at all. Tests supply fakes in `_test.go` files. No daemon is built before phase 7 (decision 18).
-- Commit in small steps with Conventional Commits and `Signed-off-by`. **Do not push or create a remote** unless
+- Commit in small steps with Conventional Commits, with no `Signed-off-by` trailer and no attribution lines (the early
+  stage 1 commits carry `Signed-off-by` and stay as they are). **Do not push or create a remote** unless
   asked. Tag only where the release procedure says so.
 - **Never name the reference relay** in anything you write (decision 22). If you are given read access to it,
   you may port its behavioural tests that still apply, renamed.

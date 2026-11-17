@@ -8,8 +8,9 @@ and `v0.1.5` is tagged. It follows the shape of quill's stage 2 prompt, re-cut f
 *Read first: [scope.md](scope.md) (G1–G10 and the limits), [decisions.md](decisions.md) (1 to 94),
 [protocol.md](../protocol.md), [auth-options.md](auth-options.md), and the record under `docs/audits/`:
 `passes/a1-round1/audit-findings.md` (the first pass), `passes/a1-rounds-2-and-3/audit-second-pass.md` (the second and
-third passes, the owner's decisions on them, and what is open on purpose) and `reference/benchmark-baselines.md` (the
-Linux runs), all under `docs/audits/`.*
+third passes, the owner's decisions on them, and what is open on purpose), `passes/a1-round4/a1-round4-findings.md` (the
+fourth round, W1), `decisions/stage2-owner-decisions.md` (the items held for the owner, with the owner's answers) and
+`reference/benchmark-baselines.md` (the Linux runs), all under `docs/audits/`.*
 
 The aim is a **sanity check with fresh eyes** before the repository goes public: find what the build and its first
 audit did not assert. A green gate certifies only what someone remembered to assert.
@@ -18,9 +19,19 @@ audit did not assert. A green gate certifies only what someone remembered to ass
 
 The driving session checks these and stops if one fails:
 
-- `git describe --tags` names `v0.1.5` (or a later tag the owner names at launch); the tree is clean; `hack/gate.sh`
-  is green on it, run in a fresh worktree (section 2, scratch).
-- The record exists under `docs/audits/` and every finding it calls fixed names a commit that is in the history.
+- The baseline is the tree the previous wave left on `main`, not a tag: after W1, `git describe --tags` reads
+  `v0.1.5-N`, which is expected. Check instead that the tree is clean; that every change since `v0.1.5` is accounted
+  for by the record (the previous waves' commits, each named there by its hash or by its finding id in the commit
+  subject); and that the gate is green on it (section 4, including its flake rule), run in a fresh worktree
+  (section 2, scratch). If the owner names a different commit at launch, use that one.
+- The record exists under `docs/audits/` and every finding it calls fixed is in the history: by the hash the record
+  names or, where it names none (the second and third passes), by its finding id in a commit subject. Every entry in
+  `decisions/stage2-owner-decisions.md` is either answered (with the commit that applied the answer) or listed as still
+  held. Say which wave's lenses an unanswered entry touches and ask the owner to answer it first; an entry that changes
+  a stored format, a status or a configuration rule is cheapest to answer before W2 (A6 pins formats; A5 records
+  statuses).
+- The owner has given the list of names the project never uses. It is not in the repository (it would name them), and the
+  screen in section 4 needs it; without it the screen is only heuristic, and the report says so.
 - `container system start` has been run (the apiserver is not started by default) and `container ls -a` shows
   nothing left from an earlier run.
 - The owner has supplied the remote Linux hosts (section 0a) and told you how to reach them. If they are not
@@ -35,12 +46,22 @@ session's memory entry `linux-test-box` records them.
 - **What they are.** Two Ubuntu 24.04 hosts, 2 vCPU and 4 GB each, ext4 on a provider's virtual disk, in one data
   centre, on a private network and on public addresses. One stands in for the relay's own machine, the other is the
   load driver. The owner's Mac can also be a driver across the internet (a WAN run); ask first.
-- **What is on them.** Only a Go toolchain (`~/toolchains`) and a file proxy for quill (`~/goproxy`, `~/go`), enough
-  to run `go test -race` there. Everything a run needs (binaries, keys, bindings, configurations, results) goes in
+- **What is on them.** The host that stands in for the relay's own machine has a Go toolchain (`~/toolchains`) and a file
+  proxy for quill (`~/goproxy`, `~/go`), enough to run `go test -race` there. The load-driver host has **no Go toolchain
+  and no proxy** (checked at W1): it only runs binaries cross-compiled on the Mac
+  (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`) and copied in. Everything a run needs (binaries, keys, bindings, configurations, results) goes in
   one directory per host, `~/qr-run`, and **all of it is removed when the run ends, even on failure**; the report
   lists `ls ~` on each host before and after. A run's setup is rebuilt each time from the records:
   `docs/audits/reference/benchmark-baselines.md` and the driver, `docs/audits/reference/linux-run/qrdrive.go.txt` (`qrdrive verify` checks
   that every acknowledged record is stored once, in order).
+- **Running Go on the relay-side host (the recipe that worked at W1).** Set the environment per command, not in a
+  profile: `PATH=$HOME/toolchains/<go>/bin:$PATH`, `GOPROXY=file://$HOME/goproxy,https://proxy.golang.org`,
+  `GONOSUMDB=<the owner prefix of quill's module path, as in go.mod>`, `GOFLAGS=-modcacherw`, `GOWORK=off`, and `GOCACHE`
+  and `GOMODCACHE` **inside `~/qr-run`** so that removing it removes them too. Copy the tree with
+  `git archive HEAD | ssh <host> tar -x -C ~/qr-run/src` and make one commit in the copy (`git init -q`, then a commit
+  with `-c user.name=x -c user.email=x@example.invalid`): `hack/gate.sh` and its tidy check need a repository.
+  staticcheck, deadcode and govulncheck are fetched by `go run` and `go install` through the public proxy at the
+  versions the CI workflow pins.
 - **Allowed.** Building and running the release binaries; `setcap cap_net_bind_service` on a copy of the relay
   binary (to listen on 443); `iptables` or `tc` rules for a fault, removed afterwards; opening the relay's port in
   `ufw` for the driver's address only, removed afterwards; `sudo reboot`; stopping the relay with SIGTERM or `kill -9`.
@@ -54,7 +75,10 @@ session's memory entry `linux-test-box` records them.
   matters.
 - **Lessons already paid for.** `enrol bind` needs `-init` the first time; keys are made on the driver host with
   `keygen -pin PIN -relay URL`; after a restart the relay may take tens of seconds to listen on a multi-gigabyte
-  topic (it rebuilds the stream table), so wait for the port before the first request; the bash on the Mac is 3.2.
+  topic (it rebuilds the stream table), so wait for the port before the first request; the bash on the Mac is 3.2,
+  macOS has no `timeout` command (use `go test -timeout`, or a small signal helper), the Mac's login shell is zsh, so
+  quote globs (`--include='*.go'`), and a `&` inside a command that is itself backgrounded returns at once: poll with
+  `pgrep`.
 
 ## 1. What runs, and in what order
 
@@ -71,14 +95,15 @@ its result before the next starts, so later passes read the code the earlier fix
 | W6 | **A7** gap audit | After L1 to L3b, when the yardstick has the most commitments to check. |
 | W7 | **A1** diff-scoped, **A4** refreshed, **L4** release rehearsal, a completeness critic | The pre-flight for the tag. |
 
-**Weight.** Spend most on A3, A5, A6 and L3b (build-prompt.md, stage 2). A1 round 2's simplify and dedup lenses and
+**Weight.** Spend most on A3, A5, A6 and L3b (build-prompt.md, stage 2). A1's simplify and dedup lenses and
 L1's comment lenses get one auditor each and no more.
 
 **L3 is narrow.** L3 exercises a program against real external systems. The relay calls no third-party service; its
 only external system is the network between hosts. L3 here is one lens: the real client, shipper and CLI against a
 relay on another machine, which the owner has supplied (section 0a).
 
-**Already done before this stage: build on it, do not repeat it.** The A1 audit three times; the Linux baseline on a
+**Already done before this stage: build on it, do not repeat it.** The A1 audit four times (the first pass, the
+second, the third, and W1's round 4); the Linux baseline on a
 real disk, 17 network runs with zero loss (including process kills, a partition, a reboot and a clean power-off),
 a WAN run from the owner's Mac, an abrupt kernel stop under load, and the S1 latency A/B, all in
 `benchmark-baselines.md`; and 18 fuzz targets (the original eight and ten added by the third pass). So:
@@ -112,18 +137,24 @@ is not evidence that the code does what it says.
   handle in `.github/CODEOWNERS`, which GitHub needs.
 - Never push, never create or move a git tag, never touch any directory outside the repository, the scratch
   directory and the remote hosts' `~/qr-run` (section 0a). Commits follow the repository's own convention: no
-  `Signed-off-by` trailer, no attribution lines, the identity the repository already uses (`git log` shows it).
+  `Signed-off-by` trailer, no attribution lines, the identity the repository already uses (`git log` shows it). History
+  before `v0.1.5` carries `Signed-off-by` on 33 commits and attribution trailers on four; it stays as it is (A4-7).
 - **Scratch is `docs/_scratch/`** (gitignored). Throwaway programs and reproductions go under
   `docs/_scratch/<your-label>/`, against a COPY made only with
   `git archive HEAD | tar -x -C docs/_scratch/<your-label>/src`, followed by `git init -q` and one commit **inside the
-  copy**. Never `cp -R` the repository or a worktree: a copied worktree's `.git` file points back at the real
+  copy**. For a **blind** lens the copy is made with `git archive HEAD -- . ':(exclude)docs/audits' | tar -x ...`, so the
+  earlier results are not in it. List only your own label directory under `docs/_scratch/`, never its parent: other
+  agents' work and the owner's drafts are there. Never `cp -R` the repository or a worktree: a copied worktree's `.git` file points back at the real
   repository. Because scratch is inside the repository, a git command run in a copy that has no `.git` of its own
   would act on the real repository: before any git command in scratch, run `git rev-parse --show-toplevel` and
   confirm it prints the copy's own path, never the repository's. Never edit the repository unless your task says
   you are a writer in your own worktree.
 - **The gate runs in a fresh worktree, never in the checkout that holds scratch.** `hack/gate.sh` walks the whole
   tree with `gofmt -l .` and a `grep -r` for `InsecureSkipVerify`, so a mutant or a probe left in scratch (or another
-  worktree under a dot directory) fails it. A fresh worktree has no scratch.
+  worktree under a dot directory) fails it. A fresh worktree has no scratch. It does carry a copy of `docs/audits`, so
+  **remove every gate worktree before a blind lens starts.**
+- **Concurrency.** Run at most six lenses at once on the Mac (batch the rest): twelve exhausted its ephemeral ports and
+  failed timing-sensitive tests at W1, and the load makes every "fails once" claim harder to read.
 - **Containers.** Apple's `container` CLI runs linux/arm64 containers. Cross-compile on the host
   (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`), run the binary in the container, and do not build inside it. Name every
   container for your run and **remove every one you create, even on failure**; your report lists the `container ls -a`
@@ -150,7 +181,7 @@ Every audit pass has the same shape; only the lenses differ.
 1. **Audit.** Several report-only auditors run concurrently, one per lens. Where a lens is *blind* (the default for
    A1, A3 and the A5 enumeration), the auditor is told:
 
-   > You are an independent auditor with fresh eyes. Do NOT read anything under docs/audits/, nor tag messages, nor git log messages about earlier audits: those are earlier results, and the value of this pass is that you reach conclusions on your own. docs/design/ (the spec), the other docs and the code are yours to read. Report-only: you edit nothing in the repository.
+   > You are an independent auditor with fresh eyes. Do NOT read anything under docs/audits/, nor docs/_scratch/ other than your own label directory, nor tag messages, nor git log messages about earlier audits (use git log only with a path filter): those are earlier results, and the value of this pass is that you reach conclusions on your own. When you search with grep -r or find, exclude docs/audits and docs/_scratch. docs/design/ (the spec), the other docs and the code are yours to read. Report-only: you edit nothing in the repository.
 
    Lenses marked *not blind* read the earlier records because their job needs a baseline or a yardstick.
 2. **The finding form.**
@@ -159,7 +190,9 @@ Every audit pass has the same shape; only the lenses differ.
 
 3. **Triage.** One agent merges duplicates (independent re-discovery is evidence) and compares each item with the
    record of the earlier passes: *prior-fixed* (and checks the fix is in the tree), *prior-refuted*,
-   *prior-deliberate* or *new*. Everything in the "what is open on purpose" list of `audit-second-pass.md` (items 8
+   *prior-held* (an entry of `decisions/stage2-owner-decisions.md`, answered or not: listed with the owner's answer and
+   not re-litigated; an answered entry is also checked in the tree like *prior-fixed*, and one the tree does not show
+   applied is *new*), *prior-deliberate* or *new*. Everything in the "what is open on purpose" list of `audit-second-pass.md` (items 8
    to 12 there), the live tier's flake rule (decision 84) and decisions 83 to 94 (the owner's, one of them a recorded
    rejection) is *prior-deliberate*. Items already refuted or decided are listed, not re-litigated.
 4. **Verify.** Each new item goes to independent `audit-skeptic` agents that see only the claim and the code and are
@@ -201,12 +234,25 @@ On macOS, and on Linux (the owner's host, or a container where the record says s
 - the crash suite (T6) at its full count, and the full-suite race run three times (`-count=3`);
 - the examples run, and `build/quill-relay --dev` with its checksums and SBOM;
 - the live tier at 3 and at 8 edges (T25), with no container left behind;
-- a screen of tracked files and commit messages for the names the project never uses, and for hosts, addresses and
-  personal paths.
+- a screen of tracked files and commit messages for the names the project never uses (the owner's list, section 0),
+  and for hosts, addresses and personal paths.
+
+`govulncheck` runs at the version and for the four targets the CI workflow pins (linux and darwin, amd64 and arm64).
+
+**Reading a red gate.** `hack/gate.sh` stops at its first failure, so after a red run the steps that did not run
+(staticcheck, deadcode, the fuzz targets, the tidy check) are run individually and reported; none is assumed. Two
+timing-sensitive tests flake under load on the 2-vCPU hosts and predate stage 2: `server.TestReadBounds` ("reads still
+waiting after Close") and `client.TestStreamAppend` ("deadline exceeded after 0 requests"; 4 failures in 300 runs alone,
+on the Linux host, on `v0.1.5` and on the tree after W1 alike). The rule, in the spirit of decision 84 for the live
+tier: a red step on one of these two tests is reported verbatim, then the test is run alone 50 times at the commit and
+at `v0.1.5`, interleaved, on the same host; if it fails on both at comparable rates it is a **known flake**, the gate
+is re-run, and the gate is **green if one of up to three consecutive runs passes in full** (all runs reported, red ones
+included). A failure of any other test, or of either of these at a clearly worse rate than the baseline, is red. A
+known flake is a finding for L1 and L2, never skipped, and no timeout is lengthened to hide it.
 
 ## 5. Waves and lenses
 
-### W1 — A1 round 2 with A2, then A4
+### W1 — A1 round 4 with A2, then A4 (run at the start of stage 2; the lens text below is kept as the text of record)
 
 Outputs: one synthesis and one record per dimension, and `supply-chain.md`.
 
@@ -287,7 +333,9 @@ The house A6 pass, report-only. Inventory EVERY artifact whose bytes outlive the
 
 #### `A6-skew-run` (not blind)
 
-The real run. Build all three commands from tag v0.1.0 and from HEAD. Decisions 83 to 94 changed behaviour on purpose since v0.1.0 (the `limits.concurrent` default, the bounded wait for a slot, 408 `request_timeout`, `Retry-After` handling, the shipper's resend after a relay restore): classify each divergence against them before filing it. Using only the binaries (and small throwaway programs against each version's library where the CLI cannot express it), in BOTH directions: (1) old producer, shipper and reader against a new relay, and new against old: records of every size class, a duplicate request, a gap, a 413, a consumer leased, committed and resumed; (2) a relay upgraded in place over a root the old one wrote (topic logs, checkpoints, bindings with unredeemed tokens and keys mid-rotation), then downgraded again: every mark, binding and consumer offset intact, and a retry sent before the upgrade deduplicated after it; (3) the relay killed mid-request under one version and started under the other; (4) enrolment and rotation begun under one version and finished under the other, at each step; (5) key files and tokens written by one version's CLI and used by the other; (6) the access and configuration files of each version given to the other (does the strict decoder turn a new field into a refused start, and does the documentation say what an upgrade order must be); (7) quill skew: an edge log written by a newer quill tag than the relay pins, shipped by this shipper; a local quill reader of a different quill version on the relay's logs. Report each experiment with exact commands and output. A divergence, a wrong value accepted, a crash or an undocumented incompatibility is a candidate with its reproduction.
+The real run. Build all three commands from tag v0.1.0 and from HEAD. Decisions 83 to 94 changed behaviour on purpose since v0.1.0 (the `limits.concurrent` default, the bounded wait for a slot, 408 `request_timeout`, `Retry-After` handling, the shipper's resend after a relay restore): classify each divergence against them before filing it, and against every answered entry of
+`decisions/stage2-owner-decisions.md`, which changed behaviour on purpose after `v0.1.5` (read the entries: a stored
+format, refusals and statuses, configuration rules and CLI parsing are among them). Using only the binaries (and small throwaway programs against each version's library where the CLI cannot express it), in BOTH directions: (1) old producer, shipper and reader against a new relay, and new against old: records of every size class, a duplicate request, a gap, a 413, a consumer leased, committed and resumed; (2) a relay upgraded in place over a root the old one wrote (topic logs, checkpoints, bindings with unredeemed tokens and keys mid-rotation), then downgraded again: every mark, binding and consumer offset intact, and a retry sent before the upgrade deduplicated after it; (3) the relay killed mid-request under one version and started under the other; (4) enrolment and rotation begun under one version and finished under the other, at each step; (5) key files and tokens written by one version's CLI and used by the other; (6) the access and configuration files of each version given to the other (does the strict decoder turn a new field into a refused start, and does the documentation say what an upgrade order must be); (7) quill skew: an edge log written by a newer quill tag than the relay pins, shipped by this shipper; a local quill reader of a different quill version on the relay's logs. Report each experiment with exact commands and output. A divergence, a wrong value accepted, a crash or an undocumented incompatibility is a candidate with its reproduction.
 
 `hack/skew.sh <refA> <refB>` is then written from the experiments that can be automated, exits nonzero with the
 evidence on any divergence, and is reviewed by an agent that must see it fail under an injected format change.
@@ -412,6 +460,6 @@ the gate, and is reviewed by a separate agent that must see it **fail** when a f
 ## 8. What to hand back
 
 After each wave: the findings by verdict for each pass; what was fixed, with its fix-skeptic outcome and commit; what
-was held, with the recommended answer for each; the gate's result on each platform it ran on; the containers created
-and removed; and anything in this prompt that proved wrong. After W7, also: the release rehearsal's result, the
+was held, with the recommended answer for each; the gate's result on each platform it ran on, every run including the
+red ones and the flake accounting of section 4; the containers created and removed; and anything in this prompt that proved wrong. After W7, also: the release rehearsal's result, the
 public-flip checklist, the critic's list of what is missing, and a one-page `summary.md`.
