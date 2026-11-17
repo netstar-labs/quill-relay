@@ -43,7 +43,7 @@ type File struct {
 	StreamsPerPrincipal int      `json:"streams_per_principal" doc:"Streams remembered per principal and topic (1024). It changes only at a restart."`
 	StreamIdle          Duration `json:"stream_idle" doc:"How long a stream must be unused before a new stream may take its place in a full table (1h). It changes only at a restart."`
 	StreamTTL           Duration `json:"stream_ttl" doc:"How long an unused stream is remembered (168h). A retry that arrives later is stored again. It changes only at a restart."`
-	CheckpointInterval  Duration `json:"checkpoint_interval" doc:"The longest a topic's stream table goes without a checkpoint while it changes (10s). It changes only at a restart."`
+	CheckpointInterval  Duration `json:"checkpoint_interval" doc:"The longest a topic's stream table goes without a checkpoint while it changes (10s). At least 1ms; a smaller value is refused at start and under -check. It changes only at a restart."`
 	KeyGrace            Duration `json:"key_grace" doc:"How long a client's old key works after the client rotated to a new one (24h). It changes only at a restart."`
 	LogLevel            string   `json:"log_level" doc:"debug, info, warn or error (info)."`
 }

@@ -462,6 +462,28 @@ func TestCheckReportsWhatNewDoes(t *testing.T) {
 	}
 }
 
+// A checkpoint interval under a millisecond makes the checkpointer tick without
+// pause and spin a core on an idle relay: Check, New and a reload (all one
+// validation) refuse it, and take the floor itself and the default (zero).
+func TestCheckpointIntervalHasAFloor(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []time.Duration{time.Nanosecond, 10 * time.Nanosecond, 999 * time.Microsecond, time.Millisecond - 1} {
+		cfg := Config{Root: root, CheckpointInterval: d}
+		if err := Check(cfg); !errors.Is(err, ErrConfig) {
+			t.Errorf("Check with a checkpoint interval of %v: %v", d, err)
+		}
+		cfg.Authenticator, cfg.Authorizer = headerAuth{}, allowAll{}
+		if _, err := New(cfg); !errors.Is(err, ErrConfig) {
+			t.Errorf("New with a checkpoint interval of %v: %v", d, err)
+		}
+	}
+	for _, d := range []time.Duration{0, time.Millisecond, 2 * time.Millisecond, DefaultCheckpointInterval} {
+		if err := Check(Config{Root: root, CheckpointInterval: d}); err != nil {
+			t.Errorf("Check with a checkpoint interval of %v: %v", d, err)
+		}
+	}
+}
+
 type fakeClock struct {
 	mu  sync.Mutex
 	now int64

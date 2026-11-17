@@ -44,6 +44,11 @@ const (
 	DefaultCheckpointInterval  = 10 * time.Second
 )
 
+// minCheckpointInterval is the shortest CheckpointInterval that is accepted: a
+// value below it makes the checkpointer tick without pause and spin a core on
+// an idle relay.
+const minCheckpointInterval = time.Millisecond
+
 // stateDir is the directory under Root that holds the relay's own files. No
 // topic can have this name: a name has no dot.
 const stateDir = keys.StateDir
@@ -76,7 +81,8 @@ type Config struct {
 	// that arrives later is stored again.
 	StreamTTL time.Duration
 	// CheckpointInterval is the longest a topic's stream table goes without
-	// being checkpointed while it changes (10 s).
+	// being checkpointed while it changes (10 s). A value above zero and under
+	// one millisecond is refused.
 	CheckpointInterval time.Duration
 	// Authenticator names the principal of each request and Authorizer says
 	// what it may do. New refuses a nil value for either, and an Authenticator
@@ -184,6 +190,9 @@ func (c *Config) validate(auth bool) error {
 	}
 	if c.StreamsPerPrincipal < 0 || c.StreamIdle < 0 || c.StreamTTL < 0 || c.CheckpointInterval < 0 {
 		return badConfig("a count or duration is negative")
+	}
+	if c.CheckpointInterval > 0 && c.CheckpointInterval < minCheckpointInterval {
+		return badConfig("checkpoint_interval %v is under the floor of %v", c.CheckpointInterval, minCheckpointInterval)
 	}
 	return validTopics(c.Topics)
 }
