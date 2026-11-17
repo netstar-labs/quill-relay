@@ -406,6 +406,10 @@ In two steps, far enough apart for every client to have made at least one reques
 2. Set `key` to the new key file, remove `next_key`, and send `SIGHUP`. Clients accept the new key, and drop
    the old one on their first request.
 
+A relay that is moved to a key it had not announced as `next_key` is not refused, since that may be deliberate,
+but a `SIGHUP` that does it logs a warning and its summary line carries `key_announced=false`. The relay
+remembers what it announced only while it runs and from the file at its start.
+
 A client that made no request between the two steps no longer accepts the relay. Give it the new key by hand
 (make its key file again with `keygen -pin`, and bind it) or enrol it again.
 

@@ -118,6 +118,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 		return fail("the relay's keys", err)
 	}
 	defer auth.Close()
+	announced := nextPin(cfg.NextKey)
 	rules, err := server.LoadRules(cfg.Access)
 	if err != nil {
 		return fail("the access file", err)
@@ -205,7 +206,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 			reloading = make(chan struct{})
 			go func(done chan struct{}) {
 				defer close(done)
-				reload(logger, *path, cfg, s, auth, rules, quillLogger, setLevel)
+				reload(logger, *path, cfg, s, auth, &announced, rules, quillLogger, setLevel)
 			}(reloading)
 		}
 	}
@@ -242,8 +243,9 @@ func checkFiles(cfg *config.File, logger, quillLogger *slog.Logger) (keys.ID, er
 // restart. The access rules, the keys, and the topics together with the limits
 // stand alone: one that cannot be applied is logged and leaves that part as it
 // was. The topics and the limits are one part, so neither changes if either
-// cannot be applied.
-func reload(logger *slog.Logger, path string, was *config.File, s *server.Server, keys *server.Keys, rules *server.Rules, quillLogger *slog.Logger, setLevel func(*config.File)) {
+// cannot be applied. announced is the pin of the next key the clients were last
+// told, "" for none: it is kept between reloads.
+func reload(logger *slog.Logger, path string, was *config.File, s *server.Server, auth *server.Keys, announced *string, rules *server.Rules, quillLogger *slog.Logger, setLevel func(*config.File)) {
 	cfg, err := config.Load(path)
 	if err != nil {
 		logger.Error("reload: the configuration cannot be used; nothing changed", "err", err)
@@ -261,9 +263,35 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 		}
 	}
 	step("the access rules were", rules.Reload())
-	step("the relay's keys were", keys.Rekey(cfg.Key, cfg.NextKey))
+	pinWas := auth.Pin()
+	rekeyed := auth.Rekey(cfg.Key, cfg.NextKey)
+	step("the relay's keys were", rekeyed)
+	summary := []any{"complete", nil, "topics", len(cfg.Topics), "key", auth.Pin()}
+	if rekeyed == nil {
+		if pin := auth.Pin(); pin != pinWas && pin != *announced {
+			// Not refused: a swap after a compromise is deliberate. But it is not the
+			// planned step, and the operator should hear what it costs.
+			logger.Warn("reload: the relay's key changed to a key that was not announced as next_key first; a client that has made no request since holds only the old key and will not accept the relay until it is given the new one",
+				"was", pinWas, "now", pin)
+			summary = append(summary, "key_announced", false)
+		}
+		*announced = nextPin(cfg.NextKey)
+	}
 	step("the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
-	logger.Info("reloaded", "complete", !failed, "topics", len(cfg.Topics), "key", keys.Pin())
+	summary[1] = !failed
+	logger.Info("reloaded", summary...)
+}
+
+// nextPin returns the pin of the key in file, "" if file is empty or cannot be read.
+func nextPin(file string) string {
+	if file == "" {
+		return ""
+	}
+	f, err := keys.Load(file)
+	if err != nil {
+		return ""
+	}
+	return keys.IDOf(f.Key).String()
 }
 
 // setting is one setting that differs between the file the relay started with and the file now.

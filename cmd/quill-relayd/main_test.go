@@ -302,3 +302,63 @@ func TestAReloadNamesEverySettingThatChangesOnlyAtARestart(t *testing.T) {
 		t.Errorf("reported %v", got)
 	}
 }
+
+// Moving the relay's key is two steps, the first of which announces the new key
+// (docs/userguide.md). A reload that moves to a key that was not announced first
+// is not refused, since it may be deliberate, but it must not look like the
+// planned step: it warns that clients holding only the old key will not accept
+// the relay, and its summary says so.
+func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
+	const topics = `"topics":{"events":{"retention":"-1s"}}`
+	const warning = "was not announced as next_key"
+	reloaded := func(d *daemon, want string) string {
+		t.Helper()
+		d.log.Reset()
+		d.signals <- syscall.SIGHUP
+		d.wait(want)
+		return d.log.String()
+	}
+	t.Run("a swap in one step", func(t *testing.T) {
+		s := newSite(t)
+		d := s.start()
+		d.wait("serving")
+		s.relay = keystest.NewRelay(t.TempDir())
+		s.write(topics)
+		log := reloaded(d, "reloaded complete=true")
+		if !strings.Contains(log, "level=WARN") || !strings.Contains(log, warning) || !strings.Contains(log, "key_announced=false") || !strings.Contains(log, "key="+s.relay.Pin.String()) {
+			t.Fatalf("a key that was not announced:\n%s", log)
+		}
+	})
+	t.Run("the two steps", func(t *testing.T) {
+		s := newSite(t)
+		d := s.start()
+		d.wait("serving")
+		next := keystest.NewRelay(t.TempDir())
+		s.write(fmt.Sprintf(`%s,"next_key":%q`, topics, next.KeyFile))
+		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) {
+			t.Fatalf("announcing the next key warns:\n%s", log)
+		}
+		s.relay = next
+		s.write(topics)
+		log := reloaded(d, "reloaded complete=true")
+		if strings.Contains(log, warning) || strings.Contains(log, "key_announced") || !strings.Contains(log, "key="+next.Pin.String()) {
+			t.Fatalf("moving to the key that was announced:\n%s", log)
+		}
+		// A reload that changes no key says nothing about keys.
+		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) {
+			t.Fatalf("a reload with the same key warns:\n%s", log)
+		}
+	})
+	t.Run("the next key was in the file at the start", func(t *testing.T) {
+		s := newSite(t)
+		next := keystest.NewRelay(t.TempDir())
+		s.write(fmt.Sprintf(`%s,"next_key":%q`, topics, next.KeyFile))
+		d := s.start()
+		d.wait("serving")
+		s.relay = next
+		s.write(topics)
+		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) {
+			t.Fatalf("moving to the key that was announced before the start:\n%s", log)
+		}
+	})
+}
