@@ -4,6 +4,8 @@ on: { pull_request: { types: [opened, edited, synchronize] } }
 permissions: {}
 jobs:
   pr-issue-link:
+    # Dependency-update PRs (the dependabot configuration) close no issue.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - env:

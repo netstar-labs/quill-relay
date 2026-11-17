@@ -67,8 +67,17 @@ jobs:
       - name: no unmarked TLS exception
         run: "! grep -rnE --include='*.go' 'InsecureSkipVerify[[:space:]]*(:|=[^=])' . | grep -v 'tls-exception: #[0-9][0-9]*'"
       # Reachable vulnerabilities fail the job. The Go patch level comes from go.mod's
-      # toolchain line; raise it when this reports a fix.
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      # toolchain line; raise it when this reports a fix. govulncheck scans the build for
+      # the GOOS and GOARCH it runs under, so it runs once for each target build/quill-relay
+      # ships. It is installed first, for the runner: `go run` with GOOS=darwin would build
+      # a binary this runner cannot execute.
+      - name: govulncheck, every shipped target
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            echo "== $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" "$RUNNER_TEMP/bin/govulncheck" ./...
+          done
 
   # The one check name the branch-protection ruleset requires. `if: always()` keeps it
   # from being skipped (a skipped required check counts as passed) when a job fails, and

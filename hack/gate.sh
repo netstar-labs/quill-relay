@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The commit gate: one command, run before every commit. CI runs the same checks as
 # separate steps; keep the tool pins below in step with .github/workflows/ci.yml.
-# CI also runs govulncheck, which the gate does not: it reads a live vulnerability
-# database, so it can go red with no change in the repository, and a commit gate must not.
+# CI also runs govulncheck, for every shipped target, which the gate does not: it reads a
+# live vulnerability database, so it can go red with no change in the repository, and a
+# commit gate must not.
 #
 # Fail-closed: a tool that is missing or a step that cannot run is red, never a skip.
 set -euo pipefail
