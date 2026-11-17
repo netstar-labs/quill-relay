@@ -159,6 +159,11 @@ func (s *Server) handleRotate(c *call) error {
 	}
 	secret, err := s.auth.store.Issue(c.principal, "rotation of "+old.String(), rotateTTL, &old)
 	switch {
+	case errors.Is(err, keys.ErrRefused):
+		// A key that is retiring, or has retired, does not start a rotation.
+		refused := refuse(http.StatusForbidden, wire.CodeEnrolRefused, "rotation refused")
+		refused.cause = errors.New("key " + old.String() + " is not a key that can be rotated")
+		return refused
 	case errors.Is(err, keys.ErrFull):
 		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "%v", err)
 	case err != nil:

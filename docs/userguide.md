@@ -404,6 +404,9 @@ The client makes a new key, the relay binds it to the same principal, and the ol
 grace period (`key_grace`, 24 hours). **Programs still running with the old key must be restarted within the
 grace period.** If the command is interrupted, run it again: it finishes what it began.
 
+A key that a rotation has retired works for the grace period and no longer than that: it cannot start another
+rotation (the relay answers 403 `enrol_refused`) and cannot be bound again by redeeming a rotation secret.
+
 ### Changing the relay's key
 
 In two steps, far enough apart for every client to have made at least one request in between:

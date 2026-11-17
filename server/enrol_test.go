@@ -537,3 +537,31 @@ func TestTheEnrolmentRateLimit(t *testing.T) {
 		t.Fatal("the next minute did not start afresh")
 	}
 }
+
+// A key that a rotation has retired is still bound during its grace, and still
+// may not start a rotation of its own: it is refused as an enrolment is, with
+// nothing issued, so that retiring it ends what it can do (decision 68).
+func TestAKeyInItsGraceCannotStartARotation(t *testing.T) {
+	k := startKeyed(t, `{"edge-07":`+everything+`}`, roomy) // grace: one hour
+	path, _ := k.client("edge-07")
+	oldCert := certOf(t, path)
+	if err := client.Rotate(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	k.clock.Advance(1800)
+	old := k.http(oldCert, false)
+	if status, _, _ := k.call(old, "GET", base+"/head", nil); status != 200 {
+		t.Fatalf("the retiring key inside its grace: %d", status)
+	}
+	status, _, answer := k.call(old, "POST", "/v1/keys/rotate", nil)
+	if e, _ := wire.DecodeError(answer); status != 403 || e.Code != wire.CodeEnrolRefused {
+		t.Fatalf("a retiring key starting a rotation: %d %s", status, answer)
+	}
+	if _, tokens, _ := k.operator().List(); len(tokens) != 0 {
+		t.Fatalf("the refused rotation left %d tokens", len(tokens))
+	}
+	// The key that replaced it can.
+	if status, _, _ := k.call(k.http(certOf(t, path), false), "POST", "/v1/keys/rotate", nil); status != 200 {
+		t.Fatalf("the successor starting a rotation: %d", status)
+	}
+}

@@ -375,6 +375,12 @@ the same principal and sets the key that asked for the rotation to expire `grace
 lasts five minutes; asking again replaces it. A principal that already has eight keys, retired ones included,
 gets 429 `principal_busy` until one expires.
 
+Only a key that is bound and has no end can start a rotation. A key that a rotation has already retired, still
+working in its grace period, gets 403 `enrol_refused` and no secret. At `POST /v1/enrol` a rotation secret is
+refused, with the same code, when it is redeemed over a connection made with the very key it would retire, or when
+that key has expired by then; the secret is not spent. The retired key therefore ends at its time, and neither
+asks for a successor nor binds itself again (decision 68).
+
 A principal may start at most six rotations a minute, counted in whole minutes and by principal, not by source
 address, and counting a call whether or not it then succeeds. The seventh call in a minute gets 429
 `rate_limited` with `Retry-After`, the seconds to the next minute (decision 83, F31).
@@ -515,7 +521,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 400 | `malformed` | A body or request that does not decode or breaks a rule above | Permanent |
 | 401 | `unauthenticated` | No accepted credential | Permanent |
 | 403 | `forbidden` | The principal may not do this | Permanent |
-| 403 | `enrol_refused` | A token that cannot be redeemed, for whatever reason | Permanent; a new token is needed |
+| 403 | `enrol_refused` | A token that cannot be redeemed, for whatever reason, a rotation secret redeemed by the key it retires or after that key expired, or a key that is retiring or retired asking to rotate | Permanent; a new token is needed |
 | 404 | `unknown_topic`, `unknown_consumer` | No such topic, or no such consumer | Permanent |
 | 404 | `unknown_route` | No such path | Permanent |
 | 405 | `method_not_allowed` | The path exists, for another method; `Allow` names it | Permanent |
@@ -611,3 +617,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-13 | Phase 4. Reading and Consumers specified: the read parameters, the JSON bodies, the `Relay-Lease` header. Code added: `consumer_ahead` |
 | 2026-11-13 | Phase 5. Streams and reset specified: `?id=`, `last_sum`, the reset body and its refusals |
 | 2026-11-17 | Checkpoint version 2 (owner's approval of A1-17): each stream ends with `last_used`, the time a request last named it, so that a stream retried only with records already stored keeps its place after a restart. Version 1 files are still read, with `last_used` equal to `last_seen`; a relay that knows only version 1 ignores a version 2 file and folds the log. Only the checkpoint file changed; the wire, envelope and the other files are as they were |
+| 2026-11-17 | Text only, no byte changed (owner's approval of A1-11): `POST /v1/keys/rotate` from a key that is retiring or has retired, and a rotation secret redeemed at `POST /v1/enrol` by the key it retires or after that key expired, are 403 `enrol_refused`; a code and status already in the table |

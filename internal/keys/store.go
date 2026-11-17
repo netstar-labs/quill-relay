@@ -351,7 +351,9 @@ func checkBy(by string) error {
 // Issue adds a token for principal that expires after ttl and returns its
 // secret, which is stored nowhere. by names who issued it. If retires is not
 // nil the token is a rotation: redeeming it retires that key, and it replaces
-// any rotation token the principal already has.
+// any rotation token the principal already has. Only a key that is bound and
+// has no end can start a rotation: one that is already retiring, or has
+// retired, is ErrRefused and nothing is written.
 func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Secret, error) {
 	if !codec.ValidName(principal) {
 		return Secret{}, fmt.Errorf("principal %q: %s", principal, codec.NameRule())
@@ -374,6 +376,9 @@ func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Sec
 	}
 	err = s.change(func(d *stored, now time.Time) error {
 		if retires != nil {
+			if !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *retires && b.Expires == 0 }) {
+				return ErrRefused
+			}
 			d.Tokens = slices.DeleteFunc(d.Tokens, func(t Pending) bool { return t.Retires != nil && t.Principal == principal })
 			held := 0
 			for _, b := range d.Bindings {
@@ -412,6 +417,11 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 			}
 		}
 		if at < 0 || slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == key && !expired(b.Expires, now) }) {
+			return ErrRefused
+		}
+		// A rotation retires a key that is still bound, and never the key that
+		// redeems it: otherwise a key that has run out would bind itself again.
+		if r := d.Tokens[at].Retires; r != nil && (key == *r || !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *r && !expired(b.Expires, now) })) {
 			return ErrRefused
 		}
 		d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Key == key }) // an expired link that this key was
