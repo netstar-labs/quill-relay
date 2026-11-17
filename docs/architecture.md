@@ -75,8 +75,11 @@ while the requests already queued behind it append too; then they all ask for th
 reason the relay sets quill's inline flush threshold to a fixed 8 MiB, twice the default body limit and not
 derived from `limits.body_bytes`, so that normally no append does an fsync of its own while holding the topic's
 lock. One default-sized request stays below it; several queued requests, or a `body_bytes` of 8 MiB or more,
-can still reach it. An operator who raises `body_bytes` should set the topic's `FlushBytes` above the largest
-request plus whatever is queued behind it. The effect is measured in
+can still reach it, and quill then flushes inline under the lock, which costs latency and not correctness or
+durability. The daemon's configuration has no field for the threshold, so an operator of `quill-relayd` should
+keep `limits.body_bytes` below 8 MiB. A program that embeds the server package can set `FlushBytes` on the
+topic's quill configuration, and should set it above the largest request plus whatever is queued behind it.
+The effect is measured in
 [benchmark-baselines.md](audits/reference/benchmark-baselines.md).
 
 **When storage fails.** A failed flush leaves the log in a state quill will not continue from. The relay

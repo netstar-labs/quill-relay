@@ -232,8 +232,10 @@ that is not sure which shipper it runs can say so without a toolchain.
   below what the relay takes. A record that is too large gets a 413 as a request of its own, which is permanent:
   the shipper stops with an error that names the record's sequence and size (`quill-ship run` exits 1) and
   ships nothing after it. It does not skip the record, because that would lose it silently. To recover, raise
-  `limits.body_bytes` on the relay (see the note on `FlushBytes` in [architecture.md](architecture.md) before
-  going to 8 MiB or more), send the relay `SIGHUP` so that it takes the new limit, and start the shipper again.
+  `limits.body_bytes` on the relay, but keep it below 8 MiB: the daemon cannot raise its fixed inline flush
+  threshold (see [architecture.md](architecture.md)), and from 8 MiB a request can make quill fsync under the
+  topic's lock, which costs latency and not correctness. Send the relay `SIGHUP` so that it takes the new limit,
+  and start the shipper again.
   A proxy in front of the relay can give the same 413 from its own limit; raise that one instead.
 
 ### When an edge log is restored from a backup
