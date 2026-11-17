@@ -129,6 +129,11 @@ func (l *Limits) withDefaults() error {
 	l.ReadTimeout = cmp.Or(l.ReadTimeout, DefaultReadTimeout)
 	l.WriteTimeout = cmp.Or(l.WriteTimeout, DefaultWriteTimeout)
 	l.IdleTimeout = cmp.Or(l.IdleTimeout, DefaultIdleTimeout)
+	// A long poll that is still waiting when the write deadline passes is cut off
+	// with no answer, so the wait must end first.
+	if l.Wait >= l.WriteTimeout {
+		return badConfig("limits.wait (%v) must be shorter than limits.write_timeout (%v): a longer poll would be cut off with no answer", l.Wait, l.WriteTimeout)
+	}
 	return nil
 }
 

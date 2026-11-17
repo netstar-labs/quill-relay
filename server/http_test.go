@@ -636,7 +636,7 @@ func TestAnIdleConnectionIsCutOff(t *testing.T) {
 func TestAResponseThatIsLateIsCutOff(t *testing.T) {
 	held := &heldLog{entered: make(chan struct{}, 4), release: make(chan struct{})}
 	cfg := testConfig(t)
-	cfg.Limits = Limits{WriteTimeout: 200 * time.Millisecond}
+	cfg.Limits = Limits{WriteTimeout: 200 * time.Millisecond, Wait: 100 * time.Millisecond}
 	cfg.open = func(c quill.Config) (topicLog, error) {
 		l, err := openQuill(c)
 		held.topicLog = l

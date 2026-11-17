@@ -76,7 +76,7 @@ type Limits struct {
 	EnrolAttemptsPerAddress int      `json:"enrol_attempts_per_address" doc:"Enrolment attempts a minute from one source address (5)."`
 	ReadRecords             int      `json:"read_records" doc:"The most records in one read (10000)."`
 	ReadBytes               int      `json:"read_bytes" doc:"The size a read's answer stays within, except that its first record is always returned (4 MiB)."`
-	Wait                    Duration `json:"wait" doc:"The longest a read waits for records (30s)."`
+	Wait                    Duration `json:"wait" doc:"The longest a read waits for records (30s). It must be shorter than limits.write_timeout; a reload that raises it past the write timeout that is running is refused."`
 	Waiting                 int      `json:"waiting" doc:"Reads waiting for records at once (256)."`
 	WaitingPerPrincipal     int      `json:"waiting_per_principal" doc:"Reads of one principal waiting at once (16)."`
 	Lease                   Duration `json:"lease" doc:"How long a consumer lease lasts after the last request under it (30s)."`
@@ -84,7 +84,7 @@ type Limits struct {
 	ConsumersPerTopic       int      `json:"consumers_per_topic" doc:"Consumer names on one topic, a deleted consumer's name included (1024)."`
 	HeaderTimeout           Duration `json:"header_timeout" doc:"To read a request's headers (10s). It changes only at a restart."`
 	ReadTimeout             Duration `json:"read_timeout" doc:"To read a whole request (2m). It changes only at a restart."`
-	WriteTimeout            Duration `json:"write_timeout" doc:"To write an answer (2m30s). It changes only at a restart."`
+	WriteTimeout            Duration `json:"write_timeout" doc:"To write an answer (2m30s). It must be longer than limits.wait, or a long read is cut off with no answer; the relay refuses a configuration where it is not. It changes only at a restart."`
 	IdleTimeout             Duration `json:"idle_timeout" doc:"A kept-alive connection with no request (5m). It changes only at a restart."`
 }
 

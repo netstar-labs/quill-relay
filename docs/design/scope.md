@@ -134,7 +134,7 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | Streams per principal and topic | 1024 (a principal can hold that many on each topic). When full, the least recently used stream idle for at least 1 h is evicted; if none is, the new stream is refused with 503 and `Retry-After` (decision 14) |
 | `StreamTTL` | 7 days idle |
 | Lease | 30 s, renewed by any read or commit on it |
-| Server timeouts | header 10 s, read 2 min, write 2 min 30 s, fixed (it does not follow `wait`), idle 5 min |
+| Server timeouts | header 10 s, read 2 min, write 2 min 30 s, fixed (it does not follow `wait`, and the relay refuses a `wait` that is not shorter than it), idle 5 min |
 
 ## Scale target (decision 19, accepted 2026-11-13)
 

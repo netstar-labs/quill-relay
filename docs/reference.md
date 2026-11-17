@@ -332,7 +332,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.enrol_attempts_per_address` | integer | Enrolment attempts a minute from one source address (5). |
 | `limits.read_records` | integer | The most records in one read (10000). |
 | `limits.read_bytes` | integer | The size a read's answer stays within, except that its first record is always returned (4 MiB). |
-| `limits.wait` | duration | The longest a read waits for records (30s). |
+| `limits.wait` | duration | The longest a read waits for records (30s). It must be shorter than limits.write_timeout; a reload that raises it past the write timeout that is running is refused. |
 | `limits.waiting` | integer | Reads waiting for records at once (256). |
 | `limits.waiting_per_principal` | integer | Reads of one principal waiting at once (16). |
 | `limits.lease` | duration | How long a consumer lease lasts after the last request under it (30s). |
@@ -340,7 +340,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.consumers_per_topic` | integer | Consumer names on one topic, a deleted consumer's name included (1024). |
 | `limits.header_timeout` | duration | To read a request's headers (10s). It changes only at a restart. |
 | `limits.read_timeout` | duration | To read a whole request (2m). It changes only at a restart. |
-| `limits.write_timeout` | duration | To write an answer (2m30s). It changes only at a restart. |
+| `limits.write_timeout` | duration | To write an answer (2m30s). It must be longer than limits.wait, or a long read is cut off with no answer; the relay refuses a configuration where it is not. It changes only at a restart. |
 | `limits.idle_timeout` | duration | A kept-alive connection with no request (5m). It changes only at a restart. |
 | `streams_per_principal` | integer | Streams remembered per principal and topic (1024). It changes only at a restart. |
 | `stream_idle` | duration | How long a stream must be unused before a new stream may take its place in a full table (1h). It changes only at a restart. |

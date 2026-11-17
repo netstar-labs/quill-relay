@@ -328,6 +328,11 @@ topics and the limits are one part, not two: if a new topic cannot be opened or 
 topics nor the limits change until the file is fixed. A removed topic stops being served and its files stay on disk; declaring it again brings back its
 records, its consumers and what the relay knew of its streams.
 
+`limits.wait` must be shorter than `limits.write_timeout`, or a long read would be cut off with no answer. The relay
+refuses a configuration where it is not, at start, under `-check` and on a reload. A reload compares a new `wait` with
+the write timeout that is running, which a reload does not change: to raise `wait` past it, raise `write_timeout` and
+restart.
+
 Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.
 
 ### Looking at it

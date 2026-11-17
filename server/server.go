@@ -259,7 +259,8 @@ func (s *Server) allTopics() []*topic {
 // its quill configuration is logged, and takes effect at the next start.
 //
 // The limits apply to requests and connections that arrive from then on. The
-// four timeouts are the exception: a listener keeps the ones it started with.
+// four timeouts are the exception: a listener keeps the ones it started with,
+// and a Wait that is not shorter than the write timeout that is running is refused.
 //
 // If anything given cannot be used, or a new topic cannot be opened, Reload
 // returns the error and nothing has changed. Once the change is made Reload
@@ -268,6 +269,11 @@ func (s *Server) allTopics() []*topic {
 func (s *Server) Reload(topics []Topic, limits Limits) error {
 	if err := limits.withDefaults(); err != nil {
 		return err
+	}
+	// The timeouts of a listener that is serving do not change, so a raised wait
+	// is held against the write timeout that is running, not the one in limits.
+	if running := s.runningWriteTimeout(); limits.Wait >= running {
+		return badConfig("limits.wait (%v) must be shorter than limits.write_timeout (%v), which is running and changes only at a restart", limits.Wait, running)
 	}
 	if err := validTopics(topics); err != nil {
 		return err
@@ -339,6 +345,18 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 		}
 	}
 	return nil
+}
+
+// runningWriteTimeout is the shortest write timeout of the listeners that are
+// serving, or the stored limits' own when none is.
+func (s *Server) runningWriteTimeout() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	running := s.limits().WriteTimeout
+	for _, srv := range s.servers {
+		running = min(running, srv.WriteTimeout)
+	}
+	return running
 }
 
 // Check reports whether New would accept cfg under the relay's own rules, apart
