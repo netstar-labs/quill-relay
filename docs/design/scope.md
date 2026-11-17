@@ -71,7 +71,7 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 | `New(Config) (*Server, error)` | Open every declared topic's quill log (the relay becomes the writer), load and rebuild stream state, refuse a nil `Authenticator` or `Authorizer` |
 | `(*Server).Handler() http.Handler` | The HTTP API, for embedding; the daemon serves it over TLS |
 | `(*Server).Close()` | Stop accepting, drain in-flight requests, release leases, write stream checkpoints, close the logs |
-| `(*Server).Stat()` | Per-topic quill stats plus per-stream high-water marks, gaps, leases and refusal counts |
+| `(*Server).Stat()` | Per-topic quill stats, stream count, eviction and expiry counts, `dedup_incomplete`, reopen state and the most recent resets, plus connections open and refusal counts by code. Per-stream marks, gaps and leases are not in it: a principal reads its own over the network |
 
 **Client (`github.com/netstar-labs/quill-relay/client`)**
 
