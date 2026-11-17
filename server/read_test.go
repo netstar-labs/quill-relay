@@ -101,6 +101,56 @@ func frames(t testing.TB, ts *httptest.Server, path, principal, lease string) (s
 
 const base = "/v1/topics/" + testTopic
 
+// T10 (G10, decision 20): the 416 row of the status table, as a client meets it.
+// A read that starts in the range the log no longer holds is refused with the
+// gap's code and the range that is gone, and nothing says to retry: the range
+// is not coming back. The records after it are read from To + 1.
+func TestAReadIntoAGapIs416WithTheRange(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Topics[0].Log = quill.Config{Retention: -1, SegmentBytes: 4096, MaxBytes: 5 * 4096}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	payload := make([]byte, 100)
+	for i := range 20 { // 2000 records of 100 bytes: the size cap deletes the oldest segments
+		body := wire.AppendRequestHeader(nil, sid(1), uint64(i)*100+1, 100)
+		for range 100 {
+			body = wire.AppendRequestRecord(body, 0, payload)
+		}
+		if a := post(t, ts, "edge", body); a.status != 200 {
+			t.Fatalf("append %d: %d %s", i, a.status, a.err.Code)
+		}
+	}
+	first := get[wire.StatResponse](t, ts, "GET", base+"/stat", "edge", "", nil).First
+	if first <= 1 {
+		t.Fatalf("the size cap deleted nothing: first retained %d", first)
+	}
+
+	for _, c := range []struct {
+		row  string
+		path string
+		from uint64 // the first sequence the answer says is gone
+	}{
+		{"a read from 1", base + "/records?from=1", 1},
+		{"a read from 1 that would wait", base + "/records?from=1&wait=1", 1},
+		{"a read at the last one deleted", base + "/records?from=" + fmt.Sprint(first-1), first - 1},
+	} {
+		status, h, out := rawCall(t, ts, "GET", c.path, "edge", "", nil)
+		e, err := wire.DecodeError(out)
+		if err != nil || status != 416 || e.Code != wire.CodeGap || e.From != c.from || e.To != first-1 ||
+			h.Get("Content-Type") != "application/json" || h.Get("Retry-After") != "" {
+			t.Errorf("%s: got %d %+v Retry-After %q (%v), want 416 %q from %d to %d with no Retry-After",
+				c.row, status, e, h.Get("Retry-After"), err, wire.CodeGap, c.from, first-1)
+		}
+	}
+	// The refusals are counted under the gap's code, and a read from To + 1 is answered.
+	if n := s.Stat().Refusals[wire.CodeGap]; n != 3 {
+		t.Errorf("refusals[%s] = %d, want 3", wire.CodeGap, n)
+	}
+	if seqs, _ := frames(t, ts, base+"/records?from="+fmt.Sprint(first), "edge", ""); len(seqs) == 0 || seqs[0] != first {
+		t.Errorf("a read from To+1 = %v", seqs)
+	}
+}
+
 func TestReadRoutes(t *testing.T) {
 	cfg := testConfig(t)
 	s := start(t, cfg)

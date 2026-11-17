@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -580,6 +582,84 @@ func TestSlowClientsAreCutOff(t *testing.T) {
 	})
 	if st := s.Stat().Topics[testTopic]; st.Log.Head != 0 || st.Streams != 0 {
 		t.Fatalf("a cut-off request stored something: %+v", st)
+	}
+}
+
+// dialH1 opens a TLS connection that speaks HTTP/1.1, so that a server timeout
+// is seen as the server closing the connection.
+func dialH1(t *testing.T, addr string, clientTLS *tls.Config) *tls.Conn {
+	t.Helper()
+	h1 := clientTLS.Clone()
+	h1.NextProtos = []string{"http/1.1"}
+	c, err := tls.Dial("tcp", addr, h1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// T11 (G9): the idle timeout. A kept-alive connection that sends no request is
+// closed by the relay after IdleTimeout, after it has answered the one it was
+// given; the other timeouts are far longer, so only IdleTimeout can end it.
+func TestAnIdleConnectionIsCutOff(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{IdleTimeout: 200 * time.Millisecond}
+	s := start(t, cfg)
+	addr, clientTLS := serve(t, s)
+	c := dialH1(t, addr, clientTLS)
+	if _, err := c.Write([]byte("GET " + base + "/head HTTP/1.1\r\nHost: x\r\nTest-Principal: edge\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	r := bufio.NewReader(c)
+	resp, err := http.ReadResponse(r, nil)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("the request before the idle period: %v %v", resp, err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	begun := time.Now()
+	if _, err := r.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the idle connection was not closed by the relay: %v", err)
+	}
+	if took := time.Since(begun); took > 3*time.Second {
+		t.Errorf("the idle connection was still open after %v", took)
+	}
+}
+
+// T11 (G9): the write timeout. A response that is not ready within WriteTimeout
+// of the request's headers is never sent: the relay's write fails and the
+// connection is closed. The append is held in its sync past the timeout, and
+// then let go.
+func TestAResponseThatIsLateIsCutOff(t *testing.T) {
+	held := &heldLog{entered: make(chan struct{}, 4), release: make(chan struct{})}
+	cfg := testConfig(t)
+	cfg.Limits = Limits{WriteTimeout: 200 * time.Millisecond}
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := openQuill(c)
+		held.topicLog = l
+		return held, err
+	}
+	s := start(t, cfg)
+	addr, clientTLS := serve(t, s)
+	c := dialH1(t, addr, clientTLS)
+	body := encoded(sid(1), 1, 1)
+	req := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: x\r\nTest-Principal: edge\r\nContent-Length: %d\r\n\r\n", appendPath(testTopic), len(body))
+	if _, err := c.Write(append([]byte(req), body...)); err != nil {
+		t.Fatal(err)
+	}
+	<-held.entered
+	time.Sleep(600 * time.Millisecond) // three times WriteTimeout
+	close(held.release)
+	begun := time.Now()
+	c.SetReadDeadline(begun.Add(5 * time.Second))
+	answer, err := io.ReadAll(c) // returns when the relay closes the connection
+	if took := time.Since(begun); took > 3*time.Second || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the connection was still open after %v (%v)", took, err)
+	}
+	if strings.HasPrefix(string(answer), "HTTP/1.1") {
+		t.Errorf("a response that was late was sent: %q", answer)
 	}
 }
 
