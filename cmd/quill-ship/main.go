@@ -2,6 +2,7 @@
 //
 //	quill-ship run   -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N]
 //	quill-ship reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] -reason TEXT
+//	quill-ship version
 //
 // The identity is this host's key file, written by "quill-relay enrol": its
 // key, the relay's address and the relay's key. -relay is for a relay that is
@@ -27,6 +28,9 @@ import (
 	"github.com/netstar-labs/quill-relay/ship"
 )
 
+// version is stamped by the build script.
+var version = "dev"
+
 // The exit statuses.
 const (
 	exitOK      = 0
@@ -41,7 +45,7 @@ func main() {
 	// The first signal ends ctx and gives the signals back: a second one ends the
 	// program, even while it is closing or in a request that ignores ctx.
 	go func() { <-ctx.Done(); stop() }()
-	os.Exit(run(ctx, os.Args[1:], os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // flags are the values of the flags both verbs take.
@@ -64,10 +68,15 @@ func declare(fs *flag.FlagSet) flags {
 	}
 }
 
-func run(ctx context.Context, args []string, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
 		fmt.Fprintln(stderr, "usage: quill-ship run|reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N] [-reason TEXT]")
+		fmt.Fprintln(stderr, "       quill-ship version")
 		return exitUsage
+	}
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Fprintln(stdout, version)
+		return exitOK
 	}
 	if len(args) == 0 || (args[0] != "run" && args[0] != "reset") {
 		return usage()
@@ -80,6 +89,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return usage()
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	if verb == "run" {
+		logger.Info("starting", "version", version, "topic", *f.topic)
+	}
 	fail := func(err error) int {
 		logger.Error(verb+" failed", "err", err)
 		if errors.Is(err, ship.ErrRewound) {

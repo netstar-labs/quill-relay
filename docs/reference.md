@@ -265,6 +265,7 @@ digits of its stream ID with its stream sequence, and its payload, quoted; a pay
 ```
 quill-ship run   -dir DIR -identity FILE -topic TOPIC [-relay URL] [-consumer NAME] [-batch-bytes N]
 quill-ship reset -dir DIR -identity FILE -topic TOPIC [-relay URL] [-consumer NAME] -reason TEXT
+quill-ship version
 ```
 
 | Flag | Meaning |
@@ -277,8 +278,9 @@ quill-ship reset -dir DIR -identity FILE -topic TOPIC [-relay URL] [-consumer NA
 | `-batch-bytes` | The size after which one batch stops (1 MiB) |
 | `-reason` | `reset`: why the stream is reset; it is logged on the relay |
 
-`run` ships until it is interrupted. `reset` is for one case, an edge log restored to an older state, and
-refuses a log that was not.
+`run` ships until it is interrupted, and logs its version on its first line. `reset` is for one case, an
+edge log restored to an older state, and refuses a log that was not. `version` prints the version and takes
+no flags.
 
 ## quill-relayd
 

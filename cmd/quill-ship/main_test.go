@@ -42,7 +42,7 @@ func TestUsageAndStartupErrors(t *testing.T) {
 		"no identity": {[]string{"run", "-dir", dir, "-topic", "events"}, exitUsage, "usage:"},
 	} {
 		var stderr bytes.Buffer
-		if got := run(context.Background(), c.args, &stderr); got != c.exit || !strings.Contains(stderr.String(), c.says) {
+		if got := run(context.Background(), c.args, nil, &stderr); got != c.exit || !strings.Contains(stderr.String(), c.says) {
 			t.Errorf("%s: exit %d, stderr %q; want exit %d and %q", name, got, stderr.String(), c.exit, c.says)
 		}
 	}
@@ -50,12 +50,12 @@ func TestUsageAndStartupErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var stderr bytes.Buffer
-	if got := run(ctx, append([]string{"run"}, base...), &stderr); got != exitOK {
+	if got := run(ctx, append([]string{"run"}, base...), nil, &stderr); got != exitOK {
 		t.Errorf("run, interrupted: exit %d, stderr %q", got, stderr.String())
 	}
 	// reset when the relay cannot be asked is an error, not a reset.
 	stderr.Reset()
-	if got := run(ctx, append([]string{"reset", "-reason", "test"}, base...), &stderr); got != exitError {
+	if got := run(ctx, append([]string{"reset", "-reason", "test"}, base...), nil, &stderr); got != exitError {
 		t.Errorf("reset with no relay: exit %d, stderr %q", got, stderr.String())
 	}
 }
@@ -103,13 +103,46 @@ func TestResetOpensAConsumerAheadOfTheLog(t *testing.T) {
 	base := []string{"-dir", dir, "-identity", identity, "-topic", "events"}
 
 	var stderr bytes.Buffer
-	if got := run(context.Background(), append([]string{"run"}, base...), &stderr); got != exitError ||
+	if got := run(context.Background(), append([]string{"run"}, base...), nil, &stderr); got != exitError ||
 		!strings.Contains(stderr.String(), "ahead of the log") || !strings.Contains(stderr.String(), "quill-ship reset") {
 		t.Errorf("run: exit %d, stderr %q; want exit %d, the consumer ahead of the log, and reset as the way out", got, stderr.String(), exitError)
 	}
 	stderr.Reset()
-	if got := run(context.Background(), append([]string{"reset", "-reason", "test"}, base...), &stderr); got != exitError ||
+	if got := run(context.Background(), append([]string{"reset", "-reason", "test"}, base...), nil, &stderr); got != exitError ||
 		strings.Contains(stderr.String(), "ahead of the log") || !strings.Contains(stderr.String(), "reset failed") {
 		t.Errorf("reset: exit %d, stderr %q; want it past Open, failing at the relay", got, stderr.String())
+	}
+}
+
+// The build stamps main.version into every command; quill-ship reports it as
+// quill-relay does: a version verb, and a version attribute on the first line
+// run logs.
+func TestTheVersionIsReported(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "v9.9.9"
+	var stdout, stderr bytes.Buffer
+	if got := run(context.Background(), []string{"version"}, &stdout, &stderr); got != exitOK || stdout.String() != "v9.9.9\n" {
+		t.Errorf("version: exit %d, stdout %q, stderr %q; want exit 0 and v9.9.9", got, stdout.String(), stderr.String())
+	}
+	if got := run(context.Background(), []string{"version", "now"}, nil, &stderr); got != exitUsage {
+		t.Errorf("version with a word: exit %d", got)
+	}
+	dir := filepath.Join(t.TempDir(), "edge")
+	l, err := quill.Open(quill.Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Append([]byte("x"))
+	l.Close()
+	relay := keystest.NewRelay(t.TempDir())
+	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stderr.Reset()
+	run(ctx, []string{"run", "-dir", dir, "-identity", identity, "-topic", "events"}, nil, &stderr)
+	first, _, _ := strings.Cut(stderr.String(), "\n")
+	if !strings.Contains(first, "version=v9.9.9") {
+		t.Errorf("the first line of run is %q; want it to carry version=v9.9.9", first)
 	}
 }

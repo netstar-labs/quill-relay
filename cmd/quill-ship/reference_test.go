@@ -47,7 +47,11 @@ func TestTheReferenceSaysWhatTheFlagsAre(t *testing.T) {
 		t.Errorf("the reference's flag table has %q; the program declares %q", rows, declared)
 	}
 	var usage bytes.Buffer
-	run(context.Background(), nil, &usage)
+	run(context.Background(), nil, nil, &usage)
+	// The version verb is in both, and is no flag.
+	if !strings.Contains(ref, "\nquill-ship version\n") || !strings.Contains(usage.String(), "quill-ship version") {
+		t.Error("the reference's synopsis and the usage line must both show the version verb")
+	}
 	synopsis, _, _ := strings.Cut(ref, "| Flag")
 	for _, name := range declared {
 		for what, text := range map[string]string{"the reference's synopsis": synopsis, "the usage line": usage.String()} {

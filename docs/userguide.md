@@ -216,6 +216,9 @@ It reads the log as a **protected consumer** named `relay`, sends each batch, an
 the relay has acknowledged. So a crash, of either end or of the link, costs nothing: what was not
 acknowledged is sent again, and the relay skips what it already has.
 
+`quill-ship version` prints the release, and the first line `run` logs carries it as `version=`; an edge host
+that is not sure which shipper it runs can say so without a toolchain.
+
 - **List `relay` in the edge writer's `ProtectedConsumers`**, so that the consumer exists, protected, before
   the shipper first runs. Otherwise retention may delete records before the first run.
 - **A relay outage longer than the edge's retention is safe**, as far as protection goes: retention by age
