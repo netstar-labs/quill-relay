@@ -54,7 +54,7 @@ macOS, `container` 1.7.1. Decision 84: each tier ran once and passed in full, so
 |---|---|---|
 | Result | all 11 scenarios pass | all 11 scenarios pass |
 | Whole run | 277 s | 683 s |
-| Longest scenarios | consumer through relay restarts 157 s; partition 46 s | the same two, longer (the run is 5.5 times the 97 s and 124 s of 2026-11-13) |
+| Longest scenarios | consumer through relay restarts 157 s; partition 46 s | the same two, longer (the runs of 2026-11-13 took 97 s and 124 s: this is 2.9 times and 5.5 times) |
 
 The runs are much slower than those of 2026-11-13, in the consumer scenario most of all. Another session was running
 `go test -race` on the same machine throughout (verified from the process list at the start of the runs), and the
