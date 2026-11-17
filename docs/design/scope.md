@@ -59,7 +59,7 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 | G6 | **Rewind is never silent.** A **wiped** edge log is a new log with a new ID, hence a new stream: nothing is skipped. An edge **restored from an old copy** keeps its ID; the shipper detects it because the relay's high-water mark for the stream is above the edge head, or the record the relay stored at its mark differs from the edge log's record at that sequence (a CRC-32C compare, decision 58). It stops with a specific error and ships nothing until an operator runs an explicit, logged stream reset (decision 9). |
 | G7 | Remote reads never skip a gap: an unavailable range is returned as a typed gap `{From, To}`, as quill's `*GapError`. |
 | G8 | A remote consumer's commit has quill's durability: it survives a relay process crash; after an OS crash it may roll back but never forward, so consumers are at-least-once. |
-| G9 | Every resource a client can grow is bounded: body size, records per request, concurrent requests per principal and globally, connections, wait time, streams per principal, leases, consumer names per topic. Hitting a bound returns a specific, documented refusal. |
+| G9 | Every resource a client can grow is bounded: body size, records per request, concurrent requests per principal and globally, connections, wait time, streams per principal and topic, leases, consumer names per topic. Hitting a bound returns a specific, documented refusal. |
 | G10 | A malformed or unauthorised request is a 4xx that tells the client not to retry. A transient or storage condition is a 5xx or 503 that tells it to retry. The classification is one table, tested row by row. |
 
 ## Library API (sketch; names are the builder's to settle and record)
@@ -131,10 +131,10 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | Enrolment attempts | 5 a minute from one source address, 60 a minute in all (decision 71) |
 | Key rotations | 6 a minute from one principal; the seventh is 429 `rate_limited` with `Retry-After` (decision 83, F31) |
 | Long-poll `wait` | at most 30 s |
-| Streams per principal | 1024. When full, the least recently used stream idle for at least 1 h is evicted; if none is, the new stream is refused with 503 and `Retry-After` (decision 14) |
+| Streams per principal and topic | 1024 (a principal can hold that many on each topic). When full, the least recently used stream idle for at least 1 h is evicted; if none is, the new stream is refused with 503 and `Retry-After` (decision 14) |
 | `StreamTTL` | 7 days idle |
 | Lease | 30 s, renewed by any read or commit on it |
-| Server timeouts | header 10 s, read 2 min, write 2 min plus `wait`, idle 5 min |
+| Server timeouts | header 10 s, read 2 min, write 2 min 30 s, fixed (it does not follow `wait`), idle 5 min |
 
 ## Scale target (decision 19, accepted 2026-11-13)
 
