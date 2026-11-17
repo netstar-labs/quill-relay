@@ -28,7 +28,8 @@ const envelopeOverhead = 1 + 2 + 16 + 10 + 10
 // TestTheSyncLingerLetsQueuedRequestsShareTheFlush.
 const syncLinger = time.Millisecond
 
-// relayFlushBytes is the topic logs' FlushBytes unless the topic sets one.
+// relayFlushBytes is the topic logs' FlushBytes unless the topic sets one, and
+// never above a MaxBufferBytes the topic sets.
 // quill flushes inline, fsync included, when its buffer reaches FlushBytes,
 // and the relay would be holding the topic's lock: every request flushes by
 // asking (Sync), so the inline flush is set out of the way of a request of
@@ -75,6 +76,11 @@ func newTopic(s *Server, tc Topic) *topic {
 		t.cfg.FlushBytes = relayFlushBytes
 		if t.cfg.MaxBufferBytes == 0 {
 			t.cfg.MaxBufferBytes = relayFlushBytes
+		} else if t.cfg.MaxBufferBytes > 0 {
+			// A buffer bound the topic set below the default stays the
+			// operator's: the flush yields to it rather than quill refusing a
+			// FlushBytes the topic never set.
+			t.cfg.FlushBytes = min(relayFlushBytes, t.cfg.MaxBufferBytes)
 		}
 	}
 	t.maxPayload, t.maxBatch = t.cfg.MaxPayloadBytes, t.cfg.MaxBatchBytes
