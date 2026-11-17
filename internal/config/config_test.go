@@ -8,13 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/internal/codec"
+	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/server"
 )
 
 const full = `{
@@ -279,5 +284,100 @@ func TestAsyncFlushIsBounded(t *testing.T) {
 	flush(50 * time.Millisecond)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("flush waited %v on a stuck output", d)
+	}
+}
+
+// The default a field's documentation states, in the parentheses of its sentence, is the code's
+// constant: the reference is generated from these tags, so a constant that moves alone would leave
+// the operator reading a figure that is no longer in force. A quill version bump moves quill's
+// constants with no edit here, which is the likeliest way to drift.
+func TestTheDefaultsTheDocsStateAreTheCodesConstants(t *testing.T) {
+	// dur writes a duration as the documentation does: 2m, not 2m0s; 168h, not 168h0m0s.
+	dur := func(d time.Duration) string {
+		s := d.String()
+		if strings.HasSuffix(s, "m0s") {
+			s = s[:len(s)-2]
+		}
+		if strings.HasSuffix(s, "h0m") {
+			s = s[:len(s)-2]
+		}
+		return s
+	}
+	mib := func(n int64) string { return strconv.FormatInt(n>>20, 10) + " MiB" }
+	n := func(v int64) string { return strconv.FormatInt(v, 10) }
+	const maxPayloadCeiling = 64 << 20 // quill's ceiling is 64 MiB less the envelope's 32 bytes
+
+	level, err := (&File{}).Level()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := map[string]string{
+		"streams_per_principal": n(server.DefaultStreamsPerPrincipal),
+		"stream_idle":           dur(server.DefaultStreamIdle),
+		"stream_ttl":            dur(server.DefaultStreamTTL),
+		"checkpoint_interval":   dur(server.DefaultCheckpointInterval),
+		"key_grace":             dur(keys.DefaultGrace),
+		"log_level":             strings.ToLower(level.String()),
+
+		"topics.NAME.retention":         dur(quill.DefaultRetention),
+		"topics.NAME.segment_bytes":     mib(quill.DefaultSegmentBytes),
+		"topics.NAME.max_payload_bytes": mib(maxPayloadCeiling) + " minus " + n(maxPayloadCeiling-quill.MaxPayloadBytes) + " bytes, " + n(quill.MaxPayloadBytes),
+		"topics.NAME.max_batch_bytes":   mib(quill.DefaultMaxBatchBytes),
+
+		"limits.body_bytes":                 mib(server.DefaultBodyBytes),
+		"limits.records":                    n(server.DefaultRecords),
+		"limits.concurrent":                 n(server.DefaultConcurrent),
+		"limits.per_principal":              n(server.DefaultPerPrincipal),
+		"limits.slot_wait":                  dur(server.DefaultSlotWait),
+		"limits.conns":                      n(server.DefaultConns),
+		"limits.conns_per_address":          n(server.DefaultConnsPerAddress),
+		"limits.auth_timeout":               dur(server.DefaultAuthTimeout),
+		"limits.enrol_attempts":             n(server.DefaultEnrolAttempts),
+		"limits.enrol_attempts_per_address": n(server.DefaultEnrolPerAddress),
+		"limits.read_records":               n(server.DefaultReadRecords),
+		"limits.read_bytes":                 mib(server.DefaultReadBytes),
+		"limits.wait":                       dur(server.DefaultWait),
+		"limits.waiting":                    n(server.DefaultWaiting),
+		"limits.waiting_per_principal":      n(server.DefaultWaitingPerPrincipal),
+		"limits.lease":                      dur(server.DefaultLease),
+		"limits.leases_per_principal":       n(server.DefaultLeasesPerPrincipal),
+		"limits.consumers_per_topic":        n(server.DefaultConsumersPerTopic),
+		"limits.header_timeout":             dur(server.DefaultHeaderTimeout),
+		"limits.read_timeout":               dur(server.DefaultReadTimeout),
+		"limits.write_timeout":              dur(server.DefaultWriteTimeout),
+		"limits.idle_timeout":               dur(server.DefaultIdleTimeout),
+	}
+	// A field with no constant behind it: it is required, an object, or it is off or follows
+	// another field when left out. A field that is in neither list fails, so that a new field
+	// states its default here, tied to its constant, or says it has none.
+	stated := map[string]string{
+		"topics.NAME.segment_max_age": "the retention", "topics.NAME.max_bytes": "off", "topics.NAME.max_records": "off",
+		"topics.NAME.min_free_bytes": "off", "topics.NAME.consumer_ttl": "off",
+	}
+	none := []string{"listen", "root", "key", "next_key", "access", "topics", "limits", "topics.NAME.protected_consumers"}
+
+	for _, f := range Fields() {
+		want, ok := defaults[f.Name]
+		if !ok {
+			want, ok = stated[f.Name]
+		}
+		if !ok {
+			if !slices.Contains(none, f.Name) {
+				t.Errorf("%s: say in this test what its default is, tied to the constant, or that it has none", f.Name)
+			}
+			continue
+		}
+		if !regexp.MustCompile(`\(` + regexp.QuoteMeta(want) + `[,)]`).MatchString(f.Doc) {
+			t.Errorf("%s: the code's default is %q, which its documentation does not state in parentheses: %q", f.Name, want, f.Doc)
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range Fields() {
+		seen[f.Name] = true
+	}
+	for name := range defaults {
+		if !seen[name] {
+			t.Errorf("%s is no field of the file", name)
+		}
 	}
 }
