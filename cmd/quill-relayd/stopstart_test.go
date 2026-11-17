@@ -44,10 +44,15 @@ func TestAStopWhileTheLogsAreOpeningEndsTheRelayAtOnce(t *testing.T) {
 	close(release)
 	reaping.Wait()
 	out := log.String()
-	if strings.Contains(out, "serving") || !strings.Contains(out, "stopping") {
+	if loggedServing(out) || !strings.Contains(out, "stopping") {
 		t.Fatalf("the log of a stop during start-up:\n%s", out)
 	}
 }
+
+// loggedServing reports whether the log has the line the relay writes when it
+// starts to serve. The text "serving" alone would also match "stopping: before
+// serving", the line that says it did not.
+func loggedServing(out string) bool { return strings.Contains(out, "msg=serving ") }
 
 // A stop that arrives as the logs finish opening is acted on before the relay
 // listens: it never logs "serving".
@@ -60,7 +65,7 @@ func TestAStopRequestedBeforeServingIsActedOnBeforeServing(t *testing.T) {
 		served := false
 		code := run(ctx, []string{"-config", s.config}, log, nil, func(string) { served = true })
 		reaping.Wait()
-		if code != exitOK || served || strings.Contains(log.String(), "serving") {
+		if code != exitOK || served || loggedServing(log.String()) {
 			t.Fatalf("exit %d, served %v:\n%s", code, served, log.String())
 		}
 	}
