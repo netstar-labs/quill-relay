@@ -54,6 +54,28 @@ func TestGoldenEnvelope(t *testing.T) {
 	}
 }
 
+// The principal's length is a uvarint, so a principal of 128 bytes or more has a
+// length of two bytes. The expected bytes are built here from the rule in
+// docs/protocol.md (127 is 7f, 128 is 8001, 200 is c801), not by Append.
+func TestGoldenEnvelopeLongPrincipal(t *testing.T) {
+	for _, c := range []struct {
+		n      int
+		prefix string
+	}{{127, "7f"}, {128, "8001"}, {200, "c801"}} {
+		principal := strings.Repeat("a", c.n)
+		want := unhex(t, "01"+c.prefix+strings.Repeat("61", c.n)+"000102030405060708090a0b0c0d0e0f"+"2a"+"00"+"68656c6c6f")
+		env := Envelope{Principal: principal, StreamID: id1, StreamSeq: 42, SourceAt: 0, Payload: []byte("hello")}
+		got, err := Append(nil, &env)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%d-byte principal: Append = %x, %v\nwant %x", c.n, got, err, want)
+		}
+		dec, err := Decode(want)
+		if err != nil || !reflect.DeepEqual(dec, env) {
+			t.Errorf("%d-byte principal: Decode = %+v, %v", c.n, dec, err)
+		}
+	}
+}
+
 func TestAppendKeepsWhatIsAlreadyInDst(t *testing.T) {
 	got, err := Append([]byte("xy"), &golden[0].env)
 	if err != nil || !bytes.Equal(got, append([]byte("xy"), unhex(t, golden[0].hex)...)) {

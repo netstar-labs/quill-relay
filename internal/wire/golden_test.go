@@ -2,8 +2,11 @@ package wire
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash/crc32"
 	"reflect"
 	"strings"
 	"testing"
@@ -57,6 +60,26 @@ const (
 	goldenCheckpointEmptyV1 = "5152434b01" + "00000000000000000000000000000000" + "00" + "00" + "00" + "bcd1c135"
 )
 
+var (
+	// One stream whose principal is the longest a name can be, 200 bytes (length c801, two bytes),
+	// with a gap list as long as a checkpoint keeps it: 16 gaps (from 2i+1 to 2i+2), and the same
+	// stream with 17, which is refused. The bytes are worked out by hand from docs/protocol.md and
+	// the checksums computed outside this package with hash/crc32.
+	goldenCheckpointLong = "5152434b02" + "101112131415161718191a1b1c1d1e1f" + "e907" + "00" + "01" +
+		"c801" + goldenLongPrincipal + "000102030405060708090a0b0c0d0e0f" + "e807" + "e907" + "84c49fd50c" + "63" + "10" +
+		"0102" + "0304" + "0506" + "0708" + "090a" + "0b0c" + "0d0e" + "0f10" + "1112" + "1314" + "1516" + "1718" + "191a" + "1b1c" + "1d1e" + "1f20" +
+		"00" + "00" + "84c49fd50c" +
+		"1c5b98ce"
+	goldenCheckpointTooManyGaps = "5152434b02" + "101112131415161718191a1b1c1d1e1f" + "e907" + "00" + "01" +
+		"c801" + goldenLongPrincipal + "000102030405060708090a0b0c0d0e0f" + "e807" + "e907" + "84c49fd50c" + "63" + "11" +
+		"0102" + "0304" + "0506" + "0708" + "090a" + "0b0c" + "0d0e" + "0f10" + "1112" + "1314" + "1516" + "1718" + "191a" + "1b1c" + "1d1e" + "1f20" + "2122" +
+		"00" + "00" + "84c49fd50c" +
+		"97686976"
+)
+
+// 200 times the byte 'a', in hex.
+var goldenLongPrincipal = strings.Repeat("61", 200)
+
 var goldenCheckpointValue = Checkpoint{
 	LogID:      [16]byte{16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 	CentralSeq: 1001,
@@ -99,6 +122,53 @@ func TestGoldenAppendRequest(t *testing.T) {
 	}
 	if want := []rec{{41, 1700000000, "hello"}, {42, 0, ""}}; !reflect.DeepEqual(recs, want) {
 		t.Errorf("records %+v, want %+v", recs, want)
+	}
+}
+
+// A payload and an envelope of 128 bytes or more have a two-byte length: 128 is 8001. The expected
+// bytes are built here from docs/protocol.md, not by this package.
+func TestGoldenLengthsOf128AndMore(t *testing.T) {
+	body := bytes.Repeat([]byte{'a'}, 128)
+	wantReq := unhex(t, "01"+"000102030405060708090a0b0c0d0e0f"+"29"+"01"+"00"+"8001"+strings.Repeat("61", 128))
+	gotReq := AppendRequestRecord(AppendRequestHeader(nil, id1, 41, 1), 0, body)
+	if !bytes.Equal(gotReq, wantReq) {
+		t.Errorf("append request: encoded %x\nwant    %x", gotReq, wantReq)
+	}
+	q, err := DecodeAppendRequest(wantReq)
+	if err != nil || q.Count != 1 {
+		t.Fatalf("append request: decoded %+v, %v", q, err)
+	}
+	for _, r := range q.Records() {
+		if !bytes.Equal(r.Payload, body) {
+			t.Errorf("append request: payload of %d bytes", len(r.Payload))
+		}
+	}
+	wantFrames := unhex(t, "01"+"01"+"01"+"00"+"8001"+strings.Repeat("61", 128))
+	gotFrames := AppendFrame(AppendFramesHeader(nil, 1), 1, 0, body)
+	if !bytes.Equal(gotFrames, wantFrames) {
+		t.Errorf("frames: encoded %x\nwant    %x", gotFrames, wantFrames)
+	}
+	f, err := DecodeFrames(wantFrames)
+	if err != nil || f.Count != 1 {
+		t.Fatalf("frames: decoded %+v, %v", f, err)
+	}
+	for fr := range f.All() {
+		if !bytes.Equal(fr.Envelope, body) {
+			t.Errorf("frames: envelope of %d bytes", len(fr.Envelope))
+		}
+	}
+}
+
+// The record count of an append request and the frame count of a read response are uvarints too:
+// 128 records is 8001 after the first sequence (and, for frames, after the version byte).
+func TestGoldenCountsOf128(t *testing.T) {
+	wantReq := unhex(t, "01"+"000102030405060708090a0b0c0d0e0f"+"29"+"8001")
+	if got := AppendRequestHeader(nil, id1, 41, 128); !bytes.Equal(got, wantReq) {
+		t.Errorf("append request header: encoded %x\nwant    %x", got, wantReq)
+	}
+	wantFrames := unhex(t, "01"+"8001")
+	if got := AppendFramesHeader(nil, 128); !bytes.Equal(got, wantFrames) {
+		t.Errorf("frames header: encoded %x\nwant    %x", got, wantFrames)
 	}
 }
 
@@ -176,6 +246,60 @@ func TestGoldenCheckpoint(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(dec, g.c) {
 			t.Errorf("%s: decoded %+v, %v", name, dec, err)
 		}
+	}
+}
+
+// A stream's principal may be 200 bytes, its length two bytes of uvarint, and a stream keeps at most 16 gaps:
+// a file with 16 is read, one with 17 is refused for that and not for its checksum.
+func TestGoldenCheckpointLongPrincipalAndTheGapLimit(t *testing.T) {
+	want := Checkpoint{
+		LogID:      goldenCheckpointValue.LogID,
+		CentralSeq: 1001,
+		Streams: []Stream{{
+			Principal: strings.Repeat("a", 200), ID: id1, HWM: 1000, LastCentral: 1001,
+			LastSeen: 1700000002, LastUsed: 1700000002, GapsTotal: 99,
+		}},
+	}
+	for i := range 16 {
+		want.Streams[0].Gaps = append(want.Streams[0].Gaps, Gap{uint64(2*i + 1), uint64(2*i + 2)})
+	}
+	b := unhex(t, goldenCheckpointLong)
+	if got, err := AppendCheckpoint(nil, &want); err != nil || !bytes.Equal(got, b) {
+		t.Errorf("encoded %x, %v\nwant    %x", got, err, b)
+	}
+	if dec, err := DecodeCheckpoint(b); err != nil || !reflect.DeepEqual(dec, want) {
+		t.Errorf("decoded %+v, %v", dec, err)
+	}
+	over := want
+	over.Streams = []Stream{want.Streams[0]}
+	over.Streams[0].Gaps = append(append([]Gap(nil), want.Streams[0].Gaps...), Gap{33, 34})
+	if _, err := AppendCheckpoint(nil, &over); !errors.Is(err, ErrMalformed) {
+		t.Errorf("17 gaps were encoded: %v", err)
+	}
+	_, err := DecodeCheckpoint(unhex(t, goldenCheckpointTooManyGaps))
+	if !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), "17 gaps") {
+		t.Errorf("17 gaps: %v", err)
+	}
+}
+
+// The stream count is a uvarint too: a checkpoint of 128 streams has a two-byte count, 8001. The
+// expected bytes are built here from docs/protocol.md, one fixed-size stream at a time, and the
+// checksum computed with hash/crc32, not by this package.
+func TestGoldenCheckpointOf128Streams(t *testing.T) {
+	const n = 128
+	want := Checkpoint{LogID: goldenCheckpointValue.LogID, CentralSeq: 1001}
+	b := unhex(t, "5152434b02"+"101112131415161718191a1b1c1d1e1f"+"e907"+"00"+"8001")
+	for i := range n {
+		name := fmt.Sprintf("s%03d", i)
+		want.Streams = append(want.Streams, Stream{Principal: name, ID: id1, HWM: 1, LastCentral: 1})
+		b = append(b, unhex(t, "04"+hex.EncodeToString([]byte(name))+"000102030405060708090a0b0c0d0e0f"+"01"+"01"+"00"+"00"+"00"+"00"+"00"+"00")...)
+	}
+	b = binary.BigEndian.AppendUint32(b, crc32.Checksum(b, crc32.MakeTable(crc32.Castagnoli)))
+	if got, err := AppendCheckpoint(nil, &want); err != nil || !bytes.Equal(got, b) {
+		t.Errorf("encoded %d bytes, %v; the count and the streams differ from the bytes built by hand (%d bytes)", len(got), err, len(b))
+	}
+	if dec, err := DecodeCheckpoint(b); err != nil || !reflect.DeepEqual(dec, want) {
+		t.Errorf("decoded %d streams, %v", len(dec.Streams), err)
 	}
 }
 
