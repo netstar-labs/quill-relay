@@ -50,6 +50,8 @@ func FuzzOpenStore(f *testing.F) {
 	f.Add([]byte(goldenEmptyBindings))
 	f.Add([]byte(`{"version":1,"bindings":null,"tokens":null}`))
 	f.Add([]byte(`{"version":1}`))
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"bindings":[],"tokens":[]}`))
 	f.Add([]byte(`{"version":2,"bindings":[],"tokens":[]}`))
 	f.Add([]byte(`{"version":1,"bindings":[],"tokens":[],"extra":1}`))
 	f.Add([]byte(`{"version":1,"version":1,"bindings":[],"tokens":[]}`))

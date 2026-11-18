@@ -632,6 +632,8 @@ func TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne(t *testing.T) {
 	for name, content := range map[string]string{
 		"not JSON":          "bindings",
 		"another version":   strings.Replace(string(good), `"version": 1`, `"version": 2`, 1),
+		"no version":        "{}",
+		"no version, kept":  strings.Replace(string(good), "  \"version\": 1,\n", "", 1),
 		"an unknown field":  strings.Replace(string(good), `"version": 1`, `"version": 1, "admin": true`, 1),
 		"a key bound twice": twice,
 		"a bad principal":   strings.Replace(string(good), "edge-07", "Edge 07", 1),

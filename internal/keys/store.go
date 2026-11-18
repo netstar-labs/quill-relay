@@ -169,7 +169,7 @@ func (s *Store) Close() {
 
 // load reads the file and makes it the current snapshot. The caller holds mu.
 func (s *Store) load() *snapshot {
-	sn := &snapshot{byKey: map[ID]Binding{}, data: stored{Version: FileVersion}}
+	sn := &snapshot{byKey: map[ID]Binding{}}
 	if old := s.snap.Load(); old != nil {
 		sn.seen = old.seen
 	}

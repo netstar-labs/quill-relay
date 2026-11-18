@@ -483,7 +483,7 @@ revoking a key of a rotation chain still reaches the keys rotated from it, until
 ignored by lookup and listing, but it counts towards the 4096. Binding again a key whose expired link is kept (by `enrol bind` or by redeeming a token) replaces the link, so revoking a key further up the chain no longer reaches the keys rotated from that key. The relay reads the file again whenever it has been replaced or written to, so a change is in force on
 the next request with no reload. A change that would leave the file over 4 MiB, which is as much as is read of it, is refused and the file is left as it was. **A file the relay cannot read or decode is never treated as empty**, and neither is one that was read
 and is now gone (a volume unmounted, a restore that left it out): every
-request then gets 503 `busy`, which clients retry, until the file is put right or put back. Only a relay that has never seen
+request then gets 503 `busy`, which clients retry, until the file is put right or put back. A file with no `version` member, such as `{}`, is refused like one of another version. Only a relay that has never seen
 the file starts with nobody enrolled.
 
 ### Access file (version 1)
