@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -563,5 +565,97 @@ func TestAKeyInItsGraceCannotStartARotation(t *testing.T) {
 	// The key that replaced it can.
 	if status, _, _ := k.call(k.http(certOf(t, path), false), "POST", "/v1/keys/rotate", nil); status != 200 {
 		t.Fatalf("the successor starting a rotation: %d", status)
+	}
+}
+
+// Every key that has no principal is served as the one principal "", so the
+// strangers who slowly send a body to /v1/enrol share one bucket of
+// limits.per_principal places, and the next stranger is refused with 429
+// principal_busy before the enrolment limits are asked. A bound principal's
+// places are its own and are not touched.
+func TestStrangersShareOneBucketOfSlotsAtEnrol(t *testing.T) {
+	k := startKeyed(t, `{"edge-07":`+everything+`}`, func(c *Config, _ *KeysConfig) {
+		roomy(c, nil)
+		c.Limits.PerPrincipal = 2
+	})
+	var held []*io.PipeWriter
+	done := make(chan int, 2)
+	for range 2 {
+		cert, _ := keystest.NewCert()
+		pr, pw := io.Pipe()
+		held = append(held, pw)
+		req, err := http.NewRequest(http.MethodPost, "https://"+k.addr+"/v1/enrol", pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			resp, err := k.http(cert, false).Do(req)
+			if err != nil {
+				done <- 0
+				return
+			}
+			resp.Body.Close()
+			done <- resp.StatusCode
+		}()
+	}
+	t.Cleanup(func() {
+		for _, pw := range held {
+			pw.Close()
+		}
+	})
+	keystest.WaitFor(t, "two strangers to hold their places", 10*time.Second, 5*time.Millisecond, func() bool {
+		k.s.slots.mu.Lock()
+		defer k.s.slots.mu.Unlock()
+		return k.s.slots.byPrincipal[""] == 2
+	})
+
+	third, _ := keystest.NewCert()
+	never, _ := keys.NewSecret()
+	status, _, body := k.call(k.http(third, false), "POST", "/v1/enrol", wire.EnrolRequest{Secret: never.String()})
+	if e, err := wire.DecodeError(body); status != 429 || err != nil || e.Code != wire.CodePrincipalBusy {
+		t.Fatalf("a third stranger while two hold the bucket: %d %q (%v)", status, body, err)
+	}
+	path, _ := k.client("edge-07")
+	if status, _, _ := k.call(k.http(certOf(t, path), false), "GET", "/v1/topics", nil); status != 200 {
+		t.Fatalf("a bound principal while the strangers hold the bucket: %d", status)
+	}
+	for _, pw := range held {
+		pw.Close()
+	}
+	for range 2 {
+		<-done
+	}
+	status, _, _ = k.call(k.http(third, false), "POST", "/v1/enrol", wire.EnrolRequest{Secret: never.String()})
+	if status != 403 {
+		t.Fatalf("a stranger once the places are free: %d", status)
+	}
+}
+
+// docs/protocol.md must say what the test above shows: whose places a body
+// sent slowly holds, and that /v1/enrol can answer 429 principal_busy.
+func TestProtocolSaysStrangersShareTheirSlotsAndEnrolCanBeBusy(t *testing.T) {
+	b, err := os.ReadFile("../docs/protocol.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	_, rest, ok := strings.Cut(doc, "\n### `POST /v1/enrol`\n")
+	if !ok {
+		t.Fatal("docs/protocol.md has no section for POST /v1/enrol")
+	}
+	enrol, _, _ := strings.Cut(rest, "\n### ")
+	if !strings.Contains(enrol, "429 `principal_busy`") {
+		t.Error("the POST /v1/enrol section does not list 429 `principal_busy`")
+	}
+	_, rest, ok = strings.Cut(doc, "### The order of checks\n")
+	if !ok {
+		t.Fatal("docs/protocol.md has no section on the order of checks")
+	}
+	order, _, _ := strings.Cut(rest, "\n## ")
+	if strings.Contains(order, "one of its own slots") {
+		t.Error("the order of checks says a slow body holds one of its own slots: callers with no principal share theirs")
+	}
+	if !regexp.MustCompile(`(?is)\n4\..{0,500}(no principal|unauthenticated|strangers).{0,200}(share|together)`).MatchString(order) {
+		t.Error("item 4 of the order of checks does not say that callers with no principal share their slots")
 	}
 }

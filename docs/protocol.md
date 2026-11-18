@@ -367,6 +367,11 @@ and answers `{"principal":"edge-07"}`. The body cannot name a key or a principal
 - **Rate limits**, counted in whole minutes before the token is looked at: 5 attempts from one source address
   (429 `rate_limited`) and 60 in all (503 `busy`), by default. Both carry `Retry-After`, the seconds to the
   next minute.
+- **Places in flight**: a key with no principal has no places of its own. All such callers share the
+  `limits.per_principal` places (8 by default) that one principal has, and the places are taken before the body is
+  read and before the rate limits are counted. While they are all held, by clients that send their body slowly for
+  instance, the next caller is refused at once with 429 `principal_busy` and no `Retry-After`, and retries with
+  backoff. The places of a bound principal are not touched.
 - A key that is already bound is authenticated like any other and finds no such route (404).
 
 If the answer is lost, the client asks the relay anything (`GET /v1/topics`) with the new key: a 200 means the
@@ -545,7 +550,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 408 | `request_timeout` | The body did not arrive before the relay's read timeout (a slow upload) | Retry with backoff |
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
-| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys | Retry with backoff |
+| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys. Callers with no principal share one principal's requests in flight (`POST /v1/enrol`) | Retry with backoff |
 | 429 | `rate_limited` | Too many enrolment attempts from this address this minute, or more than six key rotations by one principal this minute; `Retry-After` | Retry after `Retry-After` |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
 | 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings (or they were read and are gone), or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
@@ -571,7 +576,8 @@ proved:
    a key with no principal reaches, and which answers as its own section says.
 3. **404 `unknown_route`, 405.**
 4. **429, then 503 `busy`**: the two concurrency limits. They are taken before the body is read, so a client
-   that sends its body slowly holds one of its own slots while it does.
+   that sends its body slowly holds one of its principal's slots while it does. A caller with no principal, which
+   reaches only `POST /v1/enrol`, holds one of the slots that all such callers share.
 5. **403.** Authorisation is asked before the topic is looked up: a principal that may not use a topic gets 403
    whether or not the topic exists. On the consumer routes the consumer name is checked first (400, `malformed`),
    so a bad name gets 400 before 403. On taking a lease and on registering a consumer, the body (413, then 400) and
