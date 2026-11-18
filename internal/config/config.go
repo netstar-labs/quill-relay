@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -97,7 +97,7 @@ var ErrConfig = errors.New("invalid configuration")
 // Load reads a configuration file. It is decoded strictly: an unknown field,
 // a name given twice and anything after the object are errors.
 func Load(path string) (*File, error) {
-	b, err := os.ReadFile(path)
+	b, err := readFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
@@ -121,6 +121,25 @@ func Load(path string) (*File, error) {
 		return nil, fmt.Errorf("%w: %s: %v", ErrConfig, path, err)
 	}
 	return &f, nil
+}
+
+// readFile reads a configuration file. The file is opened without waiting for
+// a writer and its mode tested once it is open, so that a FIFO, which would
+// otherwise hold the open for ever, is refused at once.
+func readFile(path string) ([]byte, error) {
+	f, err := codec.OpenFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s has mode %v: it must be a regular file", path, fi.Mode())
+	}
+	return io.ReadAll(f)
 }
 
 // Level is the logger's level.
