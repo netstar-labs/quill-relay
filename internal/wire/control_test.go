@@ -28,6 +28,25 @@ func TestSumEncoding(t *testing.T) {
 	}
 }
 
+// RecordSum is the check a shipper and the relay each compute, so a change to
+// it passes every test that compares the two. These values pin it by literal,
+// computed independently of this package: CRC-32C of the source time as eight
+// big-endian bytes followed by the payload (docs/protocol.md).
+func TestRecordSumKnownAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		at      int64
+		payload string
+		want    string
+	}{
+		{1700000000, "hello", "71947b67"},
+		{-1, "", "48674bc7"},
+	} {
+		if got := FormatSum(RecordSum(tc.at, []byte(tc.payload))); got != tc.want {
+			t.Errorf("RecordSum(%d, %q) = %s, want %s", tc.at, tc.payload, got, tc.want)
+		}
+	}
+}
+
 // The JSON control bodies, as bytes: what docs/protocol.md shows for each.
 func TestControlBodies(t *testing.T) {
 	at := int64(1700000000)
