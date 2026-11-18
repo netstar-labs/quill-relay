@@ -170,13 +170,16 @@ func TestTheLifeOfAKey(t *testing.T) {
 	}
 
 	// Revocation: by key, then by principal. It needs no reload.
-	if out := ok(t, "", "enrol", "revoke", "-root", root, public); !strings.Contains(out, "revoked 1 ") {
-		t.Fatalf("revoke said %q", out)
+	if out, want := ok(t, "", "enrol", "revoke", "-root", root, public), "revoked 1 keys and tokens of "+public+"; the relay refuses them from its next request"; out != want {
+		t.Fatalf("revoke said %q, want %q", out, want)
 	}
 	if _, err := topicsOf(t, manual); err == nil {
 		t.Fatal("a revoked key was accepted")
 	}
-	ok(t, "", "enrol", "revoke", "-root", root, "edge-07")
+	// Three: the enrolled key, the key it was rotated to, and the second enrolled one.
+	if out, want := ok(t, "", "enrol", "revoke", "-root", root, "edge-07"), "revoked 3 keys and tokens of edge-07; the relay refuses them from its next request"; out != want {
+		t.Fatalf("revoke said %q, want %q", out, want)
+	}
 	for _, identity := range []string{edge, second} {
 		if _, err := topicsOf(t, identity); err == nil {
 			t.Fatalf("%s: a key of a revoked principal was accepted", identity)

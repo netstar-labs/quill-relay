@@ -590,14 +590,19 @@ func stat(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "head %d\nfirst %d\nrecords %d\nbytes %d\nsegments %d\n", st.Head, st.First, st.Records, st.Bytes, st.Segments)
+	writeStats(stdout, st)
+	return nil
+}
+
+// writeStats prints what stat prints: scripts read these lines.
+func writeStats(w io.Writer, st client.Stats) {
+	fmt.Fprintf(w, "head %d\nfirst %d\nrecords %d\nbytes %d\nsegments %d\n", st.Head, st.First, st.Records, st.Bytes, st.Segments)
 	for _, h := range st.Holes {
-		fmt.Fprintf(stdout, "hole %d to %d\n", h.From, h.To)
+		fmt.Fprintf(w, "hole %d to %d\n", h.From, h.To)
 	}
 	if st.DedupIncomplete {
-		fmt.Fprintln(stdout, "dedup incomplete: the relay rebuilt its stream table across a gap; a retry of records older than the gap may be stored twice")
+		fmt.Fprintln(w, "dedup incomplete: the relay rebuilt its stream table across a gap; a retry of records older than the gap may be stored twice")
 	}
-	return nil
 }
 
 func streams(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
@@ -615,13 +620,18 @@ func streams(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, st
 		return err
 	}
 	for _, s := range list {
-		line := fmt.Sprintf("%x mark %d at %d seen %s gaps %d resets %d", s.ID, s.HWM, s.LastCentral, s.LastSeen.UTC().Format(time.RFC3339), s.GapsTotal, s.Resets)
-		for _, g := range s.Gaps {
-			line += fmt.Sprintf(" gap %d-%d", g.From, g.To)
-		}
-		fmt.Fprintln(stdout, line)
+		fmt.Fprintln(stdout, streamLine(s))
 	}
 	return nil
+}
+
+// streamLine is the line streams prints for one stream: scripts read it.
+func streamLine(s client.StreamInfo) string {
+	line := fmt.Sprintf("%x mark %d at %d seen %s gaps %d resets %d", s.ID, s.HWM, s.LastCentral, s.LastSeen.UTC().Format(time.RFC3339), s.GapsTotal, s.Resets)
+	for _, g := range s.Gaps {
+		line += fmt.Sprintf(" gap %d-%d", g.From, g.To)
+	}
+	return line
 }
 
 func consumers(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
@@ -639,18 +649,23 @@ func consumers(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, 
 		return err
 	}
 	for _, ci := range list {
-		line := fmt.Sprintf("%s offset %d lag %d", ci.Name, ci.Offset, ci.Lag)
-		for _, mark := range []struct {
-			on   bool
-			text string
-		}{{ci.Protected, " protected"}, {ci.Leased, " leased"}, {ci.Damaged, " DAMAGED"}} {
-			if mark.on {
-				line += mark.text
-			}
-		}
-		fmt.Fprintln(stdout, line)
+		fmt.Fprintln(stdout, consumerLine(ci))
 	}
 	return nil
+}
+
+// consumerLine is the line consumers prints for one consumer: scripts read it.
+func consumerLine(ci client.ConsumerInfo) string {
+	line := fmt.Sprintf("%s offset %d lag %d", ci.Name, ci.Offset, ci.Lag)
+	for _, mark := range []struct {
+		on   bool
+		text string
+	}{{ci.Protected, " protected"}, {ci.Leased, " leased"}, {ci.Damaged, " DAMAGED"}} {
+		if mark.on {
+			line += mark.text
+		}
+	}
+	return line
 }
 
 func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
