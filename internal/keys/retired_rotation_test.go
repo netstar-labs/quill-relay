@@ -2,6 +2,8 @@ package keys
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -64,6 +66,43 @@ func TestARotationSecretIsRefusedOnceItsKeyHasExpired(t *testing.T) {
 	}
 	wantBound(t, s, k2, "")
 	wantBound(t, s, k1, "")
+}
+
+// A rotation secret whose key is already in its grace is refused, and is not
+// spent: a relay that wrote it before a key in its grace was refused a
+// rotation (a secret issued by an earlier version, simulated here by retiring
+// the key after the secret was issued) must not bind a successor with no end.
+func TestARotationSecretOfAKeyInItsGraceIsRefused(t *testing.T) {
+	c := newClock()
+	dir := t.TempDir()
+	s := openStore(t, dir, c) // grace: one hour
+	_, k1 := newKey(t)
+	_, k3 := newKey(t)
+	if err := s.Bind(k1, "edge-07", "op"); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := s.Issue("edge-07", "rotation", time.Hour, &k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retireIn(t, s, k1, time.Hour)
+	c.advance(30 * time.Minute) // k1 is in its grace, the secret is live
+	path := filepath.Join(dir, "bindings")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Redeem(k3, secret); !errors.Is(err, ErrRefused) {
+		t.Fatalf("a rotation of a key in its grace: %v", err)
+	}
+	wantBound(t, s, k3, "")
+	bindings, tokens, _ := s.List()
+	if len(bindings) != 1 || len(tokens) != 1 {
+		t.Fatalf("a refused redemption left %d bindings and %d tokens; want 1 and 1", len(bindings), len(tokens))
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatal("a refused redemption changed the file")
+	}
 }
 
 // A key cannot redeem the secret of its own rotation, even after it has

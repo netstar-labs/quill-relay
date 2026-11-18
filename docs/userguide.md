@@ -518,7 +518,7 @@ grace period (`key_grace`, 24 hours). **Programs still running with the old key 
 grace period.** If the command is interrupted, run it again: it finishes what it began.
 
 A key that a rotation has retired works for the grace period and no longer than that: it cannot start another
-rotation (the relay answers 403 `enrol_refused`) and cannot be bound again by redeeming a rotation secret.
+rotation (the relay answers 403 `enrol_refused`), cannot be bound again by redeeming a rotation secret, and a rotation secret that it was given before it was retired no longer binds a successor (the relay answers 403 `enrol_refused` and the secret is not spent).
 
 ### Changing the relay's key
 

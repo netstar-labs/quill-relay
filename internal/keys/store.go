@@ -439,9 +439,11 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 		if at < 0 || slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == key && !expired(b.Expires, now) }) {
 			return ErrRefused
 		}
-		// A rotation retires a key that is still bound, and never the key that
-		// redeems it: otherwise a key that has run out would bind itself again.
-		if r := d.Tokens[at].Retires; r != nil && (key == *r || !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *r && !expired(b.Expires, now) })) {
+		// A rotation retires a key that is bound and not already retiring (the
+		// test Issue applies), and never the key that redeems it: otherwise a
+		// key that has run out would bind itself again, and a key in its grace
+		// would have a successor with no end.
+		if r := d.Tokens[at].Retires; r != nil && (key == *r || !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *r && b.Expires == 0 })) {
 			return ErrRefused
 		}
 		d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Key == key }) // an expired link that this key was

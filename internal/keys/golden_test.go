@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -71,7 +72,7 @@ const (
       "at": 1700000000,
       "by": "operator",
       "expires": 1700003600,
-      "retires": "` + goldenPin + `"
+      "retires": "` + goldenOther + `"
     }
   ]
 }
@@ -145,7 +146,7 @@ func TestGoldenBindingsFile(t *testing.T) {
 	other := ID(seq(0x21))
 	if err != nil || len(bindings) != 2 || len(tokens) != 1 ||
 		bindings[0].Expires != 1700090000 || *bindings[0].RotatedFrom != other || bindings[0].By != "operator" || bindings[1].At != 1699990000 ||
-		tokens[0].Hash != goldenHash || tokens[0].Principal != "edge-08" || *tokens[0].Retires != ID(seq(1)) || tokens[0].Expires != 1700003600 {
+		tokens[0].Hash != goldenHash || tokens[0].Principal != "edge-08" || *tokens[0].Retires != other || tokens[0].Expires != 1700003600 {
 		t.Fatalf("the golden bindings file was read as %+v %+v, %v"+changed, bindings, tokens, err)
 	}
 	if _, err := s.Revoke("nobody"); err != nil {
@@ -154,14 +155,17 @@ func TestGoldenBindingsFile(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != goldenBindings {
 		t.Fatalf("the golden bindings file was written back as\n%s"+changed, got)
 	}
-	// The token in it is the golden token's: redeeming it retires the first key
-	// an hour on (the grace of this store), which is sooner than it was due.
+	// The token in it is the golden token's, and it names the key that has no
+	// end (a rotation of a key already in its grace is refused): redeeming it
+	// binds the redeemer as edge-08 and retires that key an hour on (the grace
+	// of this store).
 	_, k := newKey(t)
-	if b, err := s.Redeem(k, Secret(seq(0xa0))); err != nil || b.Principal != "edge-08" || *b.RotatedFrom != ID(seq(1)) {
+	if b, err := s.Redeem(k, Secret(seq(0xa0))); err != nil || b.Principal != "edge-08" || *b.RotatedFrom != other {
 		t.Fatalf("redeeming the golden token: %+v, %v", b, err)
 	}
 	bindings, _, _ = s.List()
-	if bindings[0].Expires != c.now().Add(time.Hour).Unix() {
-		t.Fatalf("the retired key expires at %d", bindings[0].Expires)
+	at := slices.IndexFunc(bindings, func(b Binding) bool { return b.Key == other })
+	if at < 0 || bindings[at].Expires != c.now().Add(time.Hour).Unix() {
+		t.Fatalf("the retired key is listed as %+v", bindings)
 	}
 }

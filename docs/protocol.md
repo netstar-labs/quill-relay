@@ -403,9 +403,10 @@ gets 429 `principal_busy` until one expires.
 
 Only a key that is bound and has no end can start a rotation. A key that a rotation has already retired, still
 working in its grace period, gets 403 `enrol_refused` and no secret. At `POST /v1/enrol` a rotation secret is
-refused, with the same code, when it is redeemed over a connection made with the very key it would retire, or when
-that key has expired by then; the secret is not spent. The retired key therefore ends at its time, and neither
-asks for a successor nor binds itself again (decision 68).
+refused, with the same code, when it is redeemed over a connection made with the very key it would retire, when
+that key is already retiring (a secret issued before the key was retired, as an earlier version could), or when that
+key has expired by then; the secret is not spent. The retired key therefore ends at its time, and neither asks for a
+successor, nor binds itself again, nor leaves a secret that binds one with no end (decision 68).
 
 A principal may start at most six rotations a minute, counted in whole minutes and by principal, not by source
 address, and counting a call whether or not it then succeeds. The seventh call in a minute gets 429
@@ -551,7 +552,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 400 | `malformed` | A body or request that does not decode or breaks a rule above | Permanent |
 | 401 | `unauthenticated` | No accepted credential | Permanent |
 | 403 | `forbidden` | The principal may not do this | Permanent |
-| 403 | `enrol_refused` | A token that cannot be redeemed, for whatever reason, a rotation secret redeemed by the key it retires or after that key expired, or a key that is retiring or retired asking to rotate | Permanent; a new token is needed |
+| 403 | `enrol_refused` | A token that cannot be redeemed, for whatever reason, a rotation secret redeemed by the key it retires, while that key is retiring, or after that key expired, or a key that is retiring or retired asking to rotate | Permanent; a new token is needed |
 | 404 | `unknown_topic`, `unknown_consumer` | No such topic, or no such consumer | Permanent |
 | 404 | `unknown_route` | No such path | Permanent |
 | 405 | `method_not_allowed` | The path exists, for another method; `Allow` names it | Permanent |
@@ -669,3 +670,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-17 | Text only, no byte changed (owner's approval of A1-11): `POST /v1/keys/rotate` from a key that is retiring or has retired, and a rotation secret redeemed at `POST /v1/enrol` by the key it retires or after that key expired, are 403 `enrol_refused`; a code and status already in the table |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-13): a client refuses an enrolment token of another version with `not an enrolment token: version N, want 1` instead of the bare refusal |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-16): over HTTP/1.1 a body refused by its declared length is answered 413 and the connection closed, so a client still sending may see a write error or a reset and no status; it should treat that as a probable 413, and can send `Expect: 100-continue` or use HTTP/2 to get the status |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A6-17): a rotation secret redeemed at `POST /v1/enrol` while the key it would retire is already retiring is 403 `enrol_refused` and is not spent, as it already was for a key that had expired; a code and status already in the table |
