@@ -52,7 +52,7 @@ type fileJSON struct {
 
 // readOwned reads a file that only its owner may read or write.
 func readOwned(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := codec.OpenFile(path)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"os"
+	"syscall"
 )
 
 // MaxFile bounds what is read of a key file, a bindings file or an access
@@ -19,6 +21,15 @@ var ErrTooLarge = errors.New("too large")
 // encoding/json would take the last of two values for one name without a word.
 func DecodeStrict(b []byte, v any) error {
 	return jsonv2.Unmarshal(b, v, jsonv2.RejectUnknownMembers(true))
+}
+
+// OpenFile opens a file to be read, and does not wait in the open. Opening a
+// FIFO that has no writer for reading blocks until one comes, so a caller that
+// opens first and tests the mode afterwards never reaches the test; with
+// O_NONBLOCK the open returns at once and the caller's test of the opened
+// file's mode refuses it. A regular file reads as it always did.
+func OpenFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
 // ReadLimited reads r to its end, or fails with ErrTooLarge if r holds more

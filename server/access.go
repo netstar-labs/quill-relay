@@ -2,7 +2,6 @@ package server
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -48,7 +47,7 @@ func LoadRules(path string) (*Rules, error) {
 // new rules, so removing a principal or a line revokes it without a restart.
 // If the file cannot be used, the rules in force stay as they were.
 func (r *Rules) Reload() error {
-	f, err := os.Open(r.path)
+	f, err := codec.OpenFile(r.path)
 	if err != nil {
 		return fmt.Errorf("%w: access file: %w", ErrConfig, err)
 	}
