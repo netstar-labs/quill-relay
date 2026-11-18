@@ -46,8 +46,8 @@ type LeaseResponse struct {
 // Next, the offset to commit, and Time, to commit the first sequence at or
 // after that Unix time.
 type CommitRequest struct {
-	Next uint64 `json:"next,omitempty"`
-	Time *int64 `json:"time,omitempty"`
+	Next *uint64 `json:"next,omitempty"`
+	Time *int64  `json:"time,omitempty"`
 }
 
 // OffsetResponse answers a commit, and GET …/offset?time=, where Lag is absent.

@@ -173,7 +173,7 @@ func (c *Consumer) commit(req wire.CommitRequest) error {
 // quill's durability: it survives a relay crash, and after the relay host's
 // operating system crashes it may roll back, never forward. An error means the
 // offset may or may not have been stored.
-func (c *Consumer) Commit(next uint64) error { return c.commit(wire.CommitRequest{Next: next}) }
+func (c *Consumer) Commit(next uint64) error { return c.commit(wire.CommitRequest{Next: &next}) }
 
 // SeekToTime commits the first central sequence stored at or after t.
 func (c *Consumer) SeekToTime(t time.Time) error {

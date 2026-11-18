@@ -55,7 +55,8 @@ func TestControlBodies(t *testing.T) {
 		`{"protect":"on","rewind":true}`: LeaseRequest{Protect: ProtectOn, Rewind: true},
 		`{"release":true}`:               LeaseRequest{Release: true},
 		`{"token":"00ff","ttl_ms":30000,"offset":7,"lag":3,"protected":true}`: LeaseResponse{Token: "00ff", TTLMillis: 30000, Offset: 7, Lag: 3, Protected: true},
-		`{"next":42}`:                   CommitRequest{Next: 42},
+		`{"next":42}`:                   CommitRequest{Next: u64(42)},
+		`{"next":0}`:                    CommitRequest{Next: u64(0)},
 		`{"time":1700000000}`:           CommitRequest{Time: &at},
 		`{"offset":42,"lag":8}`:         OffsetResponse{Offset: 42, Lag: 8},
 		`{"offset":42}`:                 OffsetResponse{Offset: 42},
@@ -72,7 +73,7 @@ func TestControlBodies(t *testing.T) {
 			t.Errorf("%T encodes as\n%s\nwant\n%s", v, got, want)
 		}
 	}
-	if got, err := DecodeControl[CommitRequest]([]byte(` {"time":1700000000} ` + "\n")); err != nil || got.Time == nil || *got.Time != at || got.Next != 0 {
+	if got, err := DecodeControl[CommitRequest]([]byte(` {"time":1700000000} ` + "\n")); err != nil || got.Time == nil || *got.Time != at || got.Next != nil {
 		t.Errorf("a commit by time: %+v, %v", got, err)
 	}
 	if got, err := DecodeControl[LeaseRequest]([]byte(`{"protect":"off","release":true}`)); err != nil || got != (LeaseRequest{Protect: ProtectOff, Release: true}) {
@@ -164,3 +165,6 @@ func check[T comparable](t *testing.T, b []byte, _ T) {
 		t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, v, again, err)
 	}
 }
+
+// u64 is the address of n, for a CommitRequest whose Next is present.
+func u64(n uint64) *uint64 { return &n }

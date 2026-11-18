@@ -454,12 +454,12 @@ func TestLeases(t *testing.T) {
 		"no token": {"alice", ""}, "wrong token": {"alice", strings.Repeat("0", 32)},
 		"another principal": {"bob", l.Token}, "another lease's token": {"alice", other.Token},
 	} {
-		got, _, out := rawCall(t, ts, "PUT", offsetPath("billing"), c[0], c[1], wire.CommitRequest{Next: 5})
+		got, _, out := rawCall(t, ts, "PUT", offsetPath("billing"), c[0], c[1], wire.CommitRequest{Next: u64(5)})
 		if e, _ := wire.DecodeError(out); got != 409 || e.Code != wire.CodeLeaseLost {
 			t.Fatalf("a commit with %s: %d %s", name, got, out)
 		}
 	}
-	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 11}); o.Offset != 11 || o.Lag != 10 {
+	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(11)}); o.Offset != 11 || o.Lag != 10 {
 		t.Fatalf("a commit under the lease: %+v", o)
 	}
 	// Reads and commits keep it alive well past its length.
@@ -470,7 +470,7 @@ func TestLeases(t *testing.T) {
 	}
 	for range 8 {
 		time.Sleep(100 * time.Millisecond)
-		get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 12})
+		get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(12)})
 	}
 	if r := get[wire.LeaseResponse](t, ts, "POST", leasePath("billing"), "alice", l.Token, wire.LeaseRequest{}); r.Token != l.Token || r.Offset != 12 || r.Lag != 9 {
 		t.Fatalf("a renewal after 1.6 s of use: %+v", r)
@@ -480,7 +480,7 @@ func TestLeases(t *testing.T) {
 
 	// Left alone, it expires: the lock is released and the token is dead.
 	waitFor(t, "the lease to expire and release the quill lock", func() bool { return localConsumer(cfg.Root, "billing") == nil })
-	refused(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 13}, 409, wire.CodeLeaseLost)
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(13)}, 409, wire.CodeLeaseLost)
 	l2 := takeLease(t, ts, "bob", "billing", wire.LeaseRequest{})
 	if l2.Offset != 12 || l2.Token == l.Token {
 		t.Fatalf("the next holder: %+v", l2)
@@ -500,7 +500,8 @@ func TestLeases(t *testing.T) {
 		t.Fatalf("a seek to the beginning: %+v", o)
 	}
 	for name, body := range map[string]any{
-		"past the head": wire.CommitRequest{Next: 23}, "neither": wire.CommitRequest{}, "both": wire.CommitRequest{Next: 2, Time: &zero},
+		"past the head": wire.CommitRequest{Next: u64(23)}, "neither": wire.CommitRequest{}, "both": wire.CommitRequest{Next: u64(2), Time: &zero}, "both, next zero": wire.CommitRequest{Next: u64(0), Time: &zero},
+		"both, time first": `{"time":0,"next":0}`, "next zero alone": `{"next":0}`, "next null alone": `{"next":null}`,
 		"an unknown field": `{"next":2,"force":true}`, "two objects": `{"next":2}{"next":3}`, "not JSON": `next=2`, "empty": ``,
 	} {
 		got, _, out := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, body)
@@ -521,7 +522,7 @@ func TestLeases(t *testing.T) {
 	// A failed log takes its leases with it: the holder is told, and takes again.
 	s.topics[testTopic].fail(s.topics[testTopic].log, errInjected)
 	waitFor(t, "the reopen", func() bool { return !s.Stat().Topics[testTopic].Reopening })
-	refused(t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, wire.CommitRequest{Next: 2}, 409, wire.CodeLeaseLost)
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l3.Token, wire.CommitRequest{Next: u64(2)}, 409, wire.CodeLeaseLost)
 	if l4 := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{}); l4.Offset != 1 {
 		t.Fatalf("after the reopen: %+v", l4)
 	}
@@ -615,7 +616,7 @@ func TestConsumerRoutes(t *testing.T) {
 	if ahead.Offset != 900 || ahead.Lag != 0 {
 		t.Fatalf("a rewind lease: %+v", ahead)
 	}
-	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("local"), "carol", ahead.Token, wire.CommitRequest{Next: 3}); o.Offset != 3 || o.Lag != 3 {
+	if o := get[wire.OffsetResponse](t, ts, "PUT", offsetPath("local"), "carol", ahead.Token, wire.CommitRequest{Next: u64(3)}); o.Offset != 3 || o.Lag != 3 {
 		t.Fatalf("the rewinding commit: %+v", o)
 	}
 }
@@ -719,7 +720,7 @@ func TestAPrincipalSeesOnlyItsOwnStreamsAndTopics(t *testing.T) {
 	refused(t, ts, "POST", leasePath("reader-2"), "reader", "", wire.LeaseRequest{Protect: wire.ProtectOff}, 403, wire.CodeForbidden)
 	refused(t, ts, "POST", base+"/consumers/reader-2", "reader", "", wire.RegisterRequest{Protect: true}, 403, wire.CodeForbidden)
 	refused(t, ts, "DELETE", base+"/consumers/billing", "reader", "", nil, 403, wire.CodeForbidden)
-	refused(t, ts, "PUT", offsetPath("billing"), "reader", l.Token, wire.CommitRequest{Next: 2}, 403, wire.CodeForbidden)
+	refused(t, ts, "PUT", offsetPath("billing"), "reader", l.Token, wire.CommitRequest{Next: u64(2)}, 403, wire.CodeForbidden)
 	refused(t, ts, "GET", base+"/records?from=1&consumer=billing", "reader", l.Token, nil, 403, wire.CodeForbidden)
 	if a := takeLease(t, ts, "admin", "archive", wire.LeaseRequest{Protect: wire.ProtectOn}); !a.Protected {
 		t.Fatalf("admin's protected lease: %+v", a)
@@ -750,11 +751,11 @@ func TestALeasePastItsTimeIsDeadBeforeItsTimerRuns(t *testing.T) {
 	mustAppend(t, s, "edge", sid(1), 1, 5)
 	l := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
 	clock.Advance(3599)
-	get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 2})
+	get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(2)})
 	clock.Advance(3599) // renewed by the commit, so still live
-	get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 3})
+	get[wire.OffsetResponse](t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(3)})
 	clock.Advance(3600)
-	refused(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 4}, 409, wire.CodeLeaseLost)
+	refused(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(4)}, 409, wire.CodeLeaseLost)
 	refused(t, ts, "GET", base+"/records?from=1&consumer=billing", "alice", l.Token, nil, 409, wire.CodeLeaseLost)
 	if next := takeLease(t, ts, "bob", "billing", wire.LeaseRequest{}); next.Offset != 3 {
 		t.Fatalf("the next holder: %+v", next)
@@ -774,7 +775,7 @@ func TestAWaitingReadDoesNotOutliveItsLease(t *testing.T) {
 	if st != 200 {
 		t.Fatalf("the waiting read: %d %s", st, body)
 	}
-	if st, _, body := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: 1}); st != 200 {
+	if st, _, body := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(1)}); st != 200 {
 		t.Fatalf("a commit right after a full-length wait: %d %s", st, body)
 	}
 }
@@ -1129,3 +1130,6 @@ func TestAWaitThatRunsOutIsAnEmptyAnswer(t *testing.T) {
 		t.Errorf("%d reopens after a timeout", got)
 	}
 }
+
+// u64 is the address of n, for a CommitRequest whose Next is present.
+func u64(n uint64) *uint64 { return &n }

@@ -36,7 +36,7 @@ func TestOverlappingCommitsLeaveTheCachedOffsetAtTheRelaysLast(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		stored = req.Next
+		stored = *req.Next
 		puts++
 		first := puts == 1
 		answer := stored

@@ -252,7 +252,7 @@ func (s *Server) handleCommit(c *call) error {
 	if err != nil {
 		return err
 	}
-	if (req.Next == 0) == (req.Time == nil) {
+	if (req.Next == nil) == (req.Time == nil) {
 		return refuse(http.StatusBadRequest, wire.CodeMalformed, "give exactly one of next and time")
 	}
 	t.lmu.Lock()
@@ -264,7 +264,7 @@ func (s *Server) handleCommit(c *call) error {
 	if req.Time != nil {
 		err = l.consumer.SeekToTime(time.Unix(*req.Time, 0))
 	} else {
-		err = l.consumer.Commit(req.Next)
+		err = l.consumer.Commit(*req.Next)
 	}
 	if err != nil {
 		return err

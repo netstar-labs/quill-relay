@@ -418,7 +418,7 @@ func TestAccessRulesPerOperation(t *testing.T) {
 		{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{}, "worker keeper root"},
 		{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{Protect: wire.ProtectOn}, "keeper root"},
 		{"POST", base + "/consumers/other/lease", wire.LeaseRequest{}, "keeper root"},
-		{"PUT", base + "/consumers/billing/offset", wire.CommitRequest{Next: 1}, "worker keeper root"},
+		{"PUT", base + "/consumers/billing/offset", wire.CommitRequest{Next: u64(1)}, "worker keeper root"},
 		{"DELETE", base + "/consumers/billing", nil, "worker keeper root"},
 		// A topic that does not exist is forbidden like one that does, to all but
 		// a principal allowed every topic, who is told it is not there.
