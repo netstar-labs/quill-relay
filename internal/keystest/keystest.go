@@ -19,9 +19,14 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"math/big"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
@@ -134,4 +139,54 @@ func Forged(victim keys.ID) tls.Certificate {
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, ed25519.PublicKey(victim[:]), attacker)
 	must(err)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: attacker}
+}
+
+// Unparseable makes a certificate that crypto/x509 refuses, and says so with
+// the peer's own text: its URI has a host of hostBytes bytes and a space in
+// it, and the error quotes that host more than once. A TLS peer with no key
+// and no pin can send one, so what an error or a log line makes of it is a
+// stranger's to choose.
+func Unparseable(hostBytes int) tls.Certificate {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	must(err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "stranger"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().AddDate(1, 0, 0),
+		URIs:         []*url.URL{{Scheme: "http", Host: "ex" + strings.Repeat("a", hostBytes) + " b.example"}},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	must(err)
+	if _, err := x509.ParseCertificate(der); err == nil {
+		panic("keystest: the certificate parses")
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+}
+
+// ServeUnparseable listens on a loopback port and meets every connection with
+// a TLS handshake that presents Unparseable(hostBytes), the way a peer on the
+// path to a relay would. It returns the endpoint, "https://host:port", and
+// stops with the test.
+func ServeUnparseable(t testing.TB, hostBytes int) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	cfg := &tls.Config{Certificates: []tls.Certificate{Unparseable(hostBytes)}, MinVersion: tls.VersionTLS13}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(10 * time.Second))
+				tls.Server(c, cfg).Handshake() // the client refuses the certificate; nothing more is said
+			})
+		}
+	})
+	t.Cleanup(func() { ln.Close(); wg.Wait() })
+	return "https://" + ln.Addr().String()
 }

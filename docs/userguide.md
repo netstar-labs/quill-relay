@@ -401,6 +401,8 @@ same file.
   cannot fill the log. Keys that are not enrolled share one line a minute. The line names the source address
   of the request it was written for (`addr`), and the others of that minute are only counted. At log level
   `debug`, the failed handshakes that net/http reports go through the same budget: one line a minute, with the count.
+  A line that carries text a peer chose, such as a handshake failure that quotes its certificate, is cut at 1 KiB
+  and ends `...(cut)`; so is the text of an error the client library returns for a relay that could not be reached.
 - Any quill tool works on a topic's directory: it is an ordinary log.
 
 ### Sizing

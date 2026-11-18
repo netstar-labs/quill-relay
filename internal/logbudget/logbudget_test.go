@@ -44,3 +44,25 @@ func TestTheTableIsBounded(t *testing.T) {
 		t.Fatalf("the budget holds %d keys", len(b.last))
 	}
 }
+
+func TestCutKeepsWholeRunesAndSaysItCut(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"", 4, ""},
+		{"abcd", 4, "abcd"}, // exactly n is not cut
+		{"abcde", 4, "abcd...(cut)"},
+		{"abc\u00e9", 5, "abc\u00e9"},     // 5 bytes: the whole rune fits
+		{"abc\u00e9", 4, "abc...(cut)"},   // n falls inside the rune: it goes whole
+		{"ab\u00e9d", 3, "ab...(cut)"},    // n falls inside the rune
+		{"\u00e9\u00e9", 1, "...(cut)"},   // nothing whole fits
+		{"ab\xffcd", 3, "ab\xff...(cut)"}, // invalid bytes are kept as they are, up to n
+		{"abc", 0, "...(cut)"},
+	} {
+		if got := Cut(c.in, c.n); got != c.want {
+			t.Errorf("Cut(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+}

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/internal/logbudget"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -336,7 +337,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 func (c *Client) do(req *http.Request, okLimit int64) ([]byte, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, shortened(err)
 	}
 	defer resp.Body.Close()
 	c.id.learn(resp)
@@ -352,6 +353,32 @@ func (c *Client) do(req *http.Request, okLimit int64) ([]byte, error) {
 		return nil, c.statusError(resp, answer)
 	}
 	return answer, nil
+}
+
+// maxTransportText is the longest message kept of a transport's error. They are
+// a few hundred bytes, except that crypto/tls reads the relay's certificate
+// before the pin is checked, and its parse error quotes the peer's own strings:
+// a peer that is no relay sends 60 KB of URI and the error is 120 KB, for a
+// shipper's log line or a command's output to carry.
+const maxTransportText = 1 << 10
+
+// cutError is an error whose message was cut. It wraps the original, so errors.Is
+// and errors.As see what they did.
+type cutError struct {
+	err error
+	msg string
+}
+
+func (e *cutError) Error() string { return e.msg }
+func (e *cutError) Unwrap() error { return e.err }
+
+// shortened returns err, or, if its message is longer than maxTransportText, an
+// error that wraps it with the message cut.
+func shortened(err error) error {
+	if msg := err.Error(); len(msg) > maxTransportText {
+		return &cutError{err, logbudget.Cut(msg, maxTransportText)}
+	}
+	return err
 }
 
 // control makes a request whose answer is a JSON body, within RequestTimeout.

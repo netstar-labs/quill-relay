@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
+	"github.com/netstar-labs/quill-relay/internal/logbudget"
 )
 
 // Serve serves the relay's API on ln over TLS 1.3 until Close, and then
@@ -179,7 +180,15 @@ func (s *Server) notice(principal, kind, msg string, args ...any) {
 // A failed handshake is one of them, and a stranger can make any number, so
 // they go through the same budget as a refusal, one line a minute for the
 // handshakes and one for anything else, each with the count held back.
+//
+// A line is also bounded in length: when a peer's certificate does not parse,
+// net/http's error quotes the peer's own strings, and a stranger who sends
+// 60 KB of them would have the relay write 120 KB, at the budget's pace.
 type serverLog struct{ s *Server }
+
+// maxHTTPLogLine is the longest message kept from net/http: a handshake error
+// with an address and a reason is a few hundred bytes.
+const maxHTTPLogLine = 1 << 10
 
 func (l serverLog) Write(p []byte) (int, error) {
 	// Not asked for below Debug: the budget is not spent on a line nobody reads.
@@ -187,6 +196,7 @@ func (l serverLog) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	msg := strings.TrimSuffix(string(p), "\n")
+	msg = logbudget.Cut(msg, maxHTTPLogLine)
 	kind := "http_server"
 	if strings.HasPrefix(msg, "http: TLS handshake error") {
 		kind = "tls_handshake"
