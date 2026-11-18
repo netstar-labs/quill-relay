@@ -401,7 +401,9 @@ comes at start: a relay that is stopped and cannot start is down. The order belo
 2. Run the older release's `-check` on it. An older relay refuses a field it does not know, with an error
    that names it, and a file that passes the newer `-check` is no evidence that it passes the older one.
 3. Install the older binary and restart. The checkpoint is read as the section on what the relay remembers
-   says: an older relay does not read the newer one, and rebuilds the topic from the log.
+   says: an older relay does not read the newer one, and rebuilds the topic from the log. That undoes a reset
+   that no record has yet followed, and a shipper that keeps running can then drop records without stopping:
+   stop the shippers before the relay goes back (see that section).
 
 A `SIGHUP` that carries a refused file does not stop a relay that is running (see above): it is logged, and
 the relay keeps what it had. That is a reason to check first, not to skip the check: the next restart reads the
@@ -461,7 +463,28 @@ checkpoints them every ten seconds, and after a crash rebuilds them from the che
   is the stream's own between such points. `Stat` counts both kinds of forgetting (`Evicted`, `Expired`).
 - A relay reads the checkpoints of the earlier relay versions. An older relay does not read the newer
   checkpoint (version 2): after going back to it, the topic is rebuilt from the whole log, which takes longer,
-  and a stream whose records retention has deleted is forgotten.
+  and a stream whose records retention has deleted is forgotten. A reset that no record has yet followed lives
+  only in the checkpoint, so going back undoes it: the stream's mark returns to the one the log shows, its
+  reset count to the resets the log shows, and its last use to the time of its last record. Records the
+  sender then sends under the reset's numbering, at or below that mark, are acknowledged as duplicates and are
+  not stored, and the acknowledgement looks like success. A reset that a record has followed is in the log and
+  is kept. A lost or unreadable checkpoint does the same on any version. What to do depends on who sends:
+  - A shipper started after going back finds the stream rewound and stops (`quill-ship run` exits 3), because
+    the relay's mark is above its head or the record at the mark is not the one the relay stored;
+    `quill-ship reset` answers it as it does a restored log (see above).
+  - A shipper that keeps running across the going back stops only while the edge log's head is still below the
+    mark at an acknowledgement. Once the head has passed it, as when the edge log went on being written while
+    the relay was down, the shipper counts the records at or below the mark as duplicates without stopping and
+    without an error; the relay keeps what it had at those numbers, and a restarted shipper does not stop
+    either, nor does `quill-ship reset` find the log rewound. Stop every shipper of the topic before the relay
+    goes back, so that each is started after it and meets the stop above. Its `duplicates` in the progress line
+    shows the loss, but it counts per process and also rises legitimately after a crash.
+  - Records dropped that way can be brought back while the edge log still holds them: stop the shipper, lower
+    the stream with `quill-relay reset -stream ID -to N`, where N is the number it was reset to before, and
+    start the shipper, which ships again from N + 1. What the relay had already stored above N is stored a
+    second time, so those records are in the log twice.
+  - A direct sender must ask the relay for the stream's state (`client.Stream.State`) before it sends, and
+    reset the stream again if the mark is above where it means to send from.
 - If a rebuild meets records that retention has already deleted, some streams may be missing. The topic's
   stat then says **dedup incomplete**, until `stream_ttl` has passed: a retry of records older than the gap
   may be stored twice.
