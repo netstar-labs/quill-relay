@@ -89,7 +89,7 @@ func TestAProducerReportsAGapInAnAcknowledgement(t *testing.T) {
 	}
 	attrs := map[string]any{}
 	lines[0].Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
-	if attrs["topic"] != testTopic || attrs["gap"] != uint64(7) || attrs["before"] != uint64(2) {
+	if attrs["topic"] != testTopic || attrs["gap"] != uint64(7) || attrs["before"] != uint64(2) || attrs["held_back"] != uint64(0) {
 		t.Fatalf("attributes %v", attrs)
 	}
 	send(2)

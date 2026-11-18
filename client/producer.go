@@ -176,8 +176,11 @@ func (c *Client) retire(p *Producer) {
 // Gaps returns how many acknowledgements have reported a gap: stream sequences the
 // relay never received before the first record it stored from a request. A Producer
 // sends each record only after every one before it was acknowledged, so a gap says
-// the relay lost records it had acknowledged as durable. The Producer has logged
-// each at Error through the client's Logger; delivery goes on as it did.
+// the relay lost records it had acknowledged as durable. Every one is counted
+// here. The Producer logs at Error through the client's Logger the first, and
+// then at most one a minute, with the number held back since the last line in
+// its held_back attribute, so a relay that reports a gap with every
+// acknowledgement does not set the size of the log; delivery goes on as it did.
 func (p *Producer) Gaps() uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()

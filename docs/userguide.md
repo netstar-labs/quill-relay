@@ -194,8 +194,9 @@ What to know:
 - **An acknowledgement that reports a gap is an error to look at.** A producer sends a record only after every
   one before it was acknowledged, so a gap in an acknowledgement (sequences the relay says it never received)
   means the relay lost records it had acknowledged as durable, for instance a log restored from a backup. The
-  producer logs it at `Error` through the client's `Logger`, and `Producer.Gaps()` counts them. Delivery goes on
-  as before.
+  producer logs the first at `Error` through the client's `Logger` and then at most one line a minute, which
+  says in `held_back` how many it left out since the last, and `Producer.Gaps()` counts every one. Delivery
+  goes on as before.
 - **A refusal no retry can change stops the producer.** When the relay answers a request with a status
   that is permanent (a 4xx other than 408 and 429: the key is revoked, the access file does not allow the topic), the producer
   stops, and `Append` and `Sync` return that error. `Producer.Acked()` then says how many records of the stream
