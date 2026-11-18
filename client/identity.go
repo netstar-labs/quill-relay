@@ -39,11 +39,11 @@ type identity struct {
 	pins atomic.Pointer[[]keys.ID]
 	mu   sync.Mutex // one change to the pins at a time; guards retryAt
 	// unsaved is set when the pins in memory are not yet in the key file, because
-	// the file's lock was held too long or the write failed. The next 200 saves
-	// them, once retryAt has passed.
+	// the file's lock was held too long, the write failed, or the last save was
+	// too recent. The next 200 saves them, once retryAt has passed.
 	unsaved atomic.Bool
 	retryAt time.Time
-	retry   time.Duration // how long after a failed save the next may be tried
+	retry   time.Duration // how long after a save, done or failed, the next may be tried
 }
 
 const (
@@ -52,8 +52,11 @@ const (
 	// hung, and no request may wait on it for long. The pins are kept in memory
 	// meanwhile.
 	saveWait = 200 * time.Millisecond
-	// saveRetry is how long after a failed save the next is tried, so that a
-	// lock that stays held costs one request in saveRetry saveWait, not all.
+	// saveRetry is how long after a save the next is tried, so that a lock that
+	// stays held costs one request in saveRetry saveWait, not all, and a relay
+	// that changes the pins with every answer causes one durable rewrite of the
+	// key file in saveRetry, not one per request. A change of pins that is held
+	// back is in memory at once and in the file with the first answer after it.
 	saveRetry = 5 * time.Second
 )
 
@@ -107,6 +110,7 @@ func (id *identity) verify(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 // restarted after the relay moved to its next key still knows it. The pins
 // take effect in memory at once; saving them waits at most saveWait for the key
 // file's lock, and a save that did not happen is tried again with a later answer.
+// Saves are at least saveRetry apart, whether or not the last one worked.
 func (id *identity) learn(resp *http.Response) {
 	if resp.StatusCode != http.StatusOK {
 		return // an answer that may not have come from past authentication announces nothing
@@ -144,9 +148,9 @@ func (id *identity) learn(resp *http.Response) {
 		f.Pins = want
 		return true, nil
 	})
+	id.retryAt = time.Now().Add(id.retry)
 	if err != nil {
 		// Not fatal now, but it will be after a restart once the relay has moved on.
-		id.retryAt = time.Now().Add(id.retry)
 		id.log.Error("the relay's keys changed and the key file could not be updated", "file", id.path, "pins", want, "err", err)
 		return
 	}

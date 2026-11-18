@@ -55,3 +55,26 @@ func TestRetriesAreLoggedOnceAMinuteWithTheCountHeldBack(t *testing.T) {
 		t.Fatalf("a minute later: %q", l)
 	}
 }
+
+// The relay chooses the Gap of every acknowledgement, so the line that says it
+// recorded one is let through once a minute, like a retry, with the count held back.
+func TestARelaysGapReportsAreLoggedOnceAMinuteWithTheCountHeldBack(t *testing.T) {
+	var logged bytes.Buffer
+	now := time.Unix(1_000_000, 0)
+	s := &Shipper{
+		cfg: Config{now: func() time.Time { return now }},
+		log: slog.New(slog.NewTextHandler(&logged, nil)),
+	}
+	for range 20 {
+		s.relayGap(7, 100)
+		now = now.Add(time.Second)
+	}
+	if l := strings.Split(strings.TrimSpace(logged.String()), "\n"); len(l) != 1 || !strings.Contains(l[0], "held_back=0") {
+		t.Fatalf("20 reports within a minute logged as %q, want one line", l)
+	}
+	now = now.Add(time.Minute)
+	s.relayGap(7, 100)
+	if l := strings.Split(strings.TrimSpace(logged.String()), "\n"); len(l) != 2 || !strings.Contains(l[1], "held_back=19") {
+		t.Fatalf("after a minute: %q, want a second line with held_back=19", l)
+	}
+}

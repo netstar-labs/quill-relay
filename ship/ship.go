@@ -116,6 +116,7 @@ type Shipper struct {
 	mu   sync.Mutex
 	stat Stat
 	warn logbudget.Budget // a retry is logged once a minute
+	gaps logbudget.Budget // so is the relay's report of a gap
 }
 
 // Open opens the edge log and takes the shipper's consumer in it, creating it
@@ -169,6 +170,16 @@ func (s *Shipper) retrying(err error, wait time.Duration) {
 		return
 	}
 	s.log.Warn("the relay did not take the records; retrying", "err", err, "retry_in", wait, "held_back", held)
+}
+
+// relayGap logs that the relay recorded a gap in the stream, at most once a
+// minute: the relay chooses the Gap of every acknowledgement.
+func (s *Shipper) relayGap(sequences, first uint64) {
+	ok, held := s.gaps.Allow("", s.cfg.now())
+	if !ok {
+		return
+	}
+	s.log.Info("the relay recorded a gap in the stream", "sequences", sequences, "before", first, "held_back", held)
 }
 
 // Stat returns the shipper's counters.
@@ -398,7 +409,7 @@ func (s *Shipper) Run(ctx context.Context) error {
 			return fmt.Errorf("ship: commit %d: %w", last+1, err)
 		}
 		if ack.Gap > 0 {
-			s.log.Info("the relay recorded a gap in the stream", "sequences", ack.Gap, "before", first)
+			s.relayGap(ack.Gap, first)
 		}
 		s.mu.Lock()
 		s.stat.Shipped += ack.Accepted

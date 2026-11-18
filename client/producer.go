@@ -14,6 +14,7 @@ import (
 
 	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/internal/codec"
+	"github.com/netstar-labs/quill-relay/internal/logbudget"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -111,6 +112,8 @@ type Producer struct {
 	slow    slowLimit     // records per request after a timeout halved it; it grows back
 	gaps    uint64        // acknowledgements that reported a gap
 	changed chan struct{} // closed and replaced whenever acked, err or failing change
+
+	gapLog logbudget.Budget // a gap is logged once a minute; every one is counted in gaps
 }
 
 // Topic returns the Producer for a topic, creating it on the first call. A
@@ -487,8 +490,12 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 		// The records are stored, but the relay never received the sequences just before
 		// them, which this Producer had been told were durable. Said before the
 		// acknowledgement is applied, so that a Sync that returns has it in the log.
-		p.c.opt.Logger.Error("the relay reports a gap before records of a producer's stream: records it acknowledged earlier are missing",
-			"topic", p.topic, "stream", fmt.Sprintf("%x", p.id), "gap", ack.Gap, "before", first+ack.Duplicates, "hwm", ack.HWM)
+		// Once a minute: a relay that says it with every acknowledgement does not set
+		// the size of the log.
+		if ok, held := p.gapLog.Allow("", time.Now()); ok {
+			p.c.opt.Logger.Error("the relay reports a gap before records of a producer's stream: records it acknowledged earlier are missing",
+				"topic", p.topic, "stream", fmt.Sprintf("%x", p.id), "gap", ack.Gap, "before", first+ack.Duplicates, "hwm", ack.HWM, "held_back", held)
+		}
 	}
 	p.mu.Lock()
 	if ack.Gap > 0 {

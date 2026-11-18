@@ -137,6 +137,7 @@ func TestThePinsFollowTheRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	id.retry = 0 // this test follows each change; the spacing of saves is tested on its own
 	next, third := keystest.NewRelay(t.TempDir()), keystest.NewRelay(t.TempDir())
 	inFile := func() []keys.ID {
 		f, err := keys.Load(path)
