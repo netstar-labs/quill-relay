@@ -5,10 +5,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -47,7 +49,7 @@ func (s *Server) Serve(ln net.Listener) error {
 		WriteTimeout:      lim.WriteTimeout,
 		IdleTimeout:       lim.IdleTimeout,
 		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+		ErrorLog:          log.New(serverLog{s}, "", 0),
 		// The handler finds its connection here, to tell it when a request
 		// has been authenticated. ServeTLS hands it a *tls.Conn, always.
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -173,12 +175,36 @@ func (s *Server) notice(principal, kind, msg string, args ...any) {
 	}
 }
 
+// serverLog takes net/http's own log lines, which the server writes at Debug.
+// A failed handshake is one of them, and a stranger can make any number, so
+// they go through the same budget as a refusal, one line a minute for the
+// handshakes and one for anything else, each with the count held back.
+type serverLog struct{ s *Server }
+
+func (l serverLog) Write(p []byte) (int, error) {
+	// Not asked for below Debug: the budget is not spent on a line nobody reads.
+	if !l.s.log.Enabled(context.Background(), slog.LevelDebug) {
+		return len(p), nil
+	}
+	msg := strings.TrimSuffix(string(p), "\n")
+	kind := "http_server"
+	if strings.HasPrefix(msg, "http: TLS handshake error") {
+		kind = "tls_handshake"
+	}
+	if ok, held := l.s.budget.Allow("\x00net/http\x00"+kind, l.s.cfg.now()); ok {
+		l.s.log.Debug(msg, "held_back", held)
+	}
+	return len(p), nil
+}
+
 // refusedGone is the key under which Stat counts a request whose client gave
 // up while it waited. It is not an error code: nothing is ever sent under it.
 const refusedGone = "client_gone"
 
-// refused counts a refusal and logs it under the budget.
-func (s *Server) refused(principal string, r *refusal) {
+// refused counts a refusal and logs it under the budget. src is where the
+// request came from: callers with no principal share one budget line per
+// kind, and it is the only thing in that line that says who they are.
+func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 	code := r.body.Code
 	if r.gone {
 		code = refusedGone
@@ -191,5 +217,5 @@ func (s *Server) refused(principal string, r *refusal) {
 		s.log.Debug("request abandoned", "principal", principal, "status", r.status, "cause", r.cause)
 		return
 	}
-	s.notice(principal, r.body.Code, "request refused", "status", r.status, "cause", r.cause)
+	s.notice(principal, r.body.Code, "request refused", "addr", src, "status", r.status, "cause", r.cause)
 }

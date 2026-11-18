@@ -297,8 +297,8 @@ func classify(err error) *refusal {
 }
 
 // send writes a refusal, counts it, and logs it under the budget.
-func (s *Server) send(w http.ResponseWriter, principal string, r *refusal) {
-	s.refused(principal, r)
+func (s *Server) send(w http.ResponseWriter, req *http.Request, principal string, r *refusal) {
+	s.refused(principal, source(req.RemoteAddr), r)
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	if r.retry > 0 {
@@ -326,7 +326,7 @@ func (s *Server) panicked(w http.ResponseWriter, r *http.Request, principal stri
 	s.log.Error("request handler panicked", "principal", principal, "path", r.URL.Path, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
 	ref := refuse(http.StatusInternalServerError, wire.CodeStorage, "the relay could not store the request")
 	ref.cause = fmt.Errorf("handler panic: %v", v)
-	s.send(w, principal, ref)
+	s.send(w, r, principal, ref)
 }
 
 // Handler returns the relay's HTTP API. It serves nothing to a request that
@@ -362,7 +362,7 @@ func (s *Server) Handler() http.Handler {
 		case errors.Is(err, ErrUnavailable):
 			ref := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay cannot check keys now")
 			ref.retry, ref.cause = retryBusy, err
-			s.send(w, "", ref)
+			s.send(w, r, "", ref)
 			return
 		case s.auth != nil && r.URL.Path == "/v1/enrol" && wellFormed(r):
 			// The one route a key with no principal can reach (decision 27).
@@ -373,7 +373,7 @@ func (s *Server) Handler() http.Handler {
 			ref.cause = err
 			// Nothing more will be served on this connection, so it is not kept.
 			w.Header().Set("Connection", "close")
-			s.send(w, "", ref)
+			s.send(w, r, "", ref)
 			return
 		}
 		c, _ := r.Context().Value(connKey{}).(*limitConn)
@@ -392,7 +392,7 @@ func (s *Server) Handler() http.Handler {
 		// The mux answers a path that is not clean with a redirect and the pattern the
 		// clean path matches: a non-JSON 307 that the pattern check below lets through.
 		if _, pattern := mux.Handler(r); pattern == "" || !clean(r.URL.EscapedPath()) {
-			s.send(w, principal, refuse(http.StatusNotFound, wire.CodeUnknownRoute, "no such route"))
+			s.send(w, r, principal, refuse(http.StatusNotFound, wire.CodeUnknownRoute, "no such route"))
 			return
 		}
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, principal)))
@@ -527,18 +527,18 @@ func (s *Server) route(methods routes) http.Handler {
 		serve := methods[r.Method]
 		if serve == nil {
 			w.Header().Set("Allow", allow)
-			s.send(w, c.principal, refuse(http.StatusMethodNotAllowed, wire.CodeMethodNotAllowed, "use %s", allow))
+			s.send(w, r, c.principal, refuse(http.StatusMethodNotAllowed, wire.CodeMethodNotAllowed, "use %s", allow))
 			return
 		}
 		lim := s.limits()
 		if ref := s.slots.acquire(r.Context(), s.ctxQuit, c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight", lim.SlotWait); ref != nil {
-			s.send(w, c.principal, ref)
+			s.send(w, r, c.principal, ref)
 			return
 		}
 		c.held = &s.slots
 		defer c.release()
 		if err := serve(c); err != nil {
-			s.send(w, c.principal, classify(err))
+			s.send(w, r, c.principal, classify(err))
 		}
 	})
 }

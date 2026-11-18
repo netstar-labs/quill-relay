@@ -398,7 +398,9 @@ same file.
 - `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
 - `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
 - **Refusals** are logged once per principal and kind per minute, with the number held back, so a client
-  cannot fill the log. Keys that are not enrolled share one line a minute.
+  cannot fill the log. Keys that are not enrolled share one line a minute. The line names the source address
+  of the request it was written for (`addr`), and the others of that minute are only counted. At log level
+  `debug`, the failed handshakes that net/http reports go through the same budget: one line a minute, with the count.
 - Any quill tool works on a topic's directory: it is an ordinary log.
 
 ### Sizing
