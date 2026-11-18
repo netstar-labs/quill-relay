@@ -388,8 +388,10 @@ comes at start: a relay that is stopped and cannot start is down. The order belo
    are now.
 2. Run the new release's `-check` on that file, as it stands, before you install the binary or restart. A
    newer relay can refuse a value an older one accepted: `limits.wait` that is not shorter than
-   `limits.write_timeout`, a `checkpoint_interval` under its floor, a `listen` address with no port. Change
-   what it names, and run `-check` again.
+   `limits.write_timeout`, a `checkpoint_interval` under its floor, a `listen` whose port is empty (`:` or
+   `127.0.0.1:`), which an older relay started on a port the system chose. A `listen` with no colon at all
+   (`localhost`) was not accepted by an older relay either: its `-check` passed it, and then it did not start,
+   for the bind failed. Change what it names, and run `-check` again.
 3. Install the new binary and restart.
 4. Only then add what the new release brings, such as `limits.slot_wait`, and send `SIGHUP`. An older relay
    does not know a field it has never had and refuses the whole file, so a setting added before the upgrade, or
