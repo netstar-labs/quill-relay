@@ -104,8 +104,8 @@ func FuzzPrintRecord(f *testing.F) {
 			t.Fatalf("a record printed as %q: not exactly one line of valid text", line)
 		}
 		for _, c := range strings.TrimSuffix(line, "\n") {
-			if unicode.IsControl(c) && c != '\t' || c == '\u2028' || c == '\u2029' || unicode.Is(unicode.Cf, c) {
-				t.Fatalf("a record printed as %q: it holds the control or format character %U", line, c)
+			if unicode.IsControl(c) && c != '\t' || c == '\u2028' || c == '\u2029' || unicode.Is(unicode.Cf, c) || !asJSON && c > 0x7f && invisible(c) {
+				t.Fatalf("a record printed as %q: it holds the control, format or invisible character %U", line, c)
 			}
 		}
 		if asJSON {

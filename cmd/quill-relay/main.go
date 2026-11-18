@@ -24,6 +24,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/netstar-labs/quill"
@@ -498,7 +499,8 @@ type printer struct {
 // print writes one record. The JSON form has quill's fields in quill's
 // order, seq, at, time, len, then the relay's, then exactly one of payload
 // and payload_b64; it is ASCII, so nothing in a payload reaches a terminal
-// as a control character.
+// as a control character. The text form quotes the payload with appendQuoted,
+// so that a payload cannot make the line show less than it holds.
 func (p *printer) print(r client.Record) error {
 	text := utf8.Valid(r.Payload)
 	b := p.buf[:0]
@@ -529,7 +531,7 @@ func (p *printer) print(r client.Record) error {
 		b = strconv.AppendUint(append(b, ':'), r.StreamSeq, 10)
 		b = append(b, '\t')
 		if text {
-			b = strconv.AppendQuote(b, string(r.Payload))
+			b = appendQuoted(b, string(r.Payload))
 		} else {
 			b = base64.StdEncoding.AppendEncode(append(b, "b64:"...), r.Payload)
 		}
@@ -538,6 +540,71 @@ func (p *printer) print(r client.Record) error {
 	p.buf = b
 	_, err := p.w.Write(b)
 	return err
+}
+
+// maxMarks is how many combining marks in a row the text form of a record
+// writes as they are; each one after that is written as an escape. A longer
+// stack draws as one smudge over the characters around it.
+const maxMarks = 8
+
+// appendQuoted appends s as a double-quoted Go string literal, as
+// strconv.AppendQuote writes it, except that a character that draws nothing
+// (see invisible) and every combining mark (Mn or Me) after the maxMarks-th in a
+// row are written as \u or \U escapes. strconv leaves those as they are, and
+// a producer could hide bytes in them from the operator reading the line.
+// strconv.Unquote of the result is s. s must be valid UTF-8.
+func appendQuoted(b []byte, s string) []byte {
+	b = append(b, '"')
+	start, run := 0, 0
+	for i, r := range s {
+		if r < utf8.RuneSelf {
+			run = 0
+			continue
+		}
+		escape := false
+		switch {
+		case invisible(r):
+			// The escape is ASCII, so a mark after it is a new run.
+			escape, run = true, 0
+		case unicode.In(r, unicode.Mn, unicode.Me):
+			run++
+			escape = run > maxMarks
+		default:
+			run = 0
+		}
+		if !escape {
+			continue
+		}
+		b = appendQuotedBody(b, s[start:i])
+		if r > 0xffff {
+			b = fmt.Appendf(b, `\U%08x`, r)
+		} else {
+			b = fmt.Appendf(b, `\u%04x`, r)
+		}
+		start = i + utf8.RuneLen(r)
+	}
+	b = appendQuotedBody(b, s[start:])
+	return append(b, '"')
+}
+
+// appendQuotedBody appends strconv.AppendQuote(nil, s) without its two quote
+// characters.
+func appendQuotedBody(b []byte, s string) []byte {
+	n := len(b)
+	b = strconv.AppendQuote(b, s)
+	return append(b[:n], b[n+1:len(b)-1]...)
+}
+
+// invisible reports whether r is a character that draws nothing and that
+// strconv.IsPrint nevertheless accepts: a variation selector, the other
+// default-ignorable code points that are not format characters (the Hangul
+// fillers, the combining grapheme joiner, the Khmer inherent vowels, the
+// Mongolian free variation selectors) and the braille blank, which no Unicode
+// table lists as ignorable. The format characters (Cf) are already escaped by
+// strconv.
+func invisible(r rune) bool {
+	return r >= utf8.RuneSelf && (unicode.Is(unicode.Variation_Selector, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || r == 0x2800)
 }
 
 // appendJSONString appends s as a JSON string of ASCII characters only:
@@ -848,7 +915,7 @@ arguments are wrong; `+"`quill-ship run`"+` exits 3 for an edge log that was res
 		}
 	}
 	fmt.Fprint(w, `A record is printed as its central sequence, the time the relay stored it, its principal, the first eight
-digits of its stream ID with its stream sequence, and its payload, quoted; a payload that is not UTF-8 is
+digits of its stream ID with its stream sequence, and its payload, quoted, with a character that draws nothing (a variation selector, a filler, a blank braille cell) and every combining mark after the eighth in a row written as a backslash-u escape; a payload that is not UTF-8 is
 `+"`b64:`"+` and base64. With `+"`-json`"+` it is one object per line, in ASCII, with the fields `+"`seq`, `at`, `time`, `len`,\n`principal`, `stream`, `stream_seq`, `source_at`"+` and exactly one of `+"`payload` and `payload_b64`"+`.
 What else a relay says that a command prints (topic and consumer names, the principal that `+"`enrol`"+` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, and bytes that are not UTF-8 as `+"`\\x`"+` and `+"`\\u`"+` escapes: a relay cannot send the operator's terminal a command.
 
