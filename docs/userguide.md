@@ -360,6 +360,39 @@ restart.
 
 Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.
 
+### Upgrading and going back
+
+The configuration file is read strictly, and a release can add a field or tighten a rule, so a file written for
+one release can be refused by another, whichever way you move. A refusal is loud and names the field, and it
+comes at start: a relay that is stopped and cannot start is down. The order below keeps a refusal to a
+`-check` that you read before anything is restarted.
+
+**Upgrading**
+
+1. Keep a copy of the configuration and the access file the running relay uses. Going back needs them as they
+   are now.
+2. Run the new release's `-check` on that file, as it stands, before you install the binary or restart. A
+   newer relay can refuse a value an older one accepted: `limits.wait` that is not shorter than
+   `limits.write_timeout`, a `checkpoint_interval` under its floor, a `listen` address with no port. Change
+   what it names, and run `-check` again.
+3. Install the new binary and restart.
+4. Only then add what the new release brings, such as `limits.slot_wait`, and send `SIGHUP`. An older relay
+   does not know a field it has never had and refuses the whole file, so a setting added before the upgrade, or
+   kept when you go back, is a relay that does not start.
+
+**Going back**
+
+1. Put back the copy of the configuration the older release ran, or take out what it does not know. Do this
+   before the older binary starts, not after.
+2. Run the older release's `-check` on it. An older relay refuses a field it does not know, with an error
+   that names it, and a file that passes the newer `-check` is no evidence that it passes the older one.
+3. Install the older binary and restart. The checkpoint is read as the section on what the relay remembers
+   says: an older relay does not read the newer one, and rebuilds the topic from the log.
+
+A `SIGHUP` that carries a refused file does not stop a relay that is running (see above): it is logged, and
+the relay keeps what it had. That is a reason to check first, not to skip the check: the next restart reads the
+same file.
+
 ### Looking at it
 
 - `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
