@@ -161,12 +161,12 @@ rcli() { local t=$1; shift; "$T/bin-$t/quill-relay" "$@"; }
 
 # ---------------------------------------------------------------- the allow-list: features by commit
 
-FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139"
+FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33"
 fcommit() {
 	case $1 in
 	S2) echo a823dc1 ;; D88) echo f070f3e ;; D90) echo b3e2ab5 ;; D93) echo dd141e1 ;; D94) echo d056405 ;;
 	A43) echo cc22349 ;; A117) echo d609408 ;; A122) echo fb2cd44 ;; A133) echo 0da7dd2 ;;
-	A134) echo df0349e ;; A135) echo a0048b0 ;; A139) echo 6d1bc4f ;;
+	A134) echo df0349e ;; A135) echo a0048b0 ;; A139) echo 6d1bc4f ;; A33) echo 5d9282c ;;
 	esac
 }
 fdesc() {
@@ -183,6 +183,7 @@ fdesc() {
 	A134) echo "A1-34: checkpoint_interval has a floor of 1ms" ;;
 	A135) echo "A1-35: integer flags of quill-relay are read in base 10 only" ;;
 	A139) echo "A1-39: append says how many records are stored after a permanent refusal" ;;
+	A33) echo "A3-3: a refusal's log line names the source address (addr=), the relay's version" ;;
 	esac
 }
 for f in $FEATURES; do
@@ -394,6 +395,14 @@ S2HINT_RE="record [0-9]+, a payload of [0-9]+ bytes, is too large for one reques
 
 # The 413 through the library: a client with S2 names the record and what to change before the relay's
 # own words; one without shows the relay's words alone. Both reach the same status and code.
+# A3-3: the relay that has it names the source address in the log line of a refusal; the line is rewritten to
+# the old form only when it has exactly the expected shape, and a relay that lacks it passes unchanged.
+rule_A33_matrix() {
+	case $1 in
+	has) sed -E 's/^( *[0-9]+ level=WARN msg="request refused" principal=[^ ]+ kind=[^ ]+ held_back=[0-9]+) addr=127\.0\.0\.1( status=[0-9]+ cause=.*)$/\1\2/' ;;
+	*) cat ;;
+	esac
+}
 rule_S2_matrix() {
 	case $1 in
 	has) sed -E "s/ERR ${S2HINT_RE}(relay: 413 )/ERR \\1/" ;;
@@ -478,6 +487,8 @@ exp_matrix() {
 		raw="$T/out/matrix-$C$R.raw"
 		cell_matrix "$C" "$R" > "$raw" 2>&1 || diverge matrix "client $(ref $C) against relay $(ref $R): the cell could not be run" "$raw"
 		canon matrix "$C" "$raw" "$T/out/matrix-$C$R.txt" S2
+		# the log lines in the cell are the relay's: its ref, not the client's, says whether it has A3-3
+		canon matrix "$R" "$T/out/matrix-$C$R.txt" "$T/out/matrix-$C$R.txt.n" A33 && mv "$T/out/matrix-$C$R.txt.n" "$T/out/matrix-$C$R.txt"
 		check_has matrix "$raw" "ACK {Accepted:6 Duplicates:0 Gap:0 HWM:6}" "$C/$R: the first batch accepted"
 		check_has matrix "$raw" "ACK {Accepted:2 Duplicates:0 Gap:3 HWM:11}" "$C/$R: a gap is accepted and counted"
 		check_has matrix "$raw" "ACK {Accepted:1 Duplicates:1 Gap:0 HWM:12}" "$C/$R: an overlap is one duplicate and one new"
@@ -1254,7 +1265,8 @@ rule_A135_cli() { # a hexadecimal -limit: usage (status 2) after the change, 2 r
 rule_A139_cli() {
 	case $1 in
 	has) sed -E 's/^  quill-relay append: 0 of 3 records are stored on stream <id>; the rest were refused: relay: 403 forbidden: .*$/  REFUSED-AND-COUNTED/' ;;
-	*) sed -E 's/^  quill-relay append: the relay has not acknowledged every record; they may or may not be stored: relay: 403 forbidden: .*$/  REFUSED-AND-COUNTED/' ;;
+	*) sed -E -e 's/^  quill-relay append: the relay has not acknowledged every record; they may or may not be stored: relay: 403 forbidden: .*$/  REFUSED-AND-COUNTED/' \
+		-e 's/^  quill-relay append: [0-9]+ records were appended on stream <id> and the relay has not acknowledged every one; they may or may not be stored: relay: 403 forbidden: .*$/  REFUSED-AND-COUNTED/' ;;
 	esac
 }
 rule_A43_cli() {
