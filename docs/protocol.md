@@ -537,7 +537,9 @@ The relay's own answers look like this:
 
 The body is at most 4096 bytes. A client decodes it strictly (the fields above only, nothing after the object),
 and **decides whether to retry from the status alone**: a body it cannot decode, for instance one written by a
-proxy, changes nothing. New codes may be added within version 1; new fields may not.
+proxy, changes nothing. One case has no status to decide from, a body refused by its declared length over
+HTTP/1.1, and [its own paragraph](#a-body-refused-by-its-declared-length) says what a client does. New codes may be
+added within version 1; new fields may not.
 
 ### Status table
 
@@ -558,7 +560,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 409 | `consumer_ahead` | A consumer whose offset is above the head, taken without `rewind` | Take it with `rewind`, and commit it back |
 | 409 | `not_rewound` | A reset whose preconditions do not hold | Permanent |
 | 408 | `request_timeout` | The body did not arrive before the relay's read timeout (a slow upload) | Retry with backoff |
-| 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record |
+| 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record. Over HTTP/1.1 the status may not arrive: [see below](#a-body-refused-by-its-declared-length) |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
 | 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys. Callers with no principal share one principal's requests in flight (`POST /v1/enrol`) | Retry with backoff |
 | 429 | `rate_limited` | Too many enrolment attempts from this address this minute, or more than six key rotations by one principal this minute; `Retry-After` | Retry after `Retry-After` |
@@ -571,6 +573,24 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date, and need not wait
 longer than five minutes whatever it says. A status that is not in the table is permanent if it is 4xx, retried
 with backoff if it is 5xx, and permanent if it is anything else that is not 200: a redirect is never followed.
+
+#### A body refused by its declared length
+
+`POST /v1/topics/{topic}/append` with a `Content-Length` over `limits.body_bytes` (4 MiB by default) is answered 413
+without the relay reading the body. Over HTTP/2 the client gets the 413. Over HTTP/1.1 the relay answers with
+`Connection: close` and closes the connection while the client may still be writing (the server library reads
+and discards an unread body of less than 256 KiB and keeps the connection, so this is for a body larger than that).
+A client that is still writing then sees a write error (broken pipe) or a reset, and no status, in some attempts and
+not in others: whether the answer or the reset reaches the client first is a matter of timing. Such a client cannot
+decide from a status it never saw, and sending the same body again is refused again.
+
+A client that loses its connection while it sends a body whose declared length is over the relay's limit should
+treat that as a probable 413: halve the batch, and treat a single record as refused for good, as the table says. It
+can avoid the question. A client that sends `Expect: 100-continue` and waits for the answer before it sends the body
+gets the 413 as the whole answer and sends none of the body: the relay sends its `100 Continue` when it begins to
+read the body, which it does not do for a body it refuses by length, and a body within the limit gets the 100 and goes on
+as it would without the header. A client that uses HTTP/2 does not meet the question; the Go client uses HTTP/2. A request
+that does not declare its length is not covered here.
 
 ### The order of checks
 
@@ -648,3 +668,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-17 | Checkpoint version 2 (owner's approval of A1-17): each stream ends with `last_used`, the time a request last named it, so that a stream retried only with records already stored keeps its place after a restart. Version 1 files are still read, with `last_used` equal to `last_seen`; a relay that knows only version 1 ignores a version 2 file and folds the log. Only the checkpoint file changed; the wire, envelope and the other files are as they were |
 | 2026-11-17 | Text only, no byte changed (owner's approval of A1-11): `POST /v1/keys/rotate` from a key that is retiring or has retired, and a rotation secret redeemed at `POST /v1/enrol` by the key it retires or after that key expired, are 403 `enrol_refused`; a code and status already in the table |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-13): a client refuses an enrolment token of another version with `not an enrolment token: version N, want 1` instead of the bare refusal |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A6-16): over HTTP/1.1 a body refused by its declared length is answered 413 and the connection closed, so a client still sending may see a write error or a reset and no status; it should treat that as a probable 413, and can send `Expect: 100-continue` or use HTTP/2 to get the status |
