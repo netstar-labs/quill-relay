@@ -926,7 +926,8 @@ func TestTheReferenceIsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(string(want)) != got {
-		t.Fatal("docs/reference.md is stale: run `go run ./cmd/quill-relay reference > docs/reference.md`")
+		t.Fatal("docs/reference.md is stale: run `go run ./cmd/quill-relay reference > docs/reference.md`. " +
+			"If the change was to a name in the configuration file, a verb or a flag, regenerating is not enough: that is a format change, which needs a recorded decision (see TestTheNamesOfTheFileAreFrozen in internal/config)")
 	}
 	for _, v := range verbs() {
 		if v.where != "" && (v.summary == "" || !strings.Contains(got, "#### `"+v.name+"`")) {

@@ -13,6 +13,11 @@ import (
 // with a few lines of Python, not from this code: a changed byte is a format
 // change, which needs a new version.
 
+// changed is the end of every failure here. The constants are the format, and
+// they are not re-recorded: there is no flag that rewrites them, and a failure
+// is never cured by pasting what the code printed in place of what it should.
+const changed = "\nA changed byte is a format change, which needs a new version and a recorded decision (docs/protocol.md, docs/design/decisions.md). Do not edit the expected bytes to make this pass; fix the code."
+
 func seq(from byte) (b [32]byte) {
 	for i := range b {
 		b[i] = from + byte(i)
@@ -85,13 +90,13 @@ func TestGoldenToken(t *testing.T) {
 		t.Fatal("the test's own inputs are not the documented ones")
 	}
 	if got := tok.String(); got != goldenToken {
-		t.Fatalf("the token is\n%s\nwant\n%s", got, goldenToken)
+		t.Fatalf("the token is\n%s\nwant\n%s"+changed, got, goldenToken)
 	}
 	if got, err := ParseToken(goldenToken); err != nil || got != tok {
-		t.Fatalf("ParseToken of the golden token: %+v, %v", got, err)
+		t.Fatalf("ParseToken of the golden token: %+v, %v"+changed, got, err)
 	}
 	if got := tok.Secret.Hash(); got != goldenHash {
-		t.Fatalf("the secret's hash is %s", got)
+		t.Fatalf("the secret's hash is %s"+changed, got)
 	}
 }
 
@@ -99,10 +104,10 @@ func TestGoldenKeyFile(t *testing.T) {
 	seed := seq(0)
 	f := File{Key: ed25519.NewKeyFromSeed(seed[:]), Relay: "https://relay.example:7443", Pins: []ID{seq(1)}}
 	if got := string(f.encode()); got != goldenKeyFile {
-		t.Fatalf("a client's key file is\n%s\nwant\n%s", got, goldenKeyFile)
+		t.Fatalf("a client's key file is\n%s\nwant\n%s"+changed, got, goldenKeyFile)
 	}
 	if got := string(File{Key: f.Key}.encode()); got != goldenRelayKeyFile {
-		t.Fatalf("a relay's key file is\n%s\nwant\n%s", got, goldenRelayKeyFile)
+		t.Fatalf("a relay's key file is\n%s\nwant\n%s"+changed, got, goldenRelayKeyFile)
 	}
 	path := filepath.Join(t.TempDir(), "k")
 	for _, golden := range []string{goldenKeyFile, goldenRelayKeyFile} {
@@ -110,7 +115,7 @@ func TestGoldenKeyFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got, err := Load(path); err != nil || !got.Key.Equal(f.Key) || string(got.encode()) != golden {
-			t.Fatalf("Load of a golden key file: %v", err)
+			t.Fatalf("Load of a golden key file: %v"+changed, err)
 		}
 	}
 }
@@ -125,7 +130,7 @@ func TestGoldenBindingsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != goldenEmptyBindings {
-		t.Fatalf("an empty bindings file is\n%s\nwant\n%s", got, goldenEmptyBindings)
+		t.Fatalf("an empty bindings file is\n%s\nwant\n%s"+changed, got, goldenEmptyBindings)
 	}
 	// Read by the code: the golden file loads, means what it says, and a change
 	// that changes nothing writes it back byte for byte. It is written here
@@ -141,13 +146,13 @@ func TestGoldenBindingsFile(t *testing.T) {
 	if err != nil || len(bindings) != 2 || len(tokens) != 1 ||
 		bindings[0].Expires != 1700090000 || *bindings[0].RotatedFrom != other || bindings[0].By != "operator" || bindings[1].At != 1699990000 ||
 		tokens[0].Hash != goldenHash || tokens[0].Principal != "edge-08" || *tokens[0].Retires != ID(seq(1)) || tokens[0].Expires != 1700003600 {
-		t.Fatalf("the golden bindings file was read as %+v %+v, %v", bindings, tokens, err)
+		t.Fatalf("the golden bindings file was read as %+v %+v, %v"+changed, bindings, tokens, err)
 	}
 	if _, err := s.Revoke("nobody"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != goldenBindings {
-		t.Fatalf("the golden bindings file was written back as\n%s", got)
+		t.Fatalf("the golden bindings file was written back as\n%s"+changed, got)
 	}
 	// The token in it is the golden token's: redeeming it retires the first key
 	// an hour on (the grace of this store), which is sooner than it was due.

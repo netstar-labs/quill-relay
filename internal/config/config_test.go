@@ -404,3 +404,37 @@ func TestTheDefaultsTheDocsStateAreTheCodesConstants(t *testing.T) {
 		}
 	}
 }
+
+// The configuration file is an interface operators have written files against:
+// a name that changes makes the daemon refuse every one of those files at its
+// next start (the decoder is strict, so an unknown field is an error). The
+// names below are written out by hand, once, and are not derived from the code,
+// the example above or docs/reference.md, which all move with a rename and so
+// cannot catch one.
+func TestTheNamesOfTheFileAreFrozen(t *testing.T) {
+	want := []string{
+		"access", "checkpoint_interval", "key", "key_grace", "limits", "limits.auth_timeout", "limits.body_bytes",
+		"limits.concurrent", "limits.conns", "limits.conns_per_address", "limits.consumers_per_topic",
+		"limits.enrol_attempts", "limits.enrol_attempts_per_address", "limits.header_timeout", "limits.idle_timeout",
+		"limits.lease", "limits.leases_per_principal", "limits.per_principal", "limits.read_bytes",
+		"limits.read_records", "limits.read_timeout", "limits.records", "limits.slot_wait", "limits.wait",
+		"limits.waiting", "limits.waiting_per_principal", "limits.write_timeout", "listen", "log_level", "next_key",
+		"root", "stream_idle", "stream_ttl", "streams_per_principal", "topics", "topics.NAME.consumer_ttl",
+		"topics.NAME.max_batch_bytes", "topics.NAME.max_bytes", "topics.NAME.max_payload_bytes",
+		"topics.NAME.max_records", "topics.NAME.min_free_bytes", "topics.NAME.protected_consumers",
+		"topics.NAME.retention", "topics.NAME.segment_bytes", "topics.NAME.segment_max_age",
+	}
+	var got []string
+	for _, f := range Fields() {
+		got = append(got, f.Name)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the configuration file's names differ from the frozen ones: missing %q, new %q.\n"+
+			"A name that is added or changed is a format change: a file an operator wrote with the old name is refused when the daemon starts. "+
+			"Do not edit this list, the example or docs/reference.md to make this pass. "+
+			"A change to the file needs a new version of the file and a decision recorded in docs/design/decisions.md, and the names of the settings the daemon reports at a reload (cmd/quill-relayd) follow it.",
+			slices.DeleteFunc(slices.Clone(want), func(n string) bool { return slices.Contains(got, n) }),
+			slices.DeleteFunc(slices.Clone(got), func(n string) bool { return slices.Contains(want, n) }))
+	}
+}

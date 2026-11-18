@@ -309,10 +309,18 @@ func TestAReloadNamesEverySettingThatChangesOnlyAtARestart(t *testing.T) {
 	for _, c := range changedAtRestart(was, &now) {
 		got[c.name] = true
 	}
+	fields := map[string]bool{}
+	for _, f := range config.Fields() {
+		fields[f.Name] = true
+	}
 	for _, name := range []string{"listen", "root", "access", "streams_per_principal", "stream_idle", "stream_ttl", "checkpoint_interval", "key_grace",
 		"limits.header_timeout", "limits.read_timeout", "limits.write_timeout", "limits.idle_timeout"} {
 		if !got[name] {
 			t.Errorf("a change of %s at a reload is not reported", name)
+		}
+		// The name is what the operator reads in the log and then looks for in the file.
+		if !fields[name] {
+			t.Errorf("a reload reports %s, which is not a field of the configuration file", name)
 		}
 	}
 	if len(got) != 12 {
