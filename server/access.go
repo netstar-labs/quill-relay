@@ -26,7 +26,7 @@ type accessEntry struct {
 	Append  []string            `json:"append"`  // topics it may append to, and list its own streams in
 	Read    []string            `json:"read"`    // topics it may read
 	Consume map[string][]string `json:"consume"` // by topic: the consumers it may take, commit, register and delete
-	Protect bool                `json:"protect"` // it may set and clear a consumer's protection
+	Protect bool                `json:"protect"` // it may set and clear a consumer's protection, and so delete a protected one
 	Reset   []string            `json:"reset"`   // topics in which it may reset its own streams
 }
 

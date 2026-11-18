@@ -306,9 +306,23 @@ func (s *Server) handleRegister(c *call) error {
 	})
 }
 
-// handleDelete serves DELETE …/consumers/{name}.
+// handleDelete serves DELETE …/consumers/{name}. A consumer's protection ends
+// with the consumer, so deleting a protected one changes its protection and
+// needs what that needs (decision 55). A consumer whose file cannot be read is
+// treated as protected: quill lets it hold back everything.
 func (s *Server) handleDelete(c *call) error {
 	return s.unleased(c, false, func(_ *topic, log topicLog, name string, _ bool) error {
+		infos, err := log.Consumers()
+		if err != nil {
+			return err
+		}
+		for _, info := range infos {
+			if info.Name == name && (info.Protected || info.Err != nil) {
+				if err := c.allow(OpConsume, name, true); err != nil {
+					return err
+				}
+			}
+		}
 		if err := log.DeleteConsumer(name); errors.Is(err, fs.ErrNotExist) {
 			return refuse(http.StatusNotFound, wire.CodeUnknownConsumer, "no such consumer")
 		} else if err != nil {

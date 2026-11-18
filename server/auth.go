@@ -34,7 +34,7 @@ type Access struct {
 	Topic     string
 	Op        Operation
 	Consumer  string // OpConsume: the consumer's name
-	Protect   bool   // OpConsume: the request sets or clears the consumer's protection
+	Protect   bool   // OpConsume: the request sets or clears the consumer's protection, or deletes a protected or damaged consumer
 }
 
 // Authorizer says whether a principal may do something. It is asked before the

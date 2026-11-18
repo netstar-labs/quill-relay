@@ -40,7 +40,7 @@ an edge log, and `envelope` to decode records read straight from a topic's log o
    | Append, and list its own streams | `append` on the topic |
    | Read, follow, stat | `read` on the topic |
    | Use a named consumer | `read` on the topic, and the consumer's name or prefix under `consume` |
-   | Make a consumer protected | all of that, and `protect` |
+   | Make a consumer protected, or delete one that is protected | all of that, and `protect` |
    | Run `quill-ship reset` | `append` and `reset` on the topic |
 
    A topic may be `*`. A consumer may be a name, a prefix ending in `*`, or `*`. Only the file's owner may be
@@ -325,7 +325,9 @@ for rec, err := range cons.Follow(ctx) {
   `/v1/topics/{topic}/consumers/{name}` (create a consumer, optionally protected, without a lease; remove one),
   and the Go client and `quill-relay` do not call them: use plain HTTPS with the client certificate, as
   [the protocol](protocol.md#consumers) describes. The principal needs what a lease needs (`read` on the topic
-  and the name under `consume`, and `protect` to register a protected consumer), and neither route is allowed
+  and the name under `consume`, and `protect` to register a protected consumer, and also to delete one: a
+  consumer's protection ends with it, so deleting a protected consumer, one named in `protected_consumers`, or one
+  whose file the relay cannot read is 403 `forbidden` without `protect`), and neither route is allowed
   while the consumer is leased. A deleted consumer's name still counts toward the topic's limit of consumer
   names until you remove its lock file from the topic's `consumers` directory on the relay host.
 - **Consumers are at-least-once.** A commit survives the relay being killed; after the relay's host loses

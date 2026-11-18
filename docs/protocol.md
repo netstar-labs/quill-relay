@@ -254,12 +254,17 @@ operating system crashes it may roll back, never forward.
 
 **`POST …/consumers/{name}`**, body `{"protect":true}`, creates the consumer if it does not exist, sets the
 flag if `protect` is true and leaves it otherwise, and takes no lease. The answer is
-`{"offset":1,"protected":true}`. **`DELETE …/consumers/{name}`** removes it. Neither is allowed while the
-consumer is leased.
+`{"offset":1,"protected":true}`. **`DELETE …/consumers/{name}`** removes it, and a consumer's protection ends with
+it, so deleting a protected consumer needs `protect` as well as `consume`: a consumer is protected when a
+principal registered it so or the operator declared it in `protected_consumers`, and a consumer whose file the
+relay cannot read (`damaged`) counts as protected, as it does in quill. Without `protect` the answer is 403
+`forbidden` and the consumer is untouched; an unprotected consumer is still deleted with `consume` alone.
+Neither route is allowed while the consumer is leased.
 
 These two routes have no method in the Go client and no `quill-relay` verb; a caller makes them as plain HTTPS
 requests with its client certificate. The caller needs `read` on the topic and the consumer's name under
-`consume`, and `protect` as well to register a protected consumer (the access file, as for a lease). A consumer
+`consume`, and `protect` as well to register a protected consumer or to delete a protected one (the access file,
+as for a lease). A consumer
 is also created by its first lease, so register is rarely needed; delete is the only way to retire a consumer
 from a remote client. A deleted consumer's name still counts toward the topic's limit of consumer names (503
 `consumers_full`, below) until the operator removes its lock file from the topic's `consumers` directory on the
@@ -273,7 +278,7 @@ relay host.
 | 404 `unknown_consumer` | Deleting a consumer that does not exist |
 | 400 `malformed` | A name that is not a name; a commit outside the first retained sequence to head + 1; both or neither of `next` and `time`; a lease release without the `Relay-Lease` header |
 | 429 `principal_busy` | More than 64 leases for one principal on one topic |
-| 403 `forbidden` | The principal may not use that consumer name, or may not change protection |
+| 403 `forbidden` | The principal may not use that consumer name, or may not change protection; deleting a protected or damaged consumer is a change of protection, asked after the 409 `lease_held` check |
 
 ### `GET /v1/topics/{topic}/consumers`
 
@@ -509,7 +514,7 @@ its owner may be able to write it.
 | `append` | Append to these topics, and list its own streams in them |
 | `read` | Read these topics: records, head, stat, offset by time |
 | `consume` | By topic: take, commit, register and delete these consumers, on a topic it may also `read`. A consumer is a name, a prefix followed by `*`, or `*` |
-| `protect` | Set and clear a consumer's protection, where `consume` allows the consumer |
+| `protect` | Set and clear a consumer's protection, where `consume` allows the consumer: also to delete a consumer that is protected, or damaged, since its protection ends with it |
 | `reset` | Reset its own streams in these topics |
 
 A topic is a name, or `*` for every topic. A principal that is not in the file may do nothing, and one that is
@@ -615,7 +620,7 @@ proved:
    so a bad name gets 400 before 403. On taking a lease and on registering a consumer, the body (413, then 400) and
    the `protect` value (400) are checked first too, because the Authorizer is asked whether the request changes
    protection and the answer is in the body: a principal that may not use the topic gets 413 or 400 there, not 403,
-   for a body that is too large or not well formed. Commit and delete check the name and nothing else before 403.
+   for a body that is too large or not well formed. Commit and delete check the name and nothing else before 403. A delete is asked a second time, as a request that changes protection, when the consumer is protected or damaged; that comes after the topic is looked up and the lease is checked (409 `lease_held`), because it needs to see the consumer.
 6. **404 `unknown_topic`.**
 7. **413, 400**: the body's size, then its content.
 8. **413, 503, 500** from storing it.
@@ -673,3 +678,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-16): over HTTP/1.1 a body refused by its declared length is answered 413 and the connection closed, so a client still sending may see a write error or a reset and no status; it should treat that as a probable 413, and can send `Expect: 100-continue` or use HTTP/2 to get the status |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-17): a rotation secret redeemed at `POST /v1/enrol` while the key it would retire is already retiring is 403 `enrol_refused` and is not spent, as it already was for a key that had expired; a code and status already in the table |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A3-1): a caller with no principal, which reaches only `POST /v1/enrol`, is no longer bound by `limits.per_principal`, which all such callers shared; the enrolment rate limits and the relay's own limit bound them, so `POST /v1/enrol` no longer answers 429 `principal_busy`; a code and status already in the table |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A3-4): `DELETE …/consumers/{name}` of a protected consumer, or one whose file the relay cannot read, needs the `protect` grant as well as `consume` and is 403 `forbidden` without it (before, `consume` alone deleted it and its protection ended); a code and status already in the table. Deleting an unprotected consumer is as it was |
