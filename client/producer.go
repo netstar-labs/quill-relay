@@ -107,6 +107,7 @@ type Producer struct {
 	acked   uint64        // every sequence up to here is durable on the relay
 	err     error         // permanent: the relay refused, and no retry can help
 	failing bool          // the last attempt did not get an acknowledgement
+	unknown error         // the last answer of an ack version this client does not know, until an acknowledgement
 	closing bool          // Close was called
 	limit   int           // records per request after a 413 halved it; 0 is no limit
 	slow    slowLimit     // records per request after a timeout halved it; it grows back
@@ -283,7 +284,9 @@ func (p *Producer) Flush() error {
 
 // Sync sends what is buffered and waits until the relay has acknowledged every
 // record up to seq as durable. An error means unknown, not lost: the records
-// may be stored, and the Producer keeps retrying after a cancelled context.
+// may be stored, and the Producer keeps retrying after a cancelled context. The
+// context's error is joined with the relay's last answer when that was of a
+// version this client does not know.
 func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 	p.kick()
 	for {
@@ -301,7 +304,10 @@ func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return ctx.Err()
+			p.mu.Lock()
+			unknown := p.unknown
+			p.mu.Unlock()
+			return stopped(ctx, unknown)
 		case <-p.done:
 			// The sender stopped; one more look, then the records are undelivered.
 			p.mu.Lock()
@@ -321,7 +327,9 @@ func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 // when everything was acknowledged. Otherwise the error wraps ErrUndelivered,
 // with the number of records left and the sequence of the first, if any were;
 // and, if the relay refused for good, is that error joined with the first, so
-// that errors.Is finds ErrUndelivered and errors.As the *StatusError.
+// that errors.Is finds ErrUndelivered and errors.As the *StatusError. The
+// ErrUndelivered error is joined with the relay's last answer when that was of
+// a version this client does not know.
 func (p *Producer) Close() error {
 	p.mu.Lock()
 	already := p.closing
@@ -343,6 +351,9 @@ func (p *Producer) Close() error {
 	var undelivered error
 	if n := len(p.recs); n > 0 {
 		undelivered = fmt.Errorf("%w: %d records of stream %x, from sequence %d", ErrUndelivered, n, p.id, p.acked+1)
+		if p.unknown != nil {
+			undelivered = fmt.Errorf("%w (the relay's last answer: %w)", undelivered, p.unknown)
+		}
 	}
 	if p.err != nil && !errors.Is(p.err, ErrClosed) {
 		if undelivered == nil {
@@ -397,6 +408,7 @@ func (p *Producer) drain() bool {
 		switch {
 		case err == nil:
 			attempt = 0
+			p.unknown = nil
 			if p.failing {
 				p.failing = false
 				p.signal()
@@ -409,6 +421,9 @@ func (p *Producer) drain() bool {
 		default:
 			// The relay is unreachable or asked for a retry, or a request timed out.
 			// The records stay buffered, and a full buffer now refuses instead of waiting.
+			if errors.Is(err, wire.ErrVersion) {
+				p.unknown = err
+			}
 			if !p.failing {
 				p.failing = true
 				p.signal()

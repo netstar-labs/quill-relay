@@ -135,7 +135,9 @@ ack = version(1) | uvarint(accepted) | uvarint(duplicates) | uvarint(gap)
 | `first_central`, `last_central` | The central sequences of the accepted records, which are consecutive: `last_central − first_central + 1 = accepted`. Both 0 if nothing was accepted |
 | `hwm` | The stream's high-water mark after the request |
 
-A decoder MUST refuse an ack whose fields disagree with these rules. Worked example: accepted 2, duplicates 1,
+A decoder MUST refuse an ack whose fields disagree with these rules. A client that meets another `version` byte treats the
+answer as unusable and tries again, and names the version when its context ends. It does not give up, because the relay may
+have been rolled back. Worked example: accepted 2, duplicates 1,
 gap 3, central 1000 to 1001, mark 42: `01 02 01 03 e8 07 e9 07 2a`.
 
 ## Record frames (version 1)
@@ -150,7 +152,9 @@ frame    = uvarint(seq) | varint(at) | uvarint(len(envelope)) | envelope
 `seq` and `at` are the central log's sequence and time. Sequences start at 1 or above and are strictly ascending. The
 envelope is carried exactly as stored; a client decodes each one, and an envelope of an unknown version does
 not make the response malformed. A response with `count = 0` (`01 00`) means no record was available. A read
-never skips a gap: it returns the records before it, and the next read, starting at the gap, gets 416.
+never skips a gap: it returns the records before it, and the next read, starting at the gap, gets 416. A client that meets
+another `version` byte treats the answer as unusable and tries again, and names the version when its context ends. It does
+not give up, because the relay may have been rolled back.
 
 Worked example: the two envelopes above at central 1000 (time 1700000001) and 1001 (time 1700000002):
 

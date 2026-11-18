@@ -406,6 +406,17 @@ func unusable(err error) error {
 	return fmt.Errorf("relay client: unusable answer: %w", err)
 }
 
+// stopped is what a call that retries returns when its context ends. Where the
+// attempts before had been answered with a version of the ack or of the record
+// frames this client does not know, the answer is the cause worth naming, and it
+// is joined to the context's error; errors.Is finds both.
+func stopped(ctx context.Context, unknown error) error {
+	if unknown == nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w (the relay's last answer: %w)", ctx.Err(), unknown)
+}
+
 // permanent reports whether an error from call says not to try again.
 func permanent(err error) bool {
 	var se *StatusError
@@ -437,7 +448,7 @@ func timedOut(err error) bool {
 // postAppend sends one append request, already encoded, carrying n records
 // from stream sequence first, and returns its ack. A refusal is a *StatusError.
 // A 200 whose body is not an ack of exactly this request acknowledges nothing,
-// and is an error worth retrying.
+// and is an error worth retrying, which names its cause when the context ends.
 func (c *Client) postAppend(ctx context.Context, topic string, body []byte, first uint64, n int) (wire.Ack, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.opt.RequestTimeout)
 	defer cancel()

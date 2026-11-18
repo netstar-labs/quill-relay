@@ -114,19 +114,24 @@ func (r *Reader) Read(offset uint64, limit int) ([]Record, error) {
 
 // ReadWait is Read, waiting until there is a record at offset. It asks the
 // relay in long polls and retries while the relay cannot be reached, until the
-// context ends.
+// context ends; its error is then joined with the relay's last answer when that
+// was of a version this client does not know.
 func (r *Reader) ReadWait(ctx context.Context, offset uint64, limit int) ([]Record, error) {
 	return r.readWait(ctx, offset, limit, nil)
 }
 
 func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *Consumer) ([]Record, error) {
+	var unknown error // the last answer of a version this client does not know
 	for attempt := 0; ; {
 		asked := time.Now()
 		recs, err := r.read(ctx, offset, limit, pollWait, lease)
+		if err == nil {
+			unknown = nil
+		}
 		var gap *quill.GapError
 		switch {
 		case ctx.Err() != nil:
-			return nil, ctx.Err()
+			return nil, stopped(ctx, unknown)
 		case err == nil && len(recs) > 0:
 			return recs, nil
 		case err == nil:
@@ -144,6 +149,9 @@ func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *
 		case errors.As(err, &gap) || permanent(err) || errors.Is(err, envelope.ErrVersion) || errors.Is(err, envelope.ErrInvalid):
 			return nil, err
 		}
+		if errors.Is(err, wire.ErrVersion) {
+			unknown = err
+		}
 		var wait time.Duration
 		var se *StatusError
 		if errors.As(err, &se) {
@@ -154,7 +162,7 @@ func (r *Reader) readWait(ctx context.Context, offset uint64, limit int, lease *
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, stopped(ctx, unknown)
 		}
 	}
 }

@@ -68,11 +68,13 @@ func (c *Client) Stream(topic string, id envelope.StreamID) *Stream {
 // long as the context allows: with backoff on a 5xx, a 429 or an unreachable
 // relay, honouring Retry-After, and in smaller requests after a 413 or after a
 // request that timed out. It returns early only with the context's error or a
-// refusal no retry can change.
+// refusal no retry can change. When the context ends, its error is joined with
+// the relay's last answer if that was of a version this client does not know.
 // The relay stores each sequence once, so the same call may be made again
 // after any error.
 func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) (Ack, error) {
 	var total Ack
+	var unknown error // the last answer of a version this client does not know
 	for attempt := 0; len(recs) > 0; {
 		n := batchLen(len(recs), s.slow.apply(s.limit), s.c.opt.MaxBatchBytes, func(i int) int { return len(recs[i].Payload) })
 		body := wire.AppendRequestHeader(nil, s.id, first, n)
@@ -86,11 +88,14 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 			total.Gap += ack.Gap
 			total.HWM = ack.HWM
 			s.slow.answered(n, s.c.opt.MaxBatchBytes)
-			first, recs, attempt = first+uint64(n), recs[n:], 0
+			first, recs, attempt, unknown = first+uint64(n), recs[n:], 0, nil
 			continue
 		}
+		if errors.Is(err, wire.ErrVersion) {
+			unknown = err
+		}
 		if ctx.Err() != nil {
-			return total, ctx.Err()
+			return total, stopped(ctx, unknown)
 		}
 		if timedOut(err) && n > 1 {
 			// The caller's context is live, so this is the request's own timeout:
@@ -130,7 +135,7 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
-			return total, ctx.Err()
+			return total, stopped(ctx, unknown)
 		}
 	}
 	return total, nil

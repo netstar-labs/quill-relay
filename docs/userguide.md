@@ -205,6 +205,13 @@ What to know:
   `Client.Topic` for that topic returns a **new producer on a new stream**, so a fixed relay (a key enrolled
   again, a new access file) is used without restarting the program. `Client.Close` reports the error of every
   producer that stopped this way, up to 16 of them.
+- **An answer in a version the client does not know is retried, and named at the end.** An acknowledgement or a
+  read answer whose first byte is not a version this client reads (a relay rolled back or upgraded, a mismatched
+  binary, a proxy that replaced the body) is not a refusal: the client sends again with backoff, as it does for
+  any answer it cannot use, and the producer is not stopped. When the context ends, the error of `Append`, `Sync`
+  and `ReadWait`, and the `ErrUndelivered` that `Close` returns, also carry that answer's error, which
+  says "unknown version" and the number, for example `context deadline exceeded (the relay's last answer: relay client:
+  unusable answer: wire: unknown version: ack version 2)`. `errors.Is` still finds the context's error and `ErrUndelivered`.
 
 ## Shipping an edge log
 
