@@ -1,9 +1,9 @@
 # Stage 2 owner decisions: items held
 
-**Every entry of wave 1 was answered on 2026-11-17; the ones still open are listed here: none.** One answer is partial: A4-7 (applied in part; whether to rewrite the four attribution commits is still the owner's call, see its entry). The answer to each entry, and the commit that applied it, is the line "Owner's answer (2026-11-17)" under the entry; the "Answer" column of the summary says applied, applied in part or open.
+**Every entry of wave 1 was answered on 2026-11-17; the ones still open from wave 1 are listed here: none. Wave 2 (A3 and A6) added 17 entries on 2026-11-18, all open (section "Wave 2 (A3 and A6)" below). Open items in all: 17.** One answer is partial: A4-7 (applied in part; whether to rewrite the four attribution commits is still the owner's call, see its entry). The answer to each entry, and the commit that applied it, is the line "Owner's answer (2026-11-17)" under the entry; the "Answer" column of the summary says applied, applied in part or open.
 
 This file is the ledger of the items stage 2 of the audit holds for the owner. Later waves of stage 2 append to it; each wave adds its entries
-below the last one and updates the summary table and the coverage statement. This is the record of wave 1 (W1).
+below the last one and updates the summary table and the coverage statement. This is the record of wave 1 (W1) first; the record of wave 2 (W2) follows it, after the wave 1 coverage statement.
 
 It examines the tree at commit `254e6d5` (v0.1.5 plus documentation commits). Records are point-in-time: later commits are not reflected.
 The earlier audit passes' own records are in [passes/a1-round1/](../passes/a1-round1/) and
@@ -651,3 +651,1033 @@ public flip publishes that history, so the choice has to be made before it. The 
   case of A1-35, lease/wait/header_timeout/slot_wait at `1ns` for A1-34, and the Linux figures for A1-3 under relay traffic.
 - **Process notes.** The REFUTE skeptic's brief for several items did not include the earlier audit passes' records, so "not covered by a prior
   record" for A1-11, A1-20 part 1 and A1-17 rests on the finding data's prior notes (reported).
+
+---
+
+## Wave 2 (A3 and A6)
+
+Wave 2 (W2) ran pass A3 (the threat model and six lenses) and pass A6 (format compatibility between versions). It examined the tree at commit `b171f8f`
+(`v0.1.5-60`). Its full records are [../passes/a3-threat-model.md](../passes/a3-threat-model.md) and
+[../passes/a6-format-compatibility.md](../passes/a6-format-compatibility.md). **17 items are held, and none is answered: every entry below is open.**
+Each entry has no "Owner's answer" line yet; when the owner answers, add the line in the form of wave 1 ("Owner's answer (date)", the commit that
+applied it) and change the "Answer" column.
+
+Two of the 17 (A6-14 and A6-16) are held because the fix the wave wrote was rejected by its fix skeptic, or because no fix could be written without
+a held change; they are marked "fix rejected". The other 15 are held because the change they need touches a held-list item (a default limit, a
+status or error code, an exported API, the configuration, access or bindings file, CLI output, a numbered decision); each entry names which.
+
+**Labels** follow wave 1. *Verified* means read at the cited lines, or run, by the named auditor, skeptic or writer of this wave, with the tree at
+`b171f8f`; *reported* is a document or a run not repeated; *inferred* names what it rests on. I re-ran nothing for this ledger. Citations are
+the ones the wave gave at `b171f8f`; see the coverage statement for the lines I re-read in the checkout as it is now.
+
+**Protected decisions in this wave.** Evidence against decisions 2, 3, 12, 18, 19, 25 or 27 is reported and never acted on. One item carries such
+evidence: **A3-8** (a restore of the root re-arms a spent one-time token) is evidence about **decision 27**, recorded as evidence only; nothing is
+changed or proposed against decision 27. No other item argues against a protected decision. Decisions that held items would change or amend: 40
+(wording only), 50, 55, 66, 68, 70, 71, 75 (no change), 80, 83; guarantee G9 (wording); none of them is on the protected list.
+
+### Summary of wave 2
+
+Filed is the severity the auditor gave; "Skeptics" is each skeptic's rating, REFUTE first. Where the two skeptics disagreed on whether a defect
+exists, "Final" says "split"; the wave recorded CONFIRMED for all 17 and arbitrated none by vote, and the entry says what the dissent was.
+
+| Id | Title | Kind | Filed | Skeptics (severity) | Final | Why held | Answer |
+|---|---|---|---|---|---|---|---|
+| A6-5 | An ack or read answer of an unknown version is retried until the context ends, cause hidden | compat | low | info at most (refuted as a defect), low | CONFIRMED low (split) | error text of a call that `quill-relay append` prints; one clause of decision 50; the terminal alternative is an exported API and decision 50 | open |
+| A6-6 | A commit body naming both `next` and `time` is accepted when `next` is 0 | gap | low | low, low | CONFIRMED low | one body moves from 200 to the documented 400 (a status code, strictly read) | open |
+| A6-9 | A bindings file with no `version` loads as version 1; `{}` gives every client a permanent 401 | compat | low | low, low | CONFIRMED low | narrows which bindings files load; 200 or 401 becomes 503 | open |
+| A6-13 | A token with an unknown version prefix is refused as "not an enrolment token" | doc | info | info, info | CONFIRMED info | text printed by `quill-relay enrol` | open |
+| A6-14 | The downgrade note omits that an unfollowed reset, and the reset counts, are undone | doc | low | low, low | CONFIRMED low | fix rejected; the text is the owner's to approve | open |
+| A6-16 | An oversize body over HTTP/1.1 is often answered 413 and the connection closed, so the client sees a reset | bug | low | low, low | CONFIRMED low | fix rejected; every code fix is a new default limit or a changed refusal | open |
+| A6-17 | A rotation secret issued by the old relay for a key in grace is redeemed by the new relay and binds a successor with no expiry | security | low | low (refuted as a defect of this tree), low | CONFIRMED low (split) | refusal rule at `POST /v1/enrol` goes beyond the owner's A1-11 answer and decision 68 | open |
+| A6-18 | `quill-relay` reports a bad integer flag value with the usage line only | hygiene | low | low, info (refuted as a defect) | CONFIRMED low (split) | stderr text of every verb on a flag error | open |
+| A3-1 | All strangers share one 8-slot request bucket on `/v1/enrol` | security | medium | low, not stated | CONFIRMED low | a default limit stops applying to one principal; decisions 70, 71 | open |
+| A3-4 | DELETE on a consumer clears its protection without the `protect` grant | security | high | low to medium (refuted as a defect), medium | CONFIRMED medium (split) | 200 becomes 403; widens the documented meaning of `protect`; decision 55 | open |
+| A3-5 | One principal with a consume prefix can exhaust the topic-wide consumer-name bound, permanently | security | medium | low, low | CONFIRMED low | a new default limit and configuration key; refusal text; G9 and decision 83 | open |
+| A3-6 | One principal's tiny-record appends hold a topic's lock for 0.2 to 0.4 s each | degradation | medium | low, medium (top of range) | CONFIRMED low | a default limit (`limits.records`) | open |
+| A3-7 | Each live consumer lease holds a file descriptor the connection limit does not budget | degradation | low | low, low | CONFIRMED low | a new relay-wide limit and configuration key; 500 becomes 503 | open |
+| A3-8 | A restore of the root brings back revoked keys and spent one-time tokens, and the guide does not say so | doc | medium | low, medium | CONFIRMED low | evidence about protected decision 27; a code fix would change the bindings format | open |
+| A3-12 | The `quill-relay` CLI prints relay-supplied strings to the terminal unescaped | security | medium | low, low | CONFIRMED low | CLI output; decision 80 | open |
+| A3-13 | A read answer is decoded into memory with no check against the limit asked for | security | medium | low, low | CONFIRMED low | a client default limit; the request now carries a limit | open |
+| A3-16 | The text-mode record printer still emits some invisible printable characters raw | hygiene | low | low, low | CONFIRMED low | CLI output; decision 80 | open |
+
+Severity notes. For A3-1, A3-5, A3-6, A3-8, A3-12 and A3-13 the wave rated the item below its filing (medium to low) on the skeptics' reasoning
+(preconditions an operator grants, bounded effect, no loss); the owner may rate them on the deployment. A3-8 is the one where the second skeptic
+kept medium (an operator following the guide's own restore advice silently revives a stolen key); the wave recorded low. A3-4 is recorded medium, not
+the filed high: the first skeptic found the same loss reachable through a lease and a commit past the head by the same principal (inferred, not run),
+the second reproduced the DELETE path and rated it medium.
+
+Prior-classed items: none of the 17 is classed prior. A6-13, A6-9 and A6-5 are about the same rule (decision 4: every format is versioned and a reader
+that meets another version says so); they are separate defects in three readers.
+
+---
+
+### A6-5 An ack or record-frames answer of an unknown version is retried until the caller's context ends, and the cause is hidden
+
+- **Claim.** Decoding an ack or a record-frames response whose version byte is not 1 returns `wire.ErrVersion`, which the client treats as a
+  transient failure: it resends or re-reads with backoff until the caller's context ends, and the error the caller sees is only the context's.
+  An envelope of an unknown version is handled the other way (permanent, `ErrVersion` shown).
+- **Grounds.** Verified by running (REPRODUCE, a scratch test against a TLS stub answering every request with a body that starts 0x02):
+  `Stream.Append` gave "context deadline exceeded" after 3 s and 11 requests; `Reader.ReadWait` the same. The held-writer's run: `Append`, `ReadWait`
+  and `Sync` return only the context error, `Close` only `ErrUndelivered`. Verified by reading: `client/client.go:430-438` (a failed `DecodeAck`
+  becomes `unusable(err)`, not a `*StatusError`); `client/reader.go:84-86` (the same for `DecodeFrames`); `client/reader.go:144` (the terminal
+  list names `envelope.ErrVersion` and `envelope.ErrInvalid`, not `wire.ErrVersion`; re-read at the current checkout, unchanged);
+  `client/stream.go:92-93` and `:133` (`Append` returns a bare `ctx.Err()`); `client/producer.go:395-418` (the default branch sets `failing` and logs
+  nothing, so `Close` returns only `ErrUndelivered`). A grep of `ErrVersion` over non-test files finds no other client handling. Reported (from
+  reading, not run): `quill-ship` logs the cause at most once a minute (`ship/ship.go:163-171`). New fact, verified by running `DecodeAck` and
+  `DecodeFrames`: a 200 whose body starts with an HTML tag (byte 0x3c) also decodes as `ErrVersion` ("ack version 60"); the client checks only the
+  200 status (`client/client.go:344`, `:351`), so "unknown version" is not only "a newer relay".
+- **Scenario.** The relay as an older client sees it. If a future relay changed the ack inside `/v1`, every producer would resend each batch (stored
+  once, acknowledged as duplicates) for the life of its context, ending in `ErrUndelivered` with nothing naming the version. The realistic case
+  today (inferred, from `docs/protocol.md:7`: a changed layout needs a new version) is a relay upgraded and rolled back, a mismatched binary, or a proxy
+  that replaced a body.
+- **Skeptics.** REFUTE: REFUTED. The mechanism is real, but it is the documented rule: decision 50 ("the status alone decides a retry", "an ack that
+  does not cover the request acknowledges nothing") and decision 35; an undecodable 200 is by design a retry because append is idempotent; the envelope
+  comparison does not hold (a stored record re-reads the same, a transient answer does not); the scenario is unreachable against a conforming relay;
+  the cause is visible to `Stream.OnRetry` and to `quill-ship`; at most info. REPRODUCE: CONFIRMED, low, with the run above; case unreachable today.
+  No arbiter. The writer's recommendation keeps the retry the REFUTE skeptic defends and only names the cause, so the two readings are not in
+  conflict about behaviour.
+- **Disposition.** Held. The terminal fix (make an unknown version permanent) needs a new exported error or changed `Append`, `ReadWait` and `Producer`
+  results (permanence is recognised only through `*StatusError`, `client/client.go:146-148`, `:383-386`, `client/stream.go:117-119`,
+  `client/producer.go:396`) and reinterprets decision 50. The recommended fix changes only the text of one error value, in the unknown-version case;
+  `quill-relay append` prints that text, so it sits at the edge of "CLI output". It adds one clause to decision 50 and one sentence to `docs/protocol.md`.
+- **Changes.** Decision 50: one clause ("and neither does one of a version the client does not know; it is retried, and named when the context ends").
+  `docs/protocol.md` (Ack and Record frames, version 1) and `docs/userguide.md` get one sentence each. If the owner answers "terminal", decision 50's
+  rule itself changes. Decisions 4 and 35 are cited, not changed. No protected decision.
+- **Recommended answer.** Do not make it permanent. Keep the retry and name the cause when the context ends: the returned error joins the context
+  error (`ErrUndelivered` for `Close`) with the last answer's error, if that was of an unknown version. Example: `context deadline exceeded (the relay's
+  last answer: relay client: unusable answer: wire: unknown version: ack version 2)`. `errors.Is` still finds `context.DeadlineExceeded` and
+  `ErrUndelivered`. Confidence moderate to high that it is the better choice (it is a policy call). Why retry stays right (inferred, from the
+  single-writer design and decision 50): on a rollback a producer heals itself and delivers its buffer with nothing stored twice, whereas a permanent
+  error would stop the `Producer` (`producer.go:394-400`) and the next `Client.Topic` would abandon the old buffer. Runner-up: terminal handling with an
+  unexported sentinel plus a new exported error; it lost because it turns a recoverable rollback into a dead `Producer` and abandoned records. Rival
+  not ruled out (inferred): an operator may prefer fail-fast on a version mismatch; if so, answer "terminal instead" and this entry is re-cut.
+- **Fix written out.** Files: `client/client.go`, `client/stream.go`, `client/reader.go`, `client/producer.go`, a new `client/version_test.go`,
+  `docs/protocol.md`, `docs/userguide.md`, `docs/design/decisions.md`. Nothing in `internal/wire`, `server`, `ship` or `cmd`. A prototype was written and
+  run in a scratch copy of `b171f8f`; its diff is `docs/_scratch/w2-hold-a6-5/a6-5-prototype.patch` and its test
+  `docs/_scratch/w2-hold-a6-5/a6-5-version_test.go.txt` (copy to `client/version_test.go`); scratch is gitignored, so if they are gone the change in
+  words is:
+  1. `client/client.go`, after `unusable`: `func stopped(ctx context.Context, unknown error) error` returns `ctx.Err()` when `unknown == nil`, else
+     `fmt.Errorf("%w (the relay's last answer: %w)", ctx.Err(), unknown)`.
+  2. `client/stream.go`, `Append`: a `var unknown error` before the loop; set to nil on success together with `first, recs, attempt`; after the
+     success branch and before the `ctx.Err() != nil` test, `if errors.Is(err, wire.ErrVersion) { unknown = err }`; both `return total, ctx.Err()`
+     (lines 92-93 and 133) become `return total, stopped(ctx, unknown)`.
+  3. `client/reader.go`, `readWait`: `var unknown error`; nil after a successful `r.read`; after the terminal `switch` (a permanent error still
+     returns unchanged) set it from `wire.ErrVersion`; the `ctx.Err()` returns at line 129 and at the final backoff wait (157) become
+     `stopped(ctx, unknown)`; the one at 140 (pacing after an empty answer) stays.
+  4. `client/producer.go`: a field `unknown error` (guarded by `mu`) beside `failing`; nil in `drain`'s `case err == nil`; set in the default
+     branch on `wire.ErrVersion`; `Sync`'s `<-ctx.Done()` arm returns `stopped(ctx, unknown)` (read under `p.mu`); `Close` wraps `undelivered` as
+     `fmt.Errorf("%w (the relay's last answer: %w)", undelivered, p.unknown)` when `p.unknown != nil`.
+  5. Doc comments: `Stream.Append` (stream.go:64-72), `ReadWait`, `Producer.Sync`, `Producer.Close` gain "(joined with the relay's last answer when that
+     was of a version this client does not know)"; the `postAppend` comment (about client.go:404) says "an error worth retrying, which names its cause
+     when the context ends".
+  6. Test `TestAnAnswerOfAnUnknownVersionIsNamedWhenTheContextEnds` (uses `serveTLS`, `dial`, a handler answering 200 with `{2,0,0,0,0,0,0}`; a
+     300 ms context): `Stream.Append`, `Reader.ReadWait` and `Producer.Sync` return `errors.Is` `DeadlineExceeded` and `wire.ErrVersion` with at least
+     2 requests seen (the retry is kept); `Producer.Close` returns `ErrUndelivered` and `wire.ErrVersion`. It takes about 3 s (Close waits
+     `CloseTimeout`, 2 s). Verified: it fails on `b171f8f` (`Stream.Append = context deadline exceeded, want the context's error and
+     wire.ErrVersion`), passes with the patch, and fails again with the four client files stashed.
+  7. Documents: `docs/protocol.md`, Ack (version 1) and Record frames (version 1): "A client that meets another `version` byte treats the answer as
+     unusable and tries again, and names the version when its context ends. It does not give up, because the relay may have been rolled back."
+     `docs/userguide.md`, after the "A refusal no retry can change stops the producer" bullet: an answer in a version the client does not know is
+     retried, and `Append`, `Sync`, `ReadWait` and `Close` show it in their error. `docs/design/decisions.md` row 50: the clause above.
+  Verified with the patch (scratch copy, `GOWORK=off`): `go vet ./client` clean; gofmt clean; `go test -race ./client ./ship ./cmd/... -count=1` green
+  (client 87.7 s, ship 54.4 s, cmd 28 s in all) with a first version of the test; after the log lines were added only
+  `go test -race ./client -run TestAnAnswerOfAnUnknownVersion -count=1` was re-run, green. Unexecuted: the full suite on the final test file
+  (`GOWORK=off go test -race ./... -count=1` in a worktree before committing).
+- **Reproduction.** A TLS stub that answers 200 with a first byte of 0x02 to every request; call `Stream.Append` and `Reader.ReadWait` with a 3 s
+  context: "context deadline exceeded" and 11 requests each. `GOWORK=off go test ./client -run <name> -v -count=1`.
+
+### A6-6 A commit body that names both `next` and `time` is accepted when `next` is 0
+
+- **Claim.** `docs/protocol.md` says a commit has exactly one of `next` and `time` and that both or neither is 400 `malformed`; the handler treats
+  `next: 0` as absent, so `{"next":0,"time":N}` is a time seek with status 200.
+- **Grounds.** Verified by running against the handler (REPRODUCE and the held-writer): `PUT .../consumers/{name}/offset` with
+  `{"next":0,"time":0}` gives 200 `{"offset":1,"lag":20}`; `{"time":0,"next":0}` 200; `{"next":null,"time":0}` 200; `{"next":7,"time":0}` 400
+  "give exactly one of next and time"; `{"next":0}` alone and `{}` 400. Verified by reading: `server/lease.go:255` `(req.Next == 0) == (req.Time == nil)`
+  (re-read at the current checkout, unchanged); `internal/wire/control.go:48-51` (`Next uint64` with `omitempty`, so a present zero decodes as absent);
+  `docs/protocol.md:245` ("exactly one of the two") and `:269` ("both or neither"); the existing "both" row of `TestLeases`
+  (`server/read_test.go:503`) uses `Next: 2`, which is why it went unnoticed.
+- **Scenario.** An enrolled lease holder sends `{"next":0,"time":T}`, expects 400 and gets a seek of its own consumer. No other principal is
+  affected; 0 is never a valid offset; the Go client cannot produce the body.
+- **Skeptics.** REFUTE: CONFIRMED, low strictness gap. DOC: CONFIRMED, low; the code is the side that is wrong (the document is the stricter
+  contract). Severity filed low, both low.
+- **Disposition.** Held. The only held-list item it touches is "status code", narrowly: one body moves from 200 to the 400 the document already
+  states. The writer recommends the owner treat it as not semantic; the strict reading of "status code" is the owner's.
+- **Changes.** None of the numbered decisions or guarantees. Decision 12 (protected) is not touched (the lease check is unchanged); decision 37 (the
+  bodies are specified route by route) is applied, not amended; decision 54 keeps its signature. The one client byte change: `Commit(0)` sent `{}`
+  and now sends `{"next":0}`; both get 400 from the server (message text differs, status and code do not).
+- **Recommended answer.** Yes, apply it, as a fix to the documented rule (semantic=false on the writer's reading). Make `wire.CommitRequest.Next` a
+  `*uint64` and test presence. Confidence high (built and run). Runner-up: leave the handler and amend `protocol.md:245` and `:269` to say that
+  `next: 0` counts as absent; it lost because it rewrites the document to match an accident of `omitempty`. Also rejected: a custom `UnmarshalJSON`
+  (more code for the same result); rejecting `next: 0` in the handler (it cannot work, a `uint64` with `omitempty` cannot tell
+  `{"next":0,"time":T}` from `{"time":T}`). `{"next":null,"time":0}` stays a valid time seek (null reads as absent); noted so the owner knows.
+- **Fix written out.** Production, 4 lines in 3 files: (1) `internal/wire/control.go` type `CommitRequest`: `Next uint64` becomes
+  `Next *uint64` with the same tag (gofmt realigns `Time`); (2) `server/lease.go:255`: `(req.Next == nil) == (req.Time == nil)`; (3)
+  `server/lease.go:267`: `l.consumer.Commit(*req.Next)` (safe: the guard established `Next != nil` on that branch); (4) `client/consumer.go:176`:
+  `wire.CommitRequest{Next: &next}`. Tests (the pointer type breaks 18 literal sites in 4 files): add `func u64(n uint64) *uint64` to
+  `server/read_test.go` and `internal/wire/control_test.go`; rewrite every `CommitRequest{Next: N}` to `Next: u64(N)` (`server/read_test.go`: 14
+  sites; `server/auth_test.go:421`; `internal/wire/control_test.go:39`); `control_test.go:56` `got.Next != 0` becomes `got.Next != nil`;
+  `client/consumercommit_test.go:39` `stored = *req.Next`. Regression rows in `TestLeases` (400 `malformed` each): "both, next zero"
+  `{Next: u64(0), Time: &zero}`, "both, time first" the raw string `{"time":0,"next":0}`, "next zero alone", "next null alone" `{"next":null}`; and a
+  wire row `{"next":0}` in `TestControlBodies` pinning that a zero is written. Documents: `docs/protocol.md` needs no change (optional one
+  sentence after `:245`); no CHANGELOG, decision or guarantee text. Verified in a scratch copy of `b171f8f`: gofmt, `go vet ./...` clean;
+  `go test -race -count=1 ./internal/wire ./server ./client` ok (wire 1.3 s, server 95.6 s, client 84.5 s); `go test -fuzz FuzzDecodeControl
+  -fuzztime 10s ./internal/wire` pass (about 1.7 million executions). Red before green observed: with the guard emulating the old rule,
+  `TestLeases` fails with `a commit of both, next zero: 200 {"offset":1,"lag":20}`. Unexecuted: the whole `./...` gate, the client `Commit(0)` path end
+  to end, the live tier. Rollback is a revert of the four lines.
+- **Reproduction.** The four rows above in `TestLeases` on `b171f8f`: "both, next zero" and "both, time first" fail with 200.
+  `GOWORK=off go test ./server -run TestLeases -count=1`.
+
+### A6-9 Bindings file: a missing `version` member is read as version 1, so `{}` is a valid empty file and every client gets a permanent 401
+
+- **Claim.** The bindings reader is the only one of the three versioned JSON files that accepts a file with no `version` member. `{}`, or a file that
+  holds bindings but no version, loads as version 1. `{}` then means "nobody is enrolled" and every request gets 401 `unauthenticated` (permanent
+  for clients) instead of 503 `busy`.
+- **Grounds.** Verified by reading: `internal/keys/store.go:172` `load()` builds the snapshot with `data: stored{Version: FileVersion}` before
+  `DecodeStrict` fills it (re-read at the current checkout, unchanged), so an absent member leaves 1 and `check()` (`:219`) passes; the key file
+  (`file.go:86`, `var j fileJSON`) and the access file (`server/access.go:73`) start from 0 and refuse an absent version; `store.go:317` always writes
+  version 1; `internal/codec/strict.go:17-19` rejects only unknown or duplicate members. Verified by running (REPRODUCE, store level): `{}` opens with 0
+  bindings and nil error; `{"bindings":[],"tokens":[]}` the same; `null` and `{"version":0}` give "version 0, want 1"; with `{}` on disk `Lookup`
+  gives `ok=false, err=nil` (the 401 path, `server/keys.go:145-151`) and with `{"version":2}` an error (the 503 path). Reported (the auditor's daemon
+  run, not repeated): with the file replaced under a running relay `{}` gives `401 unauthenticated`, `null` and a version-2 file 503, and a file
+  with the version line deleted but the bindings kept serves 200. No test feeds a version-less bindings file.
+- **Scenario.** An operator, a restore script or a config-management run leaves `{}` in `<root>/.relay/bindings`. On the next request every producer
+  and shipper gets 401, which stops them for good; under a 503 they would retry until the file was put right.
+- **Skeptics.** REFUTE: CONFIRMED (low; only a hand-made or tool-made file produces the state). REPRODUCE: CONFIRMED, low. No arbiter.
+- **Disposition.** Held. It touches the bindings file (a file with no `version` member is now refused) and a status (`{}` gives 401 today, a
+  version-less file with bindings gives 200; both become 503). Nothing else on the list changes (the written format is unchanged).
+- **Changes.** Decision 66 (an unreadable or undecodable file is 503, never 401, never "nobody is enrolled"): enforced, wording needs no change
+  (optional clause). Decision 72 (the files are decoded strictly): the rule is aligned across the three files. G10 is the rationale. A1-13 is the
+  precedent. `docs/protocol.md:471-475`: one sentence. CLI side effect: `enrol issue`, `bind`, `revoke` and `list` on such a file used to work (and
+  the writing verbs silently rewrote it as version 1); they now fail with the unavailable error naming "version 0, want 1" and leave the file as it was.
+  An operator who hand-writes `{}` to start from nothing must write `{"version":1,"bindings":[],"tokens":[]}` or leave no file.
+- **Recommended answer.** Yes. Confidence high that it is a defect, moderate on whether the owner wants more than one doc sentence. Refuse an absent
+  version as the key file and the access file already do. The only thing that makes this reader differ is the seed at `store.go:172`, which looks
+  like an accident (inferred: nothing reads `sn.data.Version` except `check()`). Runner-up: keep accepting it and document `{}` as the deliberate
+  form of "nobody enrolled"; it lost because a damaged file that reads `{}` becomes indistinguishable from an intended empty state, the confusion
+  decision 66 forbids (the legitimate empty states exist: no file, or the version-1 file with empty lists).
+- **Fix written out.** (1) `internal/keys/store.go:172`: change to `sn := &snapshot{byKey: map[ID]Binding{}}`; nothing else in the file. `check()`
+  already refuses `Version != FileVersion`; a store that never saw a file still starts empty because `read()` returns nil on `ErrNotExist` before
+  decoding. Keep the message text. (2) Test: in `TestABindingsFileThatCannotBeUsedIsNeverAnEmptyOne` (`internal/keys/store_test.go`, "another version"
+  row at line 634) add rows `"no version": "{}"` and `"no version, kept": strings.Replace(string(good), "  \"version\": 1,\n", "", 1)`; the existing loop
+  asserts `Lookup` `ok=false` with `ErrUnavailable`, `Issue` `ErrUnavailable`, the file not rewritten, `OpenStore` `ErrUnavailable`. Verified in a scratch
+  copy: with only the two rows the test fails on `b171f8f` for both rows (`Lookup = false, <nil>`; `Issue = <nil>`; file rewritten; `OpenStore = <nil>`);
+  with the one-line change it passes; `go test ./internal/keys ./server -count=1` passes (6.98 s, 105.3 s); `go vet ./internal/keys` clean;
+  `-fuzz FuzzOpenStore -fuzztime 15s` about 37k executions, no failure. (3) Optional seeds `{}` and `{"bindings":[],"tokens":[]}` in `FuzzOpenStore`
+  (`internal/keys/fuzz_bindings_test.go`). (4) `docs/protocol.md` Bindings file section, after "until the file is put right or put back.": "A file with no
+  `version` member, such as `{}`, is refused like one of another version." Not run: the whole `./...` gate and a daemon-level request. Command:
+  `GOWORK=off go test ./... -count=1`, then replace the bindings file under a running relay (scratch) with `{}` and expect 503 `busy`.
+  Commit: `fix(keys): a bindings file with no version is refused like one of another version (A6-9)`.
+- **Reproduction.** A scratch test that calls `OpenStore` on a directory holding `{}` and lists: 0 bindings, nil error.
+  `GOWORK=off go test ./internal/keys -run <name> -v -count=1`.
+
+### A6-13 An enrolment token with an unknown version prefix is refused as "not an enrolment token", unlike every other file
+
+- **Claim.** A token `qre2_...` is refused with the same words as garbage: `relay client: not an enrolment token`. The key file says
+  `version 2, want 1`, and the bindings file names the version. The token's version prefix is the only version marker whose refusal does not say so.
+- **Grounds.** Verified by running (the held-writer): `quill-relay enrol -out x.key qre2_<valid body>` prints `quill-relay enrol: relay client: not
+  an enrolment token`, exit 1, no key file made; `garbage` and `qre3_x` print the same; a version-2 key file prints `key file v2.key: version 2,
+  want 1`. Verified by reading: `internal/keys/file.go` `ParseToken` (`:317-320` at `b171f8f`) returns the bare `ErrToken` for any prefix but `qre1_`;
+  the key file's message at `file.go:87` and the bindings message at `store.go:220`. Not checked: the access file's wording. Correction to the skeptics:
+  `internal/keys/keys_test.go:449` does have a row "another version" (`qre2_` plus the body) that asserts only `errors.Is(err, ErrToken)`; it passes
+  before and after, so the fix needs a new test.
+- **Scenario.** A future relay issues `qre2_` tokens; an operator hands one to a client on an older release, the client reports a malformed token and
+  the operator re-issues it three times before suspecting the version.
+- **Skeptics.** REFUTE: CONFIRMED, info (the refusal is loud and fail-closed, no key file is made, no second version exists). DOC: CONFIRMED, info;
+  neither side is wrong strictly, the document is silent (`docs/protocol.md:341`: "the `1` is the version"). No arbiter.
+- **Disposition.** Held. CLI output: `quill-relay enrol` prints the error text of `keys.ParseToken`. Not touched: any wire or stored format (the server
+  never parses a token; the only non-test caller is `client/identity.go:173`), route, status, code, header, exit code (stays 1), default limit,
+  decision or guarantee. `ErrToken` stays and `errors.Is(err, keys.ErrToken)` still holds, so no exported API changes under the recommended answer.
+- **Changes.** None of the decisions (decision 4 is the nearest backing and is extended in practice, not amended). `docs/protocol.md`: one sentence and
+  one Changes row.
+- **Recommended answer.** Yes, the minimal fix: keep `ErrToken`; a prefix of the form `qre<N>_` with `N` other than 1 returns a wrapped `ErrToken`
+  whose text names the version, `not an enrolment token: version 2, want 1`, mirroring the key file. Add no exported identifier. Confidence high
+  (prototype red then green). Runner-up: an exported `ErrTokenVersion`; it lost because nothing in the module needs to tell the two refusals apart
+  (inferred from the single non-test caller). Third option (document the generic message, change nothing) is not recommended. The wording is the
+  owner's call; an upgrade hint was left out to match the key file.
+- **Fix written out.** (1) `internal/keys/file.go`: add `"strings"`; add
+  `otherVersion(s string) (string, bool)`: `rest, ok := strings.CutPrefix(s, "qre")`, count leading digits `n`; not a version if `n == 0`, `n > 4`,
+  `rest[0] == '0'`, `n >= len(rest)` or `rest[n] != '_'`; otherwise return `rest[:n]` and whether it is not `"1"`. `ParseToken` checks `len(s) > 1024`
+  first (plain `ErrToken`), then `if v, ok := otherVersion(s); ok { return Token{}, fmt.Errorf("%w: version %s, want 1", ErrToken, v) }`, then the
+  existing prefix test and decode unchanged. Only the digits are echoed, never any of the token (a secret). (2) `internal/keys/keys_test.go`: leave
+  the row at `:449`; add `TestTokenOfAnotherVersion`, a table of input to exact `err.Error()` with `errors.Is(err, ErrToken)` on every row. Versioned
+  text for `qre2_`+body, `qre2_`, `qre2_!!!!`, `qre10_`+body, `qre9999_x`; plain text for `qre0_x`, `qre2`, `qre_x`, `qre01_`+body, `qre12345_x`, `qre2x_x`,
+  `QRE2_x`, `qre2_` plus 1100 letters, `qre1_!!!!`, `garbage`. Print at most 12 characters of an input in a failure message (`%.12q`). (3)
+  `cmd/quill-relay/main_test.go`: one row next to "enrol with nonsense" (`:245-246`): a `qre2_` token, expect `exitError` and `version 2, want 1`.
+  (4) `docs/protocol.md`, Enrolment token (version 1), one sentence after the table, and a Changes row in the form of the A1-11 row ("Text only, no byte
+  changed (owner's approval of A6-13)"). No change to `decisions.md`, `userguide.md` or `reference.md` (a grep for the old text found nothing there).
+  Verified in a scratch copy: the new test fails on `b171f8f` for every version row and passes with the change; `go vet ./...` clean;
+  `go test ./internal/keys ./cmd/quill-relay ./client -count=1` passes; `FuzzParseToken` 20 s no failure. Commit: `fix(keys): a token of another version is
+  refused with its version, as a key file is (A6-13)`.
+- **Reproduction.** `quill-relay enrol -out x.key qre2_<valid body>` on `b171f8f`: the generic message, exit 1.
+
+### A6-14 The downgrade note omits that a stream reset not yet followed by a record, and the reset counts, are undone (fix rejected)
+
+- **Claim.** `docs/userguide.md` (section "What the relay remembers about a stream", the bullet about an older relay, `:411-413` at `b171f8f`) says
+  that going back to an older relay rebuilds the topic from the whole log (slower) and forgets streams whose records retention deleted. It does not
+  say that a reset whose lowered mark has no later record in the log reverts to the old mark, that the reset and gap counters restart from what the
+  log shows, and that the stream's last use is replaced by the log's time. Records a sender then re-sends under the reset's numbering are
+  acknowledged as duplicates and not stored.
+- **Grounds.** Verified by running (the auditor, a scratch world with a v0.1.0 relay): stream S2 reset with `quill-relay reset -stream S2 -to 1`
+  ("mark 1, was 3"), clean stop (checkpoint version 2, first bytes `5152 434b 02`); the v0.1.0 relay logs "checkpoint ignored ... unknown version"
+  and `streams` shows mark 3, resets 0 (was mark 1, resets 1) while a stream with a record after its reset kept mark 4, resets 1; a client re-sending
+  different records 2 and 3 got `ack {Accepted:0 Duplicates:2 Gap:0 HWM:3}` and `read` shows only the original records; a re-upgrade reads the old
+  checkpoint without warning and keeps mark 3. Verified by reading (DOC skeptic): `server/read.go:337-343` (a reset is durable only through the
+  checkpoint), `server/rebuild.go:58-60` and `:102` (an unreadable checkpoint is skipped and the log folded), `internal/streams/streams.go:96-135`,
+  `internal/wire/checkpoint.go:25-29,126-137`; decision 34 (`decisions.md:42`: a reset survives a rescan only once a record follows it; a lost reset is
+  "detected again as a rewind") and decision 36. Two inexact points in the claim: the reset count is documented as advisory (`protocol.md:614`), and gap
+  counters are recounted from the log, not zeroed.
+- **Scenario.** An operator resets stream S2 because the sender's source was rewound, then upgrades and rolls back (or rolls back after a failed
+  upgrade). A program using `client.Stream` directly re-sends its new records 2 and 3; the relay acknowledges them as duplicates, the new data is not
+  stored, and the acknowledgement looks like success. The same loss follows any crash that destroys the checkpoint, on the same version.
+- **Skeptics.** REFUTE: CONFIRMED, low (info arguable): shipped streams get a loud stop through `ErrRewound` (`ship/ship.go:196-217`, read, not run);
+  decision 34 accepts the design; only a direct sender that never asks `State` is silently affected. DOC: CONFIRMED, low; the document is
+  incomplete, the code behaves as designed. No arbiter.
+- **Disposition.** Held after a rejected fix. The fixer's patch (a userguide bullet plus a doc test `TestTheUserGuideSaysWhatGoingBackLosesOfAReset`)
+  passed checks 1, 3 and 4 and was rejected on checks 2 and 5: its central new advice for a running shipper is false. In the fix skeptic's own run,
+  after going back and the edge log writing past the old mark, the running shipper silently dropped records 31 to 60 (`Duplicates:30`), and a
+  restart then did not stop and showed `Duplicates:0`. So "a shipper stops, as for any rewind" holds only for a shipper started while its edge head
+  is still below the mark. The finding and its diagnosis stand; the rework replaced one false reassurance with a weaker one. The patch is not in the
+  tree. The change is documentation (a test that pins the text is optional), so I see nothing on the held list; it is held because the corrected wording
+  is a statement about what to do in an incident and the owner should approve it.
+- **Changes.** None of the decisions or guarantees (decision 34 is the accepted design and is cited). `docs/userguide.md` only.
+- **Recommended answer.** Yes to a corrected note (the fix skeptic's reasons, drafted below; inferred, not run); no to the rejected patch as filed.
+  Confidence high that the omission is real, moderate on the exact advice, which rests on one run of the fix skeptic that I did not repeat.
+- **Fix written out.** Documents only, in `docs/userguide.md`, the bullet that begins "An older relay does not read the newer checkpoint (version 2)".
+  Draft text (written for this ledger from the fix skeptic's reasons; not run, not tested): keep the existing two clauses, then: "A reset that no record
+  has yet followed lives only in the checkpoint, so going back undoes it: the stream's mark returns to the one the log shows, its reset count to the
+  resets the log shows, and its last use to the time of its last record. Records the sender then sends under the reset's numbering, at or below that
+  mark, are acknowledged as duplicates and are not stored. A shipper started after going back finds the stream rewound and stops, because the mark is
+  above its head or the record at the mark is not the one the relay stored. A shipper that keeps running across the going back stops only while the
+  edge log's head is still below the mark at an acknowledgement; once the head has passed it, the shipper counts the records as duplicates without
+  stopping and without an error. Stop or restart every shipper of the topic as soon as the relay goes back, before the edge log writes past the old mark,
+  and read `Duplicates` in each shipper's progress line (it counts per process, and also rises legitimately after a crash); records already
+  dropped as duplicates are not brought back by a new reset. A direct sender must ask the relay for the stream's state (`client.Stream.State`) before it
+  sends, and reset the stream again if its mark is above where it means to send from. A reset that a record has followed is in the log and is kept. A lost
+  or unreadable checkpoint does the same on any version." Optional test: pin the corrected advice (the phrases for each loss, the restart advice and
+  the absence of "as for any rewind"). Not executed by me: the end-to-end shipper behaviour; a fixer should reproduce the `Duplicates` run before
+  the sentence ships.
+- **Reproduction.** A scratch world: new relay, stream S2 with 3 records, `reset -stream S2 -to 1`, clean stop, start the v0.1.0 relay on the same
+  root, `streams` (mark 3, resets 0), send different records 2 and 3 (`Duplicates:2`).
+
+### A6-16 An oversize body over HTTP/1.1 is often answered 413 and the connection then closed under the client, so the client sees a reset instead of the 413 (fix rejected)
+
+- **Claim.** For a request whose declared body is over `limits.body_bytes` the relay answers 413 without reading the body and closes the connection. A
+  client that speaks HTTP/1.1 and is still writing sees a write error (broken pipe, reset) in part of the attempts and no status. `docs/protocol.md`
+  says a client decides to retry "from the status alone" and treats a lost connection as retryable, so such a client retries a permanent refusal. Both
+  `v0.1.0` and `b171f8f` behave the same, so it is not skew. The Go client is unaffected because it uses HTTP/2.
+- **Grounds.** Verified by running (the auditor, a real relay, an HTTP/1.1 raw client, 20 posts per size, "413 seen / connection error"): v0.1.0 15/5,
+  12/8, 14/6 at 4194304, 5000000, 20000000 bytes; `b171f8f` 18/2, 14/6, 14/6; a sweep around the limit showed an error at an arbitrary size each run (a
+  race, not a boundary); the Go client over HTTP/2 (15 runs at each of four sizes, both versions) gave 413 with 0 retries in 60 of 60. Verified by
+  reading: `server/http.go:554-555` (the Content-Length pre-check returns 413, no body read), `:516-540` (no drain), `server/serve.go:42-53` (no
+  setting for unread bodies), `client/client.go:225` (`http.DefaultTransport.Clone()`, HTTP/2 on), `docs/protocol.md:58` and decision 15 (both
+  versions promised), `docs/protocol.md:546` (the 413 row, "permanent for a single record"). Verified by running (REFUTE skeptic): a standalone
+  `net/http` TLS server with the same pre-check, Go 1.27.4, 20 posts: HTTP/1.1 413 seen 16 and error 4 at 4194305 bytes, 18 and 2 at 20000000;
+  HTTP/2 20 and 0. So the race comes from `net/http` plus the early refusal, not from the probe. Verified by running (REPRODUCE skeptic, the real relay
+  handler behind a TLS 1.3 test server, darwin loopback, 200 posts per size, 3 runs): HTTP/1.1 3 to 12 errors per 200 (2-6%), "write: broken pipe";
+  HTTP/2 0. The auditor's 10-30% is not reproduced on loopback; the rate depends on the machine and timing, so "a large share" is the upper figure.
+- **Scenario.** An enrolled principal with a non-Go HTTP/1.1 client and a record over `body_bytes`: it sees a connection error, retries with backoff
+  and never learns the refusal is permanent, so one oversize record stalls that stream while the relay logs a 413 per attempt (inferred from the
+  protocol text and the client's rule; no third-party client was run).
+- **Skeptics.** REFUTE: CONFIRMED, low (the behaviour is `net/http`'s for an unread body; only an HTTP/1.1 client without `Expect: 100-continue`
+  is exposed; bounded harm). REPRODUCE: CONFIRMED, low. No arbiter.
+- **Disposition.** Held, "fix rejected" in the sense that no fix exists to accept: the writer reported NOT FIXED, and every available code change
+  (a bounded drain of the unread body) adds a limit and is a default-limit change. The fix skeptic could not run any of the five checks against a
+  diff that does not exist, and noted that the documentation option changes no behaviour.
+- **Changes.** For the documentation option: `docs/protocol.md:524` (the "from the status alone" sentence, softened) and the 413 row at `:546`.
+  For a drain: a new limit and its default (a held item). No decision or guarantee changes either way. No protected decision.
+- **Recommended answer.** Document it; do not drain. Confidence moderate. The relay's refusal is correct and cheap, and the harm needs a non-Go
+  HTTP/1.1 client; a bounded drain trades memory and time on attacker-sized bodies for a nicer error and needs a new limit. Runner-up: a bounded drain
+  (reads up to a fixed number of bytes before closing); it lost for the memory and time trade and the new default. Third: keep as it is (also
+  defensible at low).
+- **Fix written out.** Documents only. `docs/protocol.md`, at the 413 row and in the retry rules near `:524`: say that over HTTP/1.1 a relay that
+  refuses a body by its declared length answers 413 without reading the body and closes the connection, so a client still sending may see a write error
+  or a reset and no status; such a client should treat a lost connection while sending a body whose declared length is over the relay's
+  limit as a probable 413, and should send `Expect: 100-continue` or use HTTP/2 (the Go client does). Draft written for this ledger, inferred:
+  that `Expect: 100-continue` avoids the reset is inferred from how `net/http` treats that header (the server sends no 100 until the handler reads the body) and was not run by anyone in this wave, so a fixer
+  must run it once (HTTP/1.1 client, `Expect: 100-continue`, 4194305 bytes, 200 posts) before the sentence ships. No code change.
+- **Reproduction.** A relay (or a `net/http` TLS server with the same Content-Length pre-check) and an HTTP/1.1 client with keep-alives off posting
+  4194305 bytes, 20 to 200 times: a share of attempts end in `write: broken pipe` with no status; the same over HTTP/2 never does.
+
+### A6-17 A rotation secret issued by the old relay for a key already in grace is redeemed by the new relay and binds a successor with no expiry
+
+- **Claim.** After an in-place upgrade from v0.1.0 to `b171f8f`, a rotation secret that the old relay issued to a key already retired (in its grace)
+  is still redeemable on the new relay while the secret lives (5 minutes) and the retired key is within grace. Redeeming it binds the new key with
+  `Expires` 0, so it outlives the retirement of the key that minted it: the A1-11 hole, reachable only through state written by v0.1.0.
+- **Grounds.** Verified by running (REPRODUCE, a scratch world, key grace 30 s, binaries of v0.1.0 and `b171f8f`; the auditor's run is the same): on
+  the old relay `quill-relay rotate` moves K1 to K2 (K1 in grace); K1 calls `POST /v1/keys/rotate` and gets a secret; the relay is stopped and the
+  new one started on the same root; a fresh key K3 redeems the secret (`ok`, rc 0); K1 asking for another rotation on the new relay is refused (403
+  `enrol_refused`); after the grace K1 gets 401, K3 works and `enrol list` shows K3 bound with no expiry; `enrol revoke <K1>` on the new relay still
+  removes K2 and K3 through `rotated_from`. Verified by reading: `internal/keys/store.go:391` (`Issue` requires the retiring key's binding to have
+  `Expires == 0`) against `:444` (`Redeem` requires only `!expired(b.Expires, now)` and `key != *r`; re-read at the current checkout, unchanged);
+  `:456-460` and `:462`. Verified by reading `v0.1.0`'s `Issue` and `Redeem`: neither has a retiring-key check.
+- **Scenario.** A thief holds a copy of K1. The operator rotates K1 to K2 on a v0.1.0 relay; the thief asks the old relay for a secret with K1 and
+  keeps it; the operator upgrades within 5 minutes; the thief redeems with K3. After 24 h the operator sees K1 refused and believes the copy is cut
+  off; K3 keeps the principal's access. The thief already holds a working key on the old relay, where the same hole existed without a time limit.
+- **Skeptics.** REFUTE: REFUTED as a defect of this tree: decision 68 says only "refused ... after that key has expired", which `Redeem` enforces;
+  the new `Issue` cannot produce such a secret; the window is the 5 minutes of a secret across an in-place upgrade within the 24 h grace; the increment
+  is a one-time residue of the old relay's own hole. REPRODUCE: CONFIRMED, low, with the run above (and the mitigation that revoking K1 by id
+  removes K3). No arbiter. The writer sides with the finding on the ground that A1-11's own answer was "refuse when the binding to retire is no longer
+  live"; the dissent is about whether the narrower decision text is the contract.
+- **Disposition.** Held. The fix makes `Redeem` refuse while the retired key is still in grace, which goes beyond decision 68's wording and the
+  owner's A1-11 answer (the code implements exactly that answer, with "live" meaning "not expired"), so widening it is not the wave's to do. It uses
+  the existing 403 `enrol_refused`; no format, status, code, header, API, configuration, CLI or default changes.
+- **Changes.** Decision 68: "or after that key has expired" becomes "or while that key is retiring or after it has expired", with an amendment note
+  in the form of the two existing ones; `docs/protocol.md:390-392`, `:537` and a Changes row; `docs/userguide.md:446-447`. Decision 91 is not touched.
+  Protected decisions not touched.
+- **Recommended answer.** Yes: make `Redeem` apply the same predicate as `Issue` (the key to retire must be bound and have `Expires == 0`), amend
+  decision 68 and the three document places, add no sweep of existing tokens. Confidence high on the change and that it is safe. Safety (inferred from
+  code, partly run): a pending token can name a retiring key only through pre-guard state, because `Issue` (`store.go:391-395`) refuses a retiring key
+  and deletes that key's earlier token, and the only writer of `Expires` on a binding is `Redeem`'s own retire step (`:456-460`), which consumes the
+  token. Runner-up: a one-off sweep of rotation tokens whose retiring key already has an end, at open; it lost because it is new store behaviour (a file
+  rewrite at open) and leaves `Redeem` weaker than `Issue`. Third: accept as is (low; needs v0.1.0 state plus an upgrade inside 5 minutes); it lost
+  because the fix is one predicate and the guide promises a retired key cannot mint a successor. The owner should expect one existing test to change
+  (below).
+- **Fix written out.** (1) `internal/keys/store.go`, `Redeem`, the retires check (`:442-445`): replace the comment and condition so the predicate is
+  `b.Expires == 0`: `if r := d.Tokens[at].Retires; r != nil && (key == *r || !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *r &&
+  b.Expires == 0 })) { return ErrRefused }`. The refusal returns before anything is written, so the secret is not spent. Leave the retire step below
+  it untouched (its `> end` arm becomes unreachable; simplify it in a separate commit). `server/enrol.go` needs no change. (2) Test appended to
+  `internal/keys/retired_rotation_test.go`, `TestARotationSecretOfAKeyInItsGraceIsRefused`: bind k1; `Issue(..., &k1)`; `retireIn(t, s, k1, time.Hour)`
+  (simulates the v0.1.0 state); advance 30 minutes; `Redeem(k3, secret)` is `ErrRefused`; k3 is not bound; the file is unchanged (1 binding, 1 token).
+  Verified: fails on `b171f8f` with "a rotation of a key in its grace: <nil>", passes with change 1. (3) `internal/keys/golden_test.go`, required or the
+  suite goes red (the file format is unchanged; only which key the fixture's token names): in `goldenBindings` the token's `"retires"` changes from
+  `goldenPin` to `goldenOther` (the bound key with no end); `*tokens[0].Retires != ID(seq(1))` becomes `!= other`; the closing block redeems the token
+  with a fresh key and asserts the redeemer is bound as `edge-08` with `RotatedFrom == other` and that `other` is listed expiring an hour on (add
+  `"slices"` to the imports). Note: `golden_test.go` was changed on `main` after `b171f8f` (by A6 test commits), so re-read it before applying hunk 3.
+  (4) Documents: as listed under Changes, text only; plus the owner's-answer line here. Verified in the scratch copy with changes 1 to 3: gofmt clean,
+  `go vet ./internal/keys` clean, `GOWORK=off go test -race ./internal/keys -count=1` ok; with only change 1 reverted exactly one test fails (the new
+  one); with change 1 and the new test but before change 3, `go test ./... -count=1` was ok except `TestGoldenBindingsFile`, which change 3 repairs.
+  Unexecuted: the full `./...` after change 3 (`GOWORK=off go test ./... -count=1` before merge). Commit: `fix(keys): a rotation secret is refused while the
+  key it would retire is in its grace (A6-17)`.
+- **Reproduction.** Store level: the new test on `b171f8f`. End to end: a v0.1.0 relay; rotate K1 to K2; K1 asks `POST /v1/keys/rotate`; upgrade to
+  `b171f8f` on the same root; a fresh key redeems: it succeeds and is bound with no expiry; after the fix the redeem answers 403 `enrol_refused` and
+  the file is unchanged.
+
+### A6-18 `quill-relay` reports a bad integer flag value with the usage line only
+
+- **Claim.** Every integer-flag parse failure of `quill-relay` (`read -from` and `-limit`, `commit -next`, `reset -to`, `tail -from`) prints only the
+  usage line and exits 2; it never says which flag or value was refused. Since A1-35 narrowed those flags to plain decimal, a script that passed
+  `0x10` or `1_0` (accepted by v0.1.0) gets exit 2 and one line that does not mention the value.
+- **Grounds.** Verified by running both binaries (the auditor, REFUTE, held-writer): `read ... -from 0x10` gives record 16 with v0.1.0 (reported, not
+  rebuilt by the held-writer or REFUTE) and, on `b171f8f`, rc 2 with stderr exactly the usage line; the same single line for `-from abc`, `-from +5`,
+  `-from 1e2`, `-limit 1_0`, `commit -next 0x1F4`, `reset -to 1_0`, `tail -from +5`, and for an unknown flag. Verified by reading:
+  `cmd/quill-relay/main.go:96-97` and `:162-163` (`fs.SetOutput(io.Discard)`), `:172-174` (usage only, `exitUsage`), `:185-189` (`parse()` returns
+  `errUsage` and drops `fs.Parse`'s error); twelve verbs follow `if err := parse(...); err != nil || <checks> { return errUsage }`. By contrast the
+  quill CLI says `invalid value "0x2" for flag -limit: not a plain decimal integer`. `TestIntegerFlagsAreDecimal` (`main_test.go:~860`) and
+  `TestUsageAndErrors` (`:~819`) assert `HasPrefix(stderr, "usage: quill-relay <verb>")`.
+- **Scenario.** An operator upgrading a cron script that runs `quill-relay commit -next 0x1F4 ...`: after the upgrade the job exits 2 with one usage
+  line; nothing names `-next` or `0x1F4`.
+- **Skeptics.** REFUTE: CONFIRMED, low (consistent with every usage error, tested, loud, no data risk). DOC: REFUTED: the document
+  (`docs/userguide.md:280-281`, "refused as a usage error") says exactly what the code does; the cited decision 53 is about leases, decision 80 says
+  nothing on flag-error text; the behaviour is uniform and tested; at most an info-level UX preference, and neither side is wrong. No arbiter. The
+  dissent is whether this is a defect or a missing feature; the writer built the fix and recommends it as small and additive.
+- **Disposition.** Held: every version of the fix changes stderr text of CLI verbs, a held-list item ("a CLI verb, flag, output or exit code"). The exit
+  code stays 2 and the set of values accepted is unchanged (A1-35 is not reopened).
+- **Changes.** No numbered decision or guarantee (decision 80 names output only as record formatting). `docs/userguide.md:280-281` one clause.
+  A1-39 is the precedent (a CLI error-output change the owner approved).
+- **Recommended answer.** Yes, option A: on a flag-parse failure print one line naming verb, flag and value, then the unchanged usage line, exit 2.
+  Medium-high confidence; the output contract is the owner's judgment. Option B (runner-up): the same two lines in the other order, usage first;
+  it lost because the error then reads as a footnote and departs from the `flag` package, `go` and the quill CLI; its one advantage is that line 1 stays
+  byte-identical so no existing assertion changes (swap the order in `run` if preferred). Option C: decline; the cost is exit 2 with no mention of the
+  flag after an upgrade. Left as usage-only, out of scope: a missing required flag, a stray word, `-h`, `reset -to -1`.
+- **Fix written out.** `cmd/quill-relay/main.go` (stdlib, no new import): (1) `run`: split the `errUsage` and `flag.ErrHelp` case: `flag.ErrHelp` stays
+  first and prints only the usage line; for `errUsage`, `var fe flagError; if errors.As(err, &fe) { fmt.Fprintf(stderr, "quill-relay %s: %v\n", name,
+  fe.err) }` then the usage line. (2) `parse` returns `flagError{err}` for an `fs.Parse` error; `type flagError struct{ err error }` with `Error`,
+  `Unwrap` and `Is(target) bool { return target == errUsage }`; `usageOr(err)` returns `err` when non-nil else `errUsage`. (3) `decimalError(err)` maps
+  `strconv.ErrRange` to "out of range" and anything else to "not a plain decimal integer", used for the three `return err` lines in `decimal.Set`.
+  (4) `appendLines` calls `fs.Parse` directly: `if err := fs.Parse(args); err != nil { return flagError{err} }` then the existing `fs.NArg() > 1 || *topic == ""`
+  test. (5) At the 12 `parse(...)` sites (read, tail, stat, streams, consumers, commit, reset, keygen, enrol, rotate, issue, bind) change `return errUsage` to
+  `return usageOr(err)`. Tests: `TestIntegerFlagsAreDecimal` takes `struct{flag string; args []string}` cases and requires exactly two stderr lines, line 0
+  prefixed `quill-relay <verb>: invalid value "<form>" for flag -<flag>: `, line 1 prefixed `usage: quill-relay <verb>`; new `TestFlagErrorsSayWhatWasRefused`
+  (`read -bogus 1`, `read -from`, `append -bogus` named; `read -h`, `read -identity K`, `read ... now` usage only). `docs/userguide.md:280-281`: "is refused before
+  the command dials, with exit 2, a line that names the flag and the value, and the usage line". `docs/reference.md` needs no regeneration (no synopsis
+  changes). Example result, verified in a scratch build: `quill-relay commit: invalid value "0x1F4" for flag -next: not a plain decimal integer` then the usage
+  line, rc 2. Verified: red on the unmodified `main.go` (63 failure lines); `GOWORK=off go test -race -count=1 ./cmd/quill-relay ./internal/... ./client/...` green
+  with the fix. Not run: the whole `./...` gate and the live tier. Commit: `fix(cli): a refused flag value or flag is named, then the usage line (A6-18)`.
+- **Reproduction.** `quill-relay read -identity K -topic events -from 0x10 -limit 1 -relay URL` on `b171f8f`: rc 2, one usage line, nothing about `-from`.
+
+---
+
+### A3-1 All strangers share one 8-slot request bucket on `/v1/enrol`, so two addresses and 8 attempts a minute block enrolment
+
+- **Claim.** Every request that reaches `POST /v1/enrol` without a bound key is counted under the principal name `""` in the request-slot table.
+  The default per-principal bound is 8, so 8 stalled enrolment requests from any strangers make every other enrolment attempt, a real client's
+  included, answer 429 `principal_busy`. This happens inside the documented enrolment budgets (5 per address, 60 in all, per minute).
+- **Grounds.** Verified by reading: `server/http.go:367-369` (the enrolment exception calls the route with principal `""`); `:534` (`route()` takes
+  `s.slots.acquire(..., c.principal, lim.PerPrincipal, ...)` before `handleEnrol` runs; re-read at the current checkout, unchanged); `:33` and the
+  default 8; `server/enrol.go:115` (the attempt is counted after the slot is held) and `:123` (the body is read, 4096-byte cap), so a request that sends
+  headers and withholds the body keeps its slot; `server/serve.go:122-123` (the 20 s `AuthTimeout` is the only bound on the hold). Verified by
+  running (REPRODUCE, a built relay, default limits, dual-stack so IPv4 and IPv6 count as two addresses): 8 stalled enrol POSTs from 2 sources
+  (4 each, under 5 per address and 60 in all); 1.5 s later a legitimate enrolment with a fresh token got `429 {"code":"principal_busy","message":"more
+  than 8 requests in flight for this principal"}`; the real CLI printed `quill-relay enrol: relay: 429 principal_busy: ...`, exit 1; with 7 held the
+  enrolment succeeded (isolates the 8-slot bound); the relay closed the held connections at 20.00 s; the token was not burnt (the same token
+  redeemed after the holds ended); the relay's log held one `principal="" kind=principal_busy` line and no address. Verified by running (REFUTE, one
+  address, `startKeyed` with the attempt budgets lifted): the same 429 with 8 stalled, nil after they closed. Rival check (held-writer): with the bound
+  lifted for `""` only, the same hold leaves the legitimate enrolment 200.
+- **Scenario.** A stranger with a few source addresses (one IPv6 /48 has 65,536 /64 sources, each counted separately) while an operator has just issued
+  a token for a new edge host: from 5 addresses, 5 stalled POSTs each per minute, renewed every 20 s, each holds one of the 8 slots. The edge host's
+  `enrol` gets 429 every time and the error names no cause. A sustained lockout needs about 24 attempts a minute (8 slots renewed every 20 s), which is
+  5 addresses (arithmetic, inferred); the title's two addresses is the one-minute burst.
+- **Skeptics.** REFUTE: CONFIRMED (could not refute; low defensible, medium generous). REPRODUCE: CONFIRMED, severity not stated. No arbiter. Severity
+  filed medium, recorded low (only onboarding of new hosts is affected, the hold is bounded at 20 s, enrolled principals have their own buckets, nothing is
+  lost, decision 71 already accepts that strangers can exhaust the 60-a-minute budget).
+- **Disposition.** Held. Every fix changes how a default limit applies: `limits.per_principal` stops applying to the empty-name stranger principal at
+  `POST /v1/enrol`, and the strangers' ceiling in the 256-slot table moves from 8 to the enrolment budget. It also corrects documented text.
+- **Changes.** Decisions 70 and 71 (one sentence each, amended in place); G9 wording unchanged (inferred); `docs/reference.md` line for
+  `limits.per_principal`. Note: since this wave, `docs/protocol.md` already says (commit `3b0fe60`, A3-2) that callers with no principal share one
+  principal's places and that enrol can answer 429 `principal_busy` (the "Places in flight" bullet of the enrolment section, the 429 row, and item 4 of
+  "The order of checks"); verified by reading that commit's diff. If this entry is approved those three places are rewritten, not appended to. Protected
+  decisions not touched (decision 27 is unchanged).
+- **Recommended answer.** Yes: stop applying `limits.per_principal` to the stranger principal on the enrol route, so strangers are bounded by what
+  already counts them (the attempt budget: 5 per address and 60 in all per minute) and by the global 256. Confidence moderate-high that it fixes the
+  stated defect (red then green); moderate that it is the right trade. Honest size of the gain: the floor for a lockout rises from about 5 addresses to
+  12 (60 attempts a minute at 5 per address, the budget exhaustion decision 71 accepts, answering 503 `busy` with `Retry-After`); enrolment is not made
+  un-lockable. Cost: strangers may hold up to the budget in slots (inferred at defaults, linear in the budget: at most 60 held in a minute, 120 across a
+  boundary, about 20 sustained, against 8 now, of 256), so authenticated principals meet a global 503 only above about 136 requests in flight.
+  Verified small: with a budget of 5, 5 held in one minute and 10 across a boundary (fake clock). Runner-up: key the stranger bucket by source address
+  (`server/enrol.go:33`) and keep 8; it lost because at defaults one address makes at most 5 attempts a minute, below 8, so it changes nothing and adds
+  a keyed map. Also considered: a body deadline on enrol (a new default limit; narrows the stall, leaves the shared bucket); accept and document.
+- **Fix written out.** (1) `server/http.go`, `route`, inside the closure: before the acquire, `perPrincipal := lim.PerPrincipal; if c.principal == "" {
+  perPrincipal = lim.Concurrent }` with a comment (a caller whose key is bound to nobody is every stranger, and a bound shared among them lets a few lock
+  the rest out; the enrolment budget counts each request), and pass `perPrincipal` to `s.slots.acquire`. Safe because only `/v1/enrol` runs with an
+  empty principal (`http.go:367-369`) and `authenticate()` refuses an empty principal through `envelope.ValidPrincipal` (run: false for the empty
+  string). No change to `Limits`, config keys, statuses, codes or messages. (2) New `server/enrol_strangers_test.go`: helper `stall(t, k)` opens a TLS 1.3
+  connection with a throwaway certificate (`keystest.NewCert`, `k.relay.ClientTLS`), writes `POST /v1/enrol HTTP/1.1` headers with `Content-Length: 64`
+  and no body; `TestStrangersHoldingEnrolmentsDoNotBlockAnEnrolment` (attempt budgets raised to 100 so only the slot bucket is under test; stall
+  `limits().PerPrincipal` times, wait until the stranger slots equal that, then `client.Enrol` with a valid token returns the principal and nil; fails on
+  `b171f8f` with 429 `principal_busy`) and `TestStrangerSlotsAreBoundedByTheEnrolmentBudget` (budget 5: stall 15, wait for 5 slots, sleep 300 ms, still 5;
+  passes on `b171f8f` too, it pins the new bound). (3) Documents: `docs/protocol.md` item 4 of "The order of checks", the enrolment "Places in flight"
+  bullet and the 429 row, as above: a caller with no principal has no per-principal bound, is bounded by the attempt budget and the global limit, and a
+  request that withholds its body is closed at `limits.auth_timeout`; a dated Changes row (text only, "owner's approval of A3-1"); decisions 70 and 71 one
+  sentence each; `docs/reference.md` `limits.per_principal`: "not applied to callers with no bound key at the enrolment route; the enrolment limits
+  bound them". (4) Commit: `fix(server): strangers at /v1/enrol no longer share one per-principal request bucket (A3-1)`. Verified in a scratch copy: the
+  new test fails on `b171f8f` and passes with the change; `go test -race ./server ./client ./cmd/... -count=1` green. Unexecuted: the sustained 5-address
+  denial over minutes, the 120-slot boundary at default budgets (cheapest check: test b with the budget raised and a clock advance of 60 s between two
+  batches), and the full `./...` gate.
+- **Reproduction.** `GOWORK=off go test ./server -run 'TestStrangers|TestStrangerSlots' -count=1 -v`: on `b171f8f` an enrolment with 8 stranger
+  requests held gets 429 `principal_busy`.
+
+### A3-4 DELETE on a consumer clears its protection without the `protect` grant, and retention then deletes the records it held
+
+- **Claim.** A principal holding only a `consume` grant that matches a consumer's name (no `protect`) can remove that consumer with DELETE, including a
+  consumer protected by another principal or declared in `protected_consumers`. Protection ends with the consumer and retention then deletes the records
+  it held back. The `protect` grant, which `docs/protocol.md` says may "set and clear a consumer's protection", is not consulted on this path.
+- **Grounds.** Verified by reading: `server/lease.go:333` `unleased()` asks `c.allow(OpConsume, name, req.Protect)` with the zero `RegisterRequest` for DELETE
+  (`lease.go:310-318`), so `Protect` is always false (re-read at the current checkout, unchanged); `server/access.go:122` demands `e.Protect` only when
+  `a.Protect`; `handleDelete` calls `log.DeleteConsumer(name)`, which in quill v0.2.1 (`consumer.go:370`) takes no protection argument. Verified by
+  running (auditor and REPRODUCE, a built relay over TLS 1.3 with pinned-key enrolment): a principal with `protect` registered `shared` protected; a
+  principal with consume only deleted it (200) and re-registered it unprotected (`{offset, protected:false}`); with `protected_consumers: [c-keep]`,
+  `retention 3s`, `segment_bytes 400`, `segment_max_age 1s` and 39 records, a consume-only DELETE of `c-keep` returned 200 and `stat` then went first=13,
+  21, 29, 33, 37, 40 with records=0 (REPRODUCE) or first=18 ... 40 (auditor): all 39 records deleted. Registering with `protect:true` or taking a
+  lease with `protect:on` without the grant is 403, so DELETE (and delete then register) is the one path around it. Difference found by REPRODUCE: the
+  relay log had no "deleted segment past a consumer's offset" line, only INFO "deleted segment" lines (once the consumer is gone nothing is overtaken),
+  so the loss is quieter than the claim says. Verified by running (the held-writer): a regression test fails on the unmodified tree with `DELETE
+  /v1/topics/events/consumers/a-shared as alice: got 200 {}, want 403 forbidden`.
+- **Scenario.** A principal with `{read:[events], consume:{events:['c-*']}}` and no `protect`. The operator declared `protected_consumers ['c-keep']`
+  so a slow batch consumer's unread data survives retention. Carol DELETEs `c-keep`: 200, the consumer file is removed, and within the next retention
+  pass the unread segments are deleted. The config declaration returns at the next relay start (inferred, quill `log.go:210`), after the loss.
+- **Skeptics.** REFUTE: REFUTED. The grant text and the owner's wording give delete to consume (`docs/protocol.md:495`, `server/access.go:23`);
+  `protect` is required only to register a protected consumer; and DELETE gives no power over retention that `consume` does not already give: a
+  consume-only principal can take a lease on the protected consumer (no protect field), then commit `next = head + 1` (`protocol.md:269`), which
+  parks the offset past every record (inferred from `handleCommit`, `lease.go:239-262`, `allow(OpConsume, name, false)`; not executed). The operator granted
+  the matching name. Severity at most medium. REPRODUCE: CONFIRMED, medium (needs an enrolled principal whose pattern matches a protected name; the
+  docs describe consume as "take, commit, register and delete"). No arbiter. Severity filed high, recorded medium. The REFUTE skeptic's equivalence is
+  the open question: if it holds, the fix guards the protection flag and not the loss (see Recommended answer, residual (a)).
+- **Disposition.** Held. The fix changes a route's status (200 becomes 403 `forbidden`, an existing code) and widens the documented meaning of
+  `protect` (`protocol.md:495-496`, `access.go:23`); it also changes what the exported `Authorizer` seam is asked on this DELETE
+  (`Access{Op: OpConsume, Protect: true}` where it got `false`; struct and interface unchanged), decision 46.
+- **Changes.** Decision 55 (append: a DELETE of a protected or unreadable consumer is asked as a request that changes protection). Read, not changed:
+  53 (the new 403 comes after the 409 `lease_held`), 72, 77, 46. Decision 12 (protected) is not argued against (leases are unaffected). No
+  guarantee changes; the fix makes the code match what the documents already say about `protect`.
+- **Recommended answer.** Approve; severity medium. Refuse DELETE of a protected consumer (or one whose file cannot be read, which quill treats as
+  holding back everything) unless the caller also holds `protect`: `handleDelete` lists the topic's consumers and, if the named one is protected or
+  damaged, asks the Authorizer again with `Protect=true`. Consume-only principals still retire unprotected consumers exactly as today. One rule:
+  the protected flag is set or cleared only with the grant (lease `protect:off` and register `protect:true` are already 403 without it). Runner-up:
+  documentation only (say that delete ends protection and needs only `consume`); it lost because it writes the hole into the contract. Also rejected:
+  `protect` for every DELETE (changes behaviour for all consume-only callers); refusing DELETE of config-declared protected consumers outright (needs
+  config knowledge in the handler, and quill re-applies the declaration at the next open). Residuals (inferred): (a) a `consume` grant still lets its
+  holder commit a protected consumer forward, which `consume` is documented to mean, so the fix guards the flag, not the offset; (b) a declaration is
+  applied by quill when the log is opened, not continuously; (c) `max_bytes` and `min_free_bytes` delete protected data regardless (documented in
+  `reference.md`). If the REFUTE skeptic's lease-and-commit path is confirmed, the owner may want to treat (a) as its own item.
+- **Fix written out.** Files `server/lease.go`, new `server/delete_protected_test.go`, then docs and comments. A prototype diff is at
+  `docs/_scratch/w2-hold-a3-4/fix.diff` (scratch, gitignored). In words: (1) replace `handleDelete`'s callback so that, inside `unleased` (which holds
+  `t.lmu`, so no register or lease changes protection between the listing and the removal; inferred from the locking at `lease.go:322-349`), it calls
+  `log.Consumers()`, and for the entry with `info.Name == name && (info.Protected || info.Err != nil)` returns `c.allow(OpConsume, name, true)`'s error
+  if non-nil, then calls `log.DeleteConsumer(name)` with the existing 404 `unknown_consumer` on `fs.ErrNotExist`; a name absent from the listing falls
+  through to the existing 404. Doc comment: deleting a protected consumer changes its protection and needs what that needs (decision 55); an unreadable
+  file is treated as protected. Order of refusals without `protect`: route 403 gate, 409 `lease_held`, then the new 403; nothing new is disclosed
+  because `GET consumers` already shows `protected` and `leased` to a caller who may use the consumer (inferred, `lease.go:371-388`). (2) Test
+  `TestDeletingAProtectedConsumerNeedsTheProtectGrant` (config with `ProtectedConsumers: ["a-declared"]`; `admin` with `protect`, `alice` consume `a*` only;
+  admin registers `a-shared` protected; alice registers `a-plain`; a damaged `a-damaged` file written into the topic's consumers directory; alice's DELETE
+  of the three protected or damaged names is 403 `forbidden` with the files still there and protection unchanged; DELETE of an unknown name is 404; DELETE
+  of `a-plain` is 200; admin deletes the three with 200). The prototype test is in the same scratch directory. (3) Documents: `docs/protocol.md:250-258`
+  (delete of a protected consumer needs `protect`; 403 `forbidden` without it), `:495-496` (the `consume` and `protect` rows), `docs/userguide.md:43`
+  table row and `:314-322`, decision 55 amendment note, comments at `server/access.go:23` and `:30` and `server/auth.go:27` and `:37`.
+  Commit: `fix(server): deleting a protected consumer needs the protect grant (A3-4)`. Verified in a scratch copy of `b171f8f`: gofmt, `go vet ./...`
+  clean; `go test -race ./server -count=1` ok (75 s); the new test red without the `lease.go` hunk and green with it. Unexecuted: the end-to-end retention
+  loss after the fix (live check: a consume-only key DELETEs a declared `protected_consumers` name, expect 403 and `stat` `first` unchanged after a retention
+  pass) and the lease-plus-commit path.
+- **Reproduction.** As the grounds: a consume-only key sends `DELETE /v1/topics/events/consumers/c-keep` with `protected_consumers: [c-keep]`, a 3 s
+  retention and small segments: 200, then `stat` `first` climbs to the head.
+
+### A3-5 One principal with a consume prefix can exhaust the topic-wide consumer-name bound, permanently, for every other principal
+
+- **Claim.** `limits.consumers_per_topic` is one bound for the whole topic, not per principal, and a name is never freed by deleting its consumer (quill
+  keeps the lock file). A principal whose consume grant is a prefix can register consumers until the topic is at the bound; from then on every other
+  principal's first use of a new name on that topic gets 503 `consumers_full`, until the operator deletes lock files on the relay host.
+- **Grounds.** Verified by reading: `server/lease.go:108-129` `roomForLocked` counts distinct names from the consumers directory against
+  `ConsumersPerTopic`; `register` (`:288-300`) and lease take (`:214`) call it; `handleDelete` (`:310-318`) removes only the offset file; no
+  per-principal bound on this resource (`LeasesPerPrincipal`, `:205-216`, counts live leases; register takes no lease). Verified by reading (REFUTE):
+  quill v0.2.1 `consumer.go:387`, `DeleteConsumer` takes the lock and removes the offset file. Verified by running (the auditor, default limit 1024, a
+  built relay): a principal with consume `m-*` registered 982 consumers in 57 s until the 983rd got 503 `consumers_full` ("the topic is at its limit of
+  1024 consumer names"); principals with other grants got 503 on a lease for a new name; an existing consumer still took its lease (200); after 100
+  DELETEs a new name still got 503; 1024 names (2048 files) on disk; a second topic unaffected. Verified by running (REPRODUCE, in-process real handler):
+  1023 registrations then 503 with `Retry-After: 60`; victim, admin (`*`) and a third principal 503; after 100 DELETEs still 503; 1948 files, 1024 names. The
+  second-topic claim was not confirmed by REPRODUCE (its probe was wrong); inferred from `roomForLocked` reading only the topic's directory.
+- **Scenario.** A team's CI principal with consume `{events:['ci-*']}`, its key stolen or a script that mints a consumer name per run (names like
+  `ci-<timestamp>`): nobody can create a new consumer on that topic (503, retried forever by the client) and only an operator with shell access who
+  removes lock files restores it.
+- **Skeptics.** REFUTE: CONFIRMED, low (documented per-topic design, `scope.md:64`, decision 83, `protocol.md:259` and `:553`; needs a prefix or `*`
+  grant an operator gives to trusted principals; existing consumers keep working; recovery is documented). REPRODUCE: CONFIRMED, low (medium ceiling with
+  wide grants to untrusted scripts). Filed medium, recorded low.
+- **Disposition.** Held. Both fixes touch the held list: a per-principal bound adds a default limit (256) and a configuration key
+  (`limits.consumers_per_principal`) with the exported field `server.Limits.ConsumersPerPrincipal`, and a request accepted today (a new name from a
+  prefix-grant principal with 256 names in scope) becomes 503 `consumers_full` with new message text (the row's meaning widens). Freeing a name on
+  DELETE is not recommended: it changes the stored layout and the documented delete semantics, and it is quill's ("the lock file is never deleted"), so
+  if the owner wants it it is a finding addressed to quill.
+- **Changes.** Decision 83 (amended by one sentence, not reversed); G9 (`scope.md:64`: "consumer names per topic" gains "and per principal's consume
+  scope"); `docs/protocol.md:259-261` and the `:553` row; `docs/architecture.md:150`; `docs/reference.md` (regenerated); decisions 55 and 20 touched in
+  effect only. Protected decisions not touched.
+- **Recommended answer.** Yes, a per-principal bound, with the default and the reuse of 503 as the owner's two numbers to confirm. Confidence moderate:
+  the mechanism is verified, the default 256 is my judgment (inferred, not measured against a deployment). New key `limits.consumers_per_principal`
+  (default 256, so four prefix principals are needed to fill 1024), counting the names on the topic inside the asking principal's own consume grant,
+  deleted names included; refuse a new name with the existing 503 `consumers_full` (`Retry-After 60`) at the bound; a grant that covers every name
+  (`*`) is exempt (bounded by the topic only; without the exemption a `*` principal would count everyone's names and be locked out at 256, worse than
+  today; found by working the design through and confirmed by the prototype). Scope-counting, not creator-counting, because the relay records no creator
+  and storing one would be a new stored format. Limits of the fix: it stops one principal filling the topic but gives the others no reserve (four
+  compromised prefix principals still fill 1024); principals with nested or identical grants share a count; a deleted name still counts and the operator
+  still frees it by removing lock files. Runner-up: document only (add the limit to G9, the protocol and the guide, with an operator recovery note);
+  it lost because one stolen prefix-grant key can still deny every other principal until an operator deletes lock files. Rejected: the relay deleting
+  the `.lock` file itself (contradicts quill's contract; a local process may hold a flock on that inode); 429 `principal_busy` for this refusal (a
+  different status for a condition that does not clear on its own).
+- **Fix written out.** `server/http.go`: field `ConsumersPerPrincipal int` in `Limits` (256), `DefaultConsumersPerPrincipal = 256`, negative check and
+  `cmp.Or` default in `withDefaults`; gofmt realigns the struct. `server/lease.go`: `roomForLocked(principal, name string) error` keeps the ReadDir, the
+  `names` set and the early return for a present name, keeps the topic-bound refusal, then: `may := func(n string) bool { return
+  t.s.cfg.Authorizer.Authorize(Access{Principal: principal, Topic: t.name, Op: OpConsume, Consumer: n}) }`; `if may("") { return nil }` (only `*`
+  matches the empty name); count names with `may(n)`; at `>= lim.ConsumersPerPrincipal` refuse 503 `consumers_full`, `retryConsumersFull`, message "this
+  principal is at its limit of %d consumer names on the topic". Callers pass `c.principal` at the lease take (about `:214`) and `handleRegister` (about
+  `:310`). `internal/config/config.go`: field `ConsumersPerPrincipal int` with json key `consumers_per_principal` and a doc tag, and in `ServerLimits`.
+  `internal/config/config_test.go`: add `"consumers_per_principal": 27` to the `full` example and `limits.consumers_per_principal:
+  n(server.DefaultConsumersPerPrincipal)` to the defaults table (three config tests go red otherwise). `docs/reference.md`: regenerate with
+  `GOWORK=off go run ./cmd/quill-relay reference > docs/reference.md` (one added row; `TestTheReferenceIsCurrent` enforces it). Regression test
+  `server/consumers_principal_test.go`, `TestConsumerNamesPerPrincipalBound` (limits 12 and 3; `m-*`, `v-*`, `*` principals from a real `Rules` file):
+  the attacker principal registers `m-1`, `m-2`, leases `m-3`, then `m-4` (register) and `m-5` (lease) are 503; delete `m-1`, `m-4` still 503,
+  re-registering `m-1` 200; the victim registers `v-1` and leases `v-2`; the `*` principal registers seven names (3+2+7 = 12) and the thirteenth is 503.
+  The existing `TestConsumersPerTopicBound` stays (it uses allow-all, which takes the exempt path). Documents as listed under Changes; the owner's
+  answer under this entry. Commit: `fix(server): a principal's consume grant has its own bound on consumer names (A3-5)`. Verified in a scratch copy
+  (since removed): `GOWORK=off go test -race ./server ./internal/config ./cmd/... -count=1` green in all five packages; the new test failed with the
+  bound equal to the topic bound (`m-4` got 200, want 503) and passed with the bound at 3. Not executed: a live run at the default 1024/256
+  (repeat the loop and expect 257 registrations then 503 while the victim and the `*` principal still succeed) and a Linux run. Residual cost
+  (inferred, not benchmarked): `Authorize` is called under `t.lmu` up to about 1024 times per new-name request; cheap for `Rules`, but a blocking custom
+  Authorizer would stall that topic's lease and register path.
+- **Reproduction.** In a relay at the default limit, a principal with consume `m-*` loops `POST /v1/topics/events/consumers/m-N`: the 1024th name
+  returns 503 `consumers_full`; other principals' new names are 503 and DELETE of the attacker's consumers frees nothing.
+
+### A3-6 One principal's tiny-record appends hold a topic's lock for about 0.2 to 0.4 s each, so every other principal on that topic waits seconds
+
+- **Claim.** An enrolled principal with only an `append` grant, within its limits (8 requests in flight, 1 Mi records, 4 MiB body), can raise the ack
+  latency of every other principal on the same topic from tens of milliseconds to seconds. A 2 MiB body of 1,048,576 empty records is about 19 times
+  larger stored (about 40 MB on disk) and occupies the topic lock for 0.2 to 0.4 s. The topic lock is held for the whole request with no fairness.
+- **Grounds.** Verified by reading: `server/topic.go:96-150` (`t.mu` held across the validation loop, `store()` and the table update; all batches
+  under one hold, decision 40), `server/http.go:566` (up to `DefaultRecords` = 1<<20, `:72`, re-read at the current checkout, unchanged), body limit
+  4 MiB, empty record 2 bytes on the wire (`internal/wire/append.go`). Verified by running (the auditor, a non-race relay on darwin arm64, a victim
+  appending 1 record every 20 ms): baseline p50 49 ms; 1 attacker p50 339 ms; 4 attackers p50 1.37 s, max 2.24 s; 8 attackers p50 2.7 s to 6.4 s over
+  runs; the same victim on another topic while 4 attackers hit the first: p50 33 ms; instrumented hold 190-243 ms alone, 390-440 ms contended; disk
+  81,892 KiB for two 1 Mi-record requests (about 39 bytes a record, about 19.5 times the body). Verified by running (REFUTE, `s.append` called directly,
+  no TLS): one request alone 490 ms; 4 looping attackers, victim acks 2.40 to 2.77 s. Verified by running (REPRODUCE, own harness): baseline p50 20 ms;
+  1 attacker p50 352 ms; 4 attackers 0.96 to 1.7 s; 8 attackers 1.06 s (with some 429 `principal_busy`); another topic p50 15 ms; about 42 bytes a
+  record on disk (21 times the wire); 8 attackers with 4 MiB of 1000-byte records p50 243 ms, so the tiny-record case is 4 to 7 times worse than the same
+  body size (the auditor's own rebuttal measured 1.26 s for that case). Verified by running (the held-writer, `s.append` direct, shared machine): one 1 Mi
+  request with sync 311 ms; lock hold about 0.14 us a record (8.7-9.4 ms at 65,536 records, 1.5-2.3 ms at 16,384, 0.6-0.9 ms at 4,096); victim p50 with 8
+  loops 2.25 s at 1 Mi records, 0.97 s at 262,144, 0.46-0.52 s at 65,536, 0.18-0.74 s at 16,384, 0.12-0.33 s at 4,096. The 16k versus 64k difference is
+  inside the noise (another go test was running). Inferred, not instrumented: the contended hold of 60-170 ms at 65,536 records suggests the holder also
+  waits on quill's lock behind the previous request's fsync.
+- **Scenario.** One enrolled producer (or a bug in one) granted `append` on `t1` opens 8 connections and loops POST `/v1/topics/t1/append` with 1,048,576
+  empty records. Other principals on `t1` see acks of 1.4 to 3 s instead of 50 ms; producer timeouts and retries pile up; about 170 MB/s of log is written
+  for a few Mbit/s of upload (the auditor's figure). Other topics are unaffected.
+- **Skeptics.** REFUTE: CONFIRMED, low (the delay follows from decisions 3 and 7, it needs an enrolled append principal, decision 19 sizes the relay for
+  cooperating principals, nothing is lost or refused). REPRODUCE: CONFIRMED; medium defensible but "at the top of what I can justify; low-to-medium if the
+  owner treats hostile appenders as out of model". Filed medium, recorded low.
+- **Disposition.** Held. Every fix that cuts the hold touches the held list: a lower `limits.records` default is a default-limit change and makes a
+  documented 413 appear where there is none; releasing `t.mu` between batches contradicts decision 40; a per-principal fairness gate adds a limit and a
+  refusal. Setting `limits.records` as an operator touches nothing and needs no code.
+- **Changes.** The default in `docs/design/scope.md:145`; decision 40's rationale (one sentence, the rule is unchanged); G9 text unchanged. Context, not
+  contradicted: decisions 3, 7, 19, 35, 75. Protected decisions (3 and 19 are context only) are not argued against.
+- **Recommended answer.** Lower the default `limits.records` from 1,048,576 to 65,536 (`1<<16`), as a new default only; keep decision 40; document
+  `limits.records` as the lever for hosts whose appenders are not trusted. Confidence moderate (the number is a judgment, the figures are from one noisy
+  shared machine). 65,536 is the most a default-configured client can send (verified by reading `client/producer.go:21`, `:27-35`: 16 bytes a record
+  against the 1 MiB `MaxBatchBytes`, and `slowLimit` `:78`), so no default `Producer` or `append` request is refused; the shipper reads at most about
+  21,845 records a request (reported, quill's `MaxReadBytes` doc comment). It cuts the hold of a worst-case request about 16 times (inferred from the
+  linear 0.14 us a record) and the 8-attacker victim p50 about 4.5 times (verified, noisy). It does not make the attack harmless: at 8 loops the
+  victim still sees about 10 times its baseline, and a principal at its other limits can still stack 8 requests. Runner-up: 16,384 (or 4,096 for
+  hostile appenders); it lost because it refuses default-configured clients with payloads of 48 bytes or less on the first request, for a gain over
+  65,536 my runs could not separate. Rejected: releasing `t.mu` between batches (contradicts decision 40; batches are 16 MiB so it does not help below
+  about 190k records; the hwm must be re-read per batch) and per-principal admission (a new limit, a refusal and a config field, and still one 0.2-0.4 s
+  hold per attacker request).
+- **Fix written out.** Code, 3 lines: `server/http.go:72` `DefaultRecords = 1 << 16`; `server/http.go:31` the comment `(1 Mi)` becomes `(64 Ki)`;
+  `internal/config/config.go:69` the doc tag `(1048576)` becomes `(65536)`. Nothing else: `withDefaults`, the check at `http.go:566` and the 413 are
+  unchanged; `internal/config/config_test.go:351` uses `server.DefaultRecords` and follows. New `server/records_limit_test.go`,
+  `TestTheDefaultRecordLimitBoundsWhatOneRequestHoldsOfATopic`: `var l Limits; l.withDefaults()` must give `l.Records == 1<<16`; with default limits a
+  body built by `wire.AppendRequestHeader(nil, sid(1), first, n)` plus `make([]byte, 2*n)` is 200 at `n = 1<<16` and 413 `too_large` at `n = 1<<16 + 1`
+  (deliberately not a timing test). It failed on `b171f8f` ("the default records per request is 1048576, want 65536"; "one over the limit: got 200 ...
+  want 413") and passed after. Documents: `docs/reference.md:326` `(65536)` plus a sentence that a request holds its topic's lock while validated and
+  stored in time proportional to its records (about 0.14 us a record, darwin arm64), so lower `limits.records` where appenders are not trusted;
+  `docs/design/scope.md:145` `| Records per request | 64 Ki (65,536) |` plus a sentence under the limits table; `docs/userguide.md` Sizing: one bullet with the
+  measured figures and the advice to use 4,096 to 16,384 where appenders are not trusted; decision 40's rationale one sentence. Commit: `fix(server): the
+  default limits.records is 65,536, so one request holds a topic's lock for milliseconds, not a quarter second (A3-6)`. Verified in a scratch copy: the test
+  red then green; `GOWORK=off go vet ./...` clean; `GOWORK=off go test ./... -count=1` green, non-race. Unexecuted: `-race` (the change is a constant), the
+  HTTPS harness and Linux figures (the fsync cost differs from darwin). Cheapest check before accepting: repeat the 8-loop test at 65,536 and 16,384 on an
+  idle Linux host, 3 runs each.
+- **Reproduction.** A scratch test in `server` calling `s.append` with 1,048,576 empty records (`wire.AppendRequestHeader` plus `2*n` zero bytes) from 8
+  goroutines on distinct principals and streams with advancing `first`, while another principal appends one record every 20 ms; non-race, with a
+  `time.Since` around `t.mu.Lock` to `t.mu.Unlock` in `topic.append`. Repeat at 65,536.
+
+### A3-7 Each live consumer lease holds a file descriptor that the connection limit does not budget
+
+- **Claim.** A lease keeps one quill consumer open (about one descriptor each), up to 64 per principal per topic with no relay-wide cap, while
+  `limits.conns` is set to half the descriptor limit on the assumption that the rest is enough. When the process's hard `NOFILE` limit is low, a few
+  principals taking leases exhaust the descriptors: lease takes return 500 `storage`, checkpoints are not written, the tail marker is not published, and
+  retention keeps every segment.
+- **Grounds.** Verified by reading: `server/lease.go:217` (`log.Consumer` opened), `:223-228` (kept in the lease until `endLocked`, `:35`),
+  `:205-211` (count per principal and topic only), `:214` `roomForLocked` (counts names, not live leases); `server/http.go:115` `Conns = min(1024,
+  fileLimit()/2)` (re-read at the current checkout, unchanged); `server/serve.go:158-164`; quill v0.2.1 `consumer.go:54` and `:92-100` (one open lock
+  file per live consumer). Verified in the local Go source (held-writer, Go 1.27.4, `syscall/rlimit.go:30-45`): Go raises the soft limit to hard minus 1 at
+  start, so `fileLimit()` is in effect the hard limit. Verified by running (auditor): with `ulimit -Sn 160 -Hn 160` three principals took 64 leases on
+  two topics (about 1 descriptor per lease, `lsof` 16 to 146 for the first 128); 24 and 50 of the takes returned 500 with "fcntl .../consumers: too many
+  open files"; the log held "checkpoint not written ... too many open files", "cannot publish quill.tail; readers keep the old marker" and "consumer
+  file could not be read; the age sweep keeps every segment". Verified by running (REPRODUCE, darwin): hard 160, 48 takes on one topic 500, "marker
+  publish" failed once and recovered ("background operation recovered") when descriptors freed, descriptors back to 16 after the leases ended; hard
+  1024 with 16 topics and one principal with consume `*` (per-principal limit raised to 64 for the test): 79 takes 500 with `lsof` rows saturated from
+  t+9 s, so it is not confined to absurdly low limits. Not reproduced by REPRODUCE: "checkpoint not written" and "age sweep keeps every segment"; a bystander's
+  append and `topics` succeeded during saturation, so no total outage was seen. Not run: Linux; an OOM-style total failure.
+- **Scenario.** An enrolled principal with consume `*` on many topics, on a relay run with a low hard `NOFILE`, takes 64 leases on each topic with
+  distinct names; new connections and segment or checkpoint opens then fail for every principal until the leases expire (30 s, renewable by a read),
+  and retention stalls.
+- **Skeptics.** REFUTE: CONFIRMED, low (needs an operator-pinned low limit; typical 524288 makes it moot; authorized principals only; clean recovery).
+  REPRODUCE: CONFIRMED, low. Filed low.
+- **Disposition.** Held on a new default limit and configuration key (`limits.leases`), the exported `server.Limits` field and mirrored
+  `internal/config` key, and a status (a take at the cap gets 503 `busy` where today the same situation surfaces as 500 `storage`; 503 `busy` with
+  `Retry-After 1` exists, `protocol.md:551`). No wire or stored format, no CLI change, no new code.
+- **Changes.** G9 (leases bounded: text unchanged, true relay-wide); decision 53 (leases are memory only) unchanged; decision 76 (Reload replaces the
+  limits) applies; decision 12 (protected: the relay holds the consumer handle and lock, the cause of one descriptor a lease) is not argued against; a
+  root-cause fix that stopped holding the handle would contradict it and drop the lock that gives a process on the relay host 409 `lease_held`, so it is
+  not proposed. No decision text is edited; if the owner wants limits recorded, add a row after decision 94.
+- **Recommended answer.** Yes: a relay-wide cap `limits.leases`, default `min(1024, fileLimit()/4)`, a take over it refused with 503 `busy` and
+  `Retry-After 1`. Confidence moderate-high on the shape, moderate on the number (1024 is my pick, inferred from decision 19's scale target of 100
+  clients with tenfold headroom and mirroring `DefaultConns`; the owner should say if a deployment legitimately holds more than 1024 leases at once).
+  Connections keep at most half the descriptors, leases a quarter, and the last quarter is left for segments, checkpoints, the marker and consumer
+  files (inferred from 16 and 44 idle descriptors in the two runs). 503 `busy`, not 429 `principal_busy`, because the cause is the relay's budget, not
+  one principal. Runner-up: the same cap derived from the descriptor limit alone, no configuration field; it lost because an operator with a high limit
+  and many real consumers could not raise it and every other limit is configurable. Whether a lease take retries on 503 `busy` was not read (inferred
+  from `client/client.go:266` carrying `Retry-After`).
+- **Fix written out.** (1) `server/http.go`: `Leases int` in `Limits` (comment: consumer leases held at once, in all; over it is 503 `busy`),
+  `DefaultLeases = 1024`, `l.Leases < 0` in the negative check, and after the `Conns` line `l.Leases = cmp.Or(l.Leases, defaultLeases(fileLimit()))`
+  with `func defaultLeases(files int) int { return min(DefaultLeases, files/4) }`. (2) `server/server.go`: `liveLeases atomic.Int64` on `Server`;
+  `server/lease.go`: `func (s *Server) reserveLease(limit int) bool`, a compare-and-swap loop that returns false at `liveLeases >= limit`, else increments.
+  (3) `handleLease`: after `roomForLocked` (`:214-216`) and before `log.Consumer` (`:217`), `if !s.reserveLease(lim.Leases)` return `refuse(503,
+  wire.CodeBusy, "the relay is at its limit of %d leases", lim.Leases)` with `retry = retryBusy` (as `http.go:198-200`); if `log.Consumer` then fails,
+  `s.liveLeases.Add(-1)`; `endLocked` (`:35`) does `t.s.liveLeases.Add(-1)` after the delete, so expiry, release, `dropLeases` (reload, close, reopen) and
+  the stale-lease replacements (`:199-203`, `:342-346`) all give the slot back; renewals never reserve; a Reload that lowers the cap below the live count
+  refuses new takes only and ends no lease; `handleRegister` (`:297`) opens and closes a handle within the request and is not counted. (4)
+  `internal/config/config.go`: `Leases int` with json key `leases` and a doc (1024, or a quarter of the descriptor limit if lower), after
+  `LeasesPerPrincipal` (`:84`), and in `ServerLimits` (`:160-165`). (5) Tests: `server/lease_cap_test.go` `TestLeaseRelayWideCap` (`Limits{Leases: 2}`:
+  two principals take one each; a third take 503 `busy` with `Retry-After 1` and no `consumers/<name>.lock` for it; release then take succeeds; a
+  300 ms lease expires; a reload drops the topic's leases; after each step `s.liveLeases.Load()` equals the leases held and is 0 at the end; a second case
+  reloads with `Leases` 1 while two are held), `TestDefaultLeases` table `(160,40) (1024,256) (1<<30,1024) (0,0)`; in `internal/config/config_test.go`
+  add `limits.leases: n(server.DefaultLeases)` to the defaults map (`:355-367`) and the key to the sample at `:43`. Red first (only the field added: the
+  third take succeeds), then green; `GOWORK=off go test -race -count=1 ./server/ ./internal/config/`. (6) Documents: `docs/reference.md` a `limits.leases` row
+  after `:341`; `docs/userguide.md:395` (File descriptors bullet: each live lease holds one descriptor; `limits.leases` defaults to a quarter of the limit
+  when under 1024; raise `LimitNOFILE` with `limits.conns` or `limits.leases`); `docs/design/scope.md` limits table (`:147-154`) a Leases row;
+  `docs/protocol.md` a "503 `busy` | The relay is at its limit of leases" row in the lease refusal table (`:270`) and leases in the busy row (`:551`).
+  (7) After applying, repeat the auditor's run in a scratch copy (`ulimit -Sn 160 -Hn 160`, three principals, two topics): expect 40 leases held, the rest 503
+  `busy`, no 500 `storage`, no checkpoint or marker failure in the log. Not run by the writer or me: the patch (this prescription is from reading; the
+  evidence above is for the defect, not for the fix).
+- **Reproduction.** A relay under `ulimit -Sn 160 -Hn 160`; three principals take 64 leases each on two topics; `lsof` rises by about 1 per lease and 24 to
+  50 takes return 500 `storage` with "too many open files".
+
+### A3-8 A restore of the root brings back revoked keys and spent one-time tokens, and the guide does not say so
+
+- **Claim.** Restoring `<root>/.relay/bindings` from any older copy silently re-enables every key revoked since the copy was made and makes every token
+  redeemed since then redeemable again. `docs/userguide.md` "Backing up and restoring a relay" (`:421-431`) says to restore the root as a whole and lists
+  only record loss, shipper resend and consumer offsets; it does not mention revocation, bindings or tokens.
+- **Grounds.** Verified by reading: `internal/keys/store.go:240-256` (`current` re-reads on a change of inode, size or mtime); `:429-461` (`Redeem`
+  consults only the file's tokens and deletes the token on use); `:508-531` (`Revoke` only mutates the file); `docs/userguide.md:421-431`;
+  `docs/protocol.md:469-473` (a file that was read and is gone is a 503; nothing on one replaced by an older one). Verified by running (REFUTE, store
+  level): `Bind`, `Issue`, copy the file, `Revoke`, `Redeem`, rename the older copy back: "revoked key back as bob", "spent token redeemed again as dave".
+  Verified by running (DOC, end to end, a built relay): `enrol revoke bob` gives 401, the older copy renamed back gives 200 on the next request with 0
+  new log lines and no restart; a token redeemed and then restored is redeemable again, `enrol list` showing the second key bound. Reported (the
+  auditor's run, the same). Inferred, not run: keys enrolled, bound or rotated to since the copy are unbound by the restore and their clients get 401, which
+  clients treat as permanent (`docs/userguide.md:200`).
+- **Scenario.** A client key is stolen and the operator revokes it. Two days later the relay host is rebuilt from a nightly backup taken before the
+  revocation, following the guide's "restore the root as a whole". The stolen key authenticates again as its principal and nothing in the relay's log
+  marks the return. The same restore re-arms an unexpired token a client already redeemed.
+- **Skeptics.** REFUTE: CONFIRMED, low (inherent to a one-file store; needs access to the state directory; spent tokens return only within the TTL,
+  1 h by default; a one-sentence fix); low-to-medium defensible, not above medium. DOC: CONFIRMED, medium: the code does what decision 66 says, the
+  omission is in the guide, and the documented recovery procedure followed as written silently revives a stolen key; needs state-directory access, so
+  an operator accident, not a stranger's attack. Filed medium, recorded low; the second skeptic kept medium.
+- **Disposition.** Held, for two reasons. (1) The documentation fix touches nothing on the held list; the writer recommends the owner treat it as
+  applicable without a ruling. (2) The alternative that closes the hole in code (a record of revocations and redeemed tokens outside the bindings file, or
+  a generation number stored in it) would change the bindings file format and decision 66's one-file design, so it is not proposed. The finding is
+  **evidence about protected decision 27** (a spent one-time token is re-armed by a restore): reported, not acted on; nothing is changed or proposed
+  against decision 27.
+- **Changes.** No numbered decision or guarantee. Decision 66 (bindings and unredeemed tokens are one file, re-read on any change) is the cause and its text
+  stays; decision 27 is evidence only; G10 (a 401 means stop for good) explains why the unbound-since-the-backup consequence matters.
+- **Recommended answer.** Yes: the documentation fix only (a restore bullet and a Revoking line in `docs/userguide.md`, one sentence in
+  `docs/protocol.md` next to the 503 rule) plus a test that pins the behaviour the text now documents. Confidence high that the text is accurate (two
+  independent runs and a short code path); medium that documentation alone satisfies the owner's risk appetite. Runner-up: a code fix that detects an
+  older bindings file (a generation number in the file, or a revocation and redemption log outside it, with 503 when the file's generation is below the last
+  seen); it lost because it changes the stored format and decision 66, and narrows the window (a restore under a running relay) without closing it (a
+  restore before start, the scenario in the finding). If wanted it is a separate held item. An operator-side mitigation needs no code: restore with the relay
+  stopped, run `enrol revoke` for everything revoked since the backup, then start the relay.
+- **Fix written out.** (1) `docs/userguide.md`, "Backing up and restoring a relay", after the first bullet (`:423-428`): "A restore also restores the keys
+  as they were at the backup. `.relay/bindings` is the only record of who is enrolled and of which tokens are unspent, so a restored copy undoes whatever was
+  done to it since. Keys revoked since the backup are bound again, and the relay takes them back on their next request with nothing in its log: a stolen key
+  you revoked works again. A token redeemed since the backup can be redeemed again by anyone who still holds it, until it expires. A key enrolled, bound or
+  rotated to since the backup is not bound any more, and its client gets 401 (a producer stops with that error) until it is enrolled again. After restoring
+  the root: stop the relay if it is running; run `quill-relay enrol list -root ROOT` and compare it with what you expect; run `quill-relay enrol revoke -root
+  ROOT NAME_OR_KEY` again for every principal or key you revoked since the backup (keep that list outside the root, so a restore does not take it back) and
+  for every principal whose token was redeemed since, then enrol those clients again; start the relay only after that." (2) "Revoking" (`:465-483`): a bullet:
+  "A revocation lives only in `.relay/bindings`. Restoring an older copy of that file, or of the whole root, undoes it (see 'Backing up and restoring a
+  relay'): keep a record of what you revoked, and check `enrol list` after any restore." (3) `docs/protocol.md`, after the sentence ending at `:473`: "A file
+  that has been replaced by an older copy is read like any other: the relay keeps no record of what an earlier file held, so keys revoked and tokens redeemed
+  since the copy was made are in force again." Do not touch `docs/design/decisions.md`. (4) Test: new `internal/keys/restore_rollback_test.go`,
+  `TestARestoredBindingsFileUndoesRevocationAndRedemption` (stdlib, helpers `newClock`, `openStore`, `newKey`, `issue`, `wantBound`): bind k1 as bob; issue a
+  token for dave; read the file (the older copy); revoke bob; redeem the token with k2; write the old bytes to a temp file in the directory and `os.Rename`
+  it over `bindings` (a new inode, as a restore does), asserting `os.SameFile` is false; then k1 is bound as bob, k2 is not bound, and a fresh k3 redeems
+  the token as dave. It pins present behaviour, so it passes on `HEAD`; there is no red step for a documentation finding. A code fix that makes an
+  assertion fail must change the text. (5) Commit: `docs(userguide): a restore of the root brings back revoked keys and spent tokens (A3-8)`.
+  Unexecuted: that `enrol revoke` runs on a restored root while the relay is stopped is inferred from `Revoke` being a file change under flock with no
+  network (`store.go:508-531`) and `docs/userguide.md:90-93` (it needs only `.relay` to exist); run it once in a scratch copy before the sentence ships. The
+  store-level test and the end-to-end run were seen by the skeptics, not by me.
+- **Reproduction.** The store-level test above; or end to end: `enrol revoke bob`, rename the older copy back over `.relay/bindings`, `topics` with bob's key
+  gives 401 then 200, no log line; a redeemed token redeems again with a new key.
+
+### A3-12 The `quill-relay` CLI prints relay-supplied strings to the terminal unescaped
+
+- **Claim.** Four values a relay chooses reach the operator's terminal raw: topic names (`topics`), consumer names (`consumers`), the principal in
+  `enrol`'s success line, and the message of any refusal (every verb's error line). A relay, or whoever hands the operator an enrolment token naming their
+  own relay, can emit ESC, OSC or CSI sequences. Records are quoted or ASCII-escaped (decision 80); this metadata is not.
+- **Grounds.** Verified by running (auditor, REPRODUCE, the held-writer; the CLI built from a scratch copy against a scripted TLS 1.3 relay holding the
+  pinned key): `topics` stdout `"ok\n\x1b]0;PWNED\a\x1b[2Jevil\n"`; `consumers` `"\x1b]0;PWNED\a\x1b[2Jevil offset 1 lag 2\n"`; `stat` against a 403
+  stderr `"quill-relay stat: relay: 403 forbidden: denied \x1b]0;PWNED\a\x1b[2J\n"`; `enrol` stdout `"enrolled as \x1b]0;PWNED\a\x1b[2Jroot; the key file is
+  ...\n"`. Verified by reading: `cmd/quill-relay/main.go:279` (`fmt.Fprintln(stdout, name)`), `:642` (`ci.Name`), `:856` (`principal`), `:176` (`%v` of
+  the error); `client/client.go:135-139` (`StatusError.Error` embeds the relay's message); `client/identity.go:206` (`return resp.Principal`, unchecked);
+  `client.Topics` and `Consumers` return the relay's strings unchecked (the only client name check is `client/producer.go:137`, on a name the caller
+  supplies). Verified by running (held-writer), new: the refusal `Code` is printed raw too (`client/client.go:139` prints `e.Code` with `%s`, and
+  `wire.DecodeError`, `internal/wire/errorbody.go:85-90`, checks only that it is non-empty and short). Verified by reading: a record's principal is
+  safe (`envelope.Decode` rejects it unless it passes `codec.ValidName`, `envelope/envelope.go:93-95`). Reported (the auditor, not re-run): `quill-ship` is
+  safe because it logs through slog's text handler, which quotes control characters.
+- **Scenario.** An attacker who runs a relay (or controls one the victim pins) sends the victim an enrolment token for it; the victim runs `quill-relay
+  enrol -out k TOKEN`; the pinned handshake succeeds; the relay answers a principal made of terminal sequences that rewrite or erase the success line so
+  the key file path or the principal is not what the victim reads; on terminals that accept OSC 52 the clipboard is set (inferred from the sequence, not
+  run). The same applies to `topics`, `consumers` and any later error line from a pinned relay.
+- **Skeptics.** REFUTE: CONFIRMED, low (the attacker must already be a relay the client pins, or the victim redeemed that relay's token; no code execution;
+  scripts reading the output as data are unaffected; a conforming relay sends `[a-z0-9_-]` names). REPRODUCE: CONFIRMED, low (modern terminals restrict
+  the dangerous sequences). Filed medium, recorded low.
+- **Disposition.** Held on one item: CLI output. The recommended fix is CLI-local (`cmd/quill-relay/main.go`) and changes no format, route, status, code,
+  header, exported API, configuration, verb, flag, exit code, default limit or guarantee. Output changes only when the relay's text holds a character a
+  terminal could act on; for conforming relays it is byte-identical (verified: `GOWORK=off go test ./cmd/... -count=1 -race` passes with the existing
+  refusal-wording tests unchanged).
+- **Changes.** Decision 80 (the operator CLI): one sentence added (relay-supplied metadata is printed with control characters escaped, for the same
+  reason); `docs/reference.md` (generated) one paragraph. Not protected. Decision 27 is cited only as how an attacker supplies a relay. No guarantee changes.
+- **Recommended answer.** Yes: the CLI-local escape at the print sites. High confidence in the mechanism (red then green). Runner-up: validate in
+  `client.Topics`, `Consumers` and `Enrol` (reject invalid topic names, consumer names and principals); it lost because it changes exported method
+  behaviour and still does not cover the refusal message and code, so the CLI needs the escape anyway. Two choices the owner may override. (a) The error
+  line keeps newlines and escapes each line separately, because `append` builds multi-line errors with `errors.Join` (`main.go` near `:332-344`) and escaping
+  `\n` would change conforming output; residual (inferred): a relay can put a newline in a message and fake an extra plain-text line, but no control
+  sequence survives; closing that needs a client-side change, which is held, and is acceptable at low. (b) The escape set is every character
+  `strconv.IsGraphic` rejects (C0 and C1 controls including U+009B, DEL, format characters such as U+202E and U+200B, U+2028 and U+2029, and non-UTF-8
+  bytes); printable non-ASCII text is kept. For ASCII-only like decision 80's JSON mode use `strconv.QuoteToASCII` without the quotes; the cost is that a
+  legitimate non-ASCII message is escaped.
+- **Fix written out.** A scratch prototype was built and run (`docs/_scratch/w2-hold-a3-12/`, gitignored). No new import. (1) `cmd/quill-relay/main.go`: add
+  `printable(s string) string`: return `s` unchanged if every rune satisfies `strconv.IsGraphic(r) && r != utf8.RuneError`; otherwise rebuild it with a
+  `strings.Builder`, writing a non-UTF-8 byte as `\x%02x`, a non-graphic rune as `strconv.QuoteRuneToASCII(r)` without its quotes, and any other rune as
+  is; and `printableLines(s string) string` that splits on `\n`, applies `printable` to each line and joins. Doc comments say what each is for. (2) Four call
+  sites: `run`'s default case `fmt.Fprintf(stderr, "quill-relay %s: %s\n", name, printableLines(err.Error()))`; `topics` `printable(name)`; `consumers`
+  `printable(ci.Name)`; `enrol` `printable(principal)` (leave `*out`, the operator's own argument). (3) Reference text in `reference`: after the sentence
+  ending "and exactly one of `payload` and `payload_b64`." add: "What else a relay says that a command prints (topic and consumer names, the principal
+  that `enrol` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, and bytes that are not
+  UTF-8 as `\x` and `\u` escapes: a relay cannot send the operator's terminal a command." (backslashes doubled in the Go string pieces); regenerate with
+  `GOWORK=off go run ./cmd/quill-relay reference > docs/reference.new && mv docs/reference.new docs/reference.md` (never straight into the target); the diff
+  is exactly that line. (4) New `cmd/quill-relay/hostile_test.go`: `TestWhatARelaySaysIsEscapedBeforeItReachesTheTerminal` (a scripted TLS 1.3 relay via
+  `keystest.NewRelay` answering `GET /v1/topics`, `GET /v1/topics/{topic}/consumers`, `GET /v1/topics/{topic}/stat` as a 403 with hostile code and message,
+  and `POST /v1/enrol` with a hostile principal; the hostile string is ESC `]0;PWNED` BEL ESC `[2J` U+009B `31m` U+202E; run `topics`, `consumers`, `stat`,
+  `enrol` through the existing `cmd()` helper; assert none of ESC, BEL, U+009B, U+202E appears raw and assert the exact escaped text) and
+  `TestPrintableChangesNothingAPrinterWouldShow` (table: plain names, accented and CJK text, NBSP, the empty string unchanged; ESC, `\n`, `\t`, DEL,
+  `\xff`, `\xc0`, U+0085, U+2028, U+202E, U+200B escaped; `printableLines` keeps the newline). Write non-ASCII characters in the test file as escapes. (5)
+  Decision 80: "What a relay says that is not a record (topic and consumer names, the principal `enrol` reports, the text of a refusal) is printed with control
+  characters escaped, for the same reason." (6) Commit: `fix(cli): print what a relay says with control characters escaped (A3-12)`. Verified in a scratch
+  copy: red on the unfixed tree (all four verbs; the raw code visible in `stat`); green with the fix; `go vet ./...` clean; `go test ./cmd/... -count=1 -race`
+  passes for all three commands; `go test ./... -count=1` showed ok for the packages whose output was read, but the head of that output was cut off, so rerun
+  `GOWORK=off go test ./... -count=1` before merging. Unexecuted: the built binary against a real terminal (the test calls `run` in process).
+- **Reproduction.** `cd` into a scratch copy and run `GOWORK=off go test ./cmd/quill-relay -run 'TestWhatARelaySays|TestPrintable' -count=1 -v`; for the
+  red, stash the `main.go` change first.
+
+### A3-13 A read answer is decoded into memory with no check against the limit asked for: 9 MiB on the wire became about 1.6 GiB of client heap
+
+- **Claim.** The client accepts a read answer of up to 128 MiB (`maxResponse`) with any number of frames, whatever `limit` it sent, and builds a `Record`
+  (plus a `Principal` string) per frame. With the smallest valid envelope a 127 MiB body is about 5.0 million records; the client also advertises
+  `Accept-Encoding: gzip` (Go's default), so the same answer can cross the wire as 9.3 MB. A relay the client pins can exhaust the memory of a small host.
+  A control call (`Topics`) accepts 128 MiB too but costs about 2 times.
+- **Grounds.** Verified by reading: `client/client.go:297-299` (`maxResponse`), `:322-327`, `:217-219` (`http.DefaultTransport.Clone()`, no
+  `DisableCompression`), `:336-355` (`do()` reads limit+1 of the decompressed body); `client/reader.go:85-105` (`make([]Record, 0, min(frames.Count, 1024))`
+  then append per frame, no comparison with `limit`); `internal/wire/frames.go:49-79` (`DecodeFrames` validates without allocating, does not bound the
+  count). Verified by running (auditor): `Reader.Read(1, 1)` against a scripted pinned relay answering 134,217,660 bytes of 5,049,308 records returned all
+  of them with a nil error, process Sys 397 MiB to 1996 MiB; gzip 9300 KiB on the wire, the same result; `Topics()` with a 127 MiB body Sys 279 to 549
+  MiB. Verified by running (REPRODUCE, a TLS stub, `Read(1, limit=1)`): a 126 MiB body of 5,010,473 records returned all of them; Sys 530 to 1832 MiB,
+  HeapAlloc peak 1487 MiB, TotalAlloc delta 2792 MiB (about 22 times); gzip variant 9228 KiB on the wire, Sys 530 to 2024 MiB; at 16 MiB 645,911 records and
+  374 MiB (about 24 times, linear in frame count). Verified by running (REFUTE): 5,000,000 frames in a 132.9 MB body through `DecodeFrames`,
+  `envelope.Decode` and the append loop: Sys 386 to 1720 MiB, 652 MiB live heap, 3253 MiB allocated. REPRODUCE's Sys deltas are lower than the claim's 1.6 GiB; the
+  claim calls it a sampled upper bound; TotalAlloc is the deterministic figure. Not run: the OOM kill on a 1 GiB host, the `Topics()` case by REPRODUCE.
+  The held-writer verified by reading that `Reader.Follow`, `Reader.Records` and both `Consumer` iterators call `read` with limit 0, and `ship/ship.go:340`
+  calls `Consumer.ReadWait(wctx, 0)`: the shipper's only read path.
+- **Scenario.** The pinned relay (stolen key, hostile operator, a retired-but-still-pinned key during a rotation window, or a token-for-attacker
+  enrolment) answers a victim consumer's read with 9 MB of gzip. The client allocates about 1.4 to 1.6 GiB and, on a small host, is OOM-killed, again on
+  each restart (the kill is inferred from the allocation size, not observed).
+- **Skeptics.** REFUTE: CONFIRMED, low (the attacker is the pinned relay and can already stall the client; the amplification is about 12 times against about
+  2 times for control bodies; medium generous). REPRODUCE: CONFIRMED, low; the narrow fix honours the documented `Read` contract ("at most limit"). Filed
+  medium, recorded low.
+- **Disposition.** Held on a default limit. The skeptic's narrow fix (refuse a count over `limit` when `limit > 0`) is not enough: the shipper, `Follow` and
+  the iterators pass 0. Covering them needs a bound for limit <= 0, a new client-side default (262,144); the client then also sends `limit=` on requests that
+  had none (protocol.md defines an absent limit as the relay's limit, so a default relay at 10,000 answers identically; only a relay configured above
+  262,144 records per read is cut, and the client reads on from its cursor). No wire or stored format, route, status, code, exported signature,
+  configuration, CLI or numbered decision changes. The new refusal is a client-side `unusable answer` error. The optional `DisableCompression` change would
+  change a request header (held) and is not recommended.
+- **Changes.** None of the decisions or guarantees (inferred: decision 15, Follow as a loop of bounded long polls, and G9 are consistent; G9 is about the
+  relay's bounds and this adds a client-side one; if the owner prefers to record it, a new decision, not an amendment). Decision 23 and the frame format are
+  untouched. Protected decisions not argued against.
+- **Recommended answer.** Yes to A, no to B and C. High confidence that A closes the amplification, moderate on 262,144 (a judgment: a default relay never
+  sends more than 10,000; at the default 4 MiB `read_bytes` and 26-byte minimum frames an answer holds at most about 161,000; peak client heap is about 300
+  bytes a record from the runs, so the bound costs about 75 MiB at worst; an honest relay is never refused because it cuts to the limit it was sent). A: the
+  client always sends a limit, the caller's or 262,144, and refuses an answer holding more records than it asked for, before building any; one hunk in
+  `Reader.read`, enforcing what `Reader.Read` already documents and covering every read path. B (do not do): `DisableCompression` on the transport; the relay
+  never compresses (no gzip in `server/`, verified by the held-writer's grep), gzip only cheapens the attacker's bandwidth, the heap is the same, and A
+  already bounds it; it would stop a proxy in front of a relay from compressing. If wanted: `tr.DisableCompression = true` after `Clone()` at
+  `client/client.go:217` plus a test that the request carries no `Accept-Encoding: gzip`. C (runner-up): lower `maxResponse` to a few tens of MiB; it lost
+  because it breaks honest relays with a large `limits.read_bytes` (no upper bound in config) and leaves the amplification at about 12 times on a smaller
+  body. Residual after A (verified): a hostile relay can still make the client hold one 128 MiB body plus `io.ReadAll` growth (about 265 MiB allocated for a
+  110 MiB body), and `ReadWait` treats `unusable answer` as retryable, so it can re-download that body each backoff interval; `Topics()` and other control
+  calls keep their 2 times. No fix recommended for those now.
+- **Fix written out.** A patch is at `docs/_scratch/w2-hold-a3-13/a3-13-fix.patch` (a `git diff` of `client/reader.go` plus the new
+  `client/readlimit_test.go`; scratch, gitignored; `git apply` it, then the document hunks). In words: (1) `client/reader.go`, above `Record`:
+  `const maxAnswerRecords = 1 << 18` with a comment. (2) `(*Reader).read`: `if limit <= 0 { limit = maxAnswerRecords }`; `q := url.Values{"from": {...},
+  "limit": {strconv.Itoa(limit)}}` always carrying the limit; and before building records `if frames.Count > limit { return nil, unusable(fmt.Errorf("%d
+  records, more than the %d asked for", frames.Count, limit)) }` (`frames.Count` is validated by `DecodeFrames` as exactly the frame count, so nothing is
+  allocated before the refusal); the `make([]Record, 0, min(frames.Count, 1024))` line stays. (3) Doc comments of `Read` and `ReadWait` in
+  `client/reader.go` and `client/consumer.go`: "limit <= 0 leaves the number to the relay, up to 262,144". (4) `client/readlimit_test.go`,
+  `TestReadRefusesMoreRecordsThanAskedFor` (a scripted TLS relay, `serveTLS` and `dial`, answering N frames and recording the `limit` query: limit 3 with
+  answers of 3 and 1 ok; limit 3 with 4 refused with `unusable answer` and nil records; limit 0 with exactly `maxAnswerRecords` ok and the request carried
+  `limit=262144`; limit 0 and -5 with `maxAnswerRecords+1` refused; `Records` yields nothing and ends with the error; its scripted `/head` answers
+  `{"head":1000000}` as `client/readerorder_test.go` does). (5) `docs/reference.md` row `limits.read_records` (`:335`): "The Go client asks for at most
+  262,144 when its caller names no limit."; `docs/protocol.md` `limit` row of the records table (`:168`): "The Go client never leaves it absent: with no limit
+  named it sends 262,144, and it refuses an answer of more records than it asked for." (6) Commit: `fix(client): refuse a read answer of more records than were
+  asked for (A3-13)`. Verified in a scratch copy: green `GOWORK=off go vet ./client` and `go test -race ./client ./ship ./cmd/... -count=1` (client 92 s, ship 70 s,
+  all cmd packages ok); red before (with the constant stubbed so it compiles): "one more than asked for: Read = 4 records, <nil>", "asked for limit=, want
+  262144", "Read = 262145 records, <nil>"; memory for a 110 MiB body of 4,271,976 minimal frames, `Read(1, 1)`, plain TLS: HEAD returned all records,
+  Sys 401 to 1344 MiB peak, TotalAlloc delta 2296 MiB; with the fix 0 records, `unusable answer: 4271976 records, more than the 1 asked for`, Sys 406 to
+  531 MiB, TotalAlloc delta 265 MiB. Unexecuted: the gzip case against the fix (inferred: the transport decompresses before the cap and the count check),
+  the full `./...` gate.
+- **Reproduction.** A TLS stub answering a read with a 126 MiB body of 21-byte envelopes; `Reader.Read(1, 1)` returns about 5 million records and the
+  process's heap grows by over 1 GiB; with `Accept-Encoding: gzip` the same body is 9 MiB on the wire.
+
+### A3-16 The text-mode record printer still emits some invisible printable characters raw (variation selectors, Hangul filler, braille blank, combining stacks)
+
+- **Claim.** In the default (non `-json`) form the payload is quoted with `strconv.AppendQuote`, which escapes control, format (Cf), line and paragraph
+  separator and non-ASCII space characters but passes any rune `strconv.IsPrint` accepts. That includes default-ignorable characters that are not
+  category Cf: variation selectors (U+FE0F, U+E0100 to U+E01EF, Mn), U+3164 (Hangul filler), U+2800 (braille blank) and unbounded runs of combining
+  marks. A producer can make a record whose visible text differs from its bytes, as an operator reads it with `read` or `tail`.
+- **Grounds.** Verified by running (auditor, both skeptics, the held-writer): `cmd/quill-relay/main.go:422` picks text when `utf8.Valid`; `:451`
+  `strconv.AppendQuote(b, string(r.Payload))` (re-read at the current checkout, unchanged). A payload `ok` plus U+FE0F U+E0100 U+3164 U+2800 and two
+  U+0301 printed every one raw (the line shows `"ok"` followed by nothing visible), while U+202E, U+2066, U+200B, U+FEFF, U+E0041 (tag characters), U+2028,
+  U+0085, U+00AD and U+009B were escaped; the JSON form is ASCII-only and round-trips. An exhaustive in-process test over every Unicode scalar (auditor) found
+  no raw Cc, Cf, Zl, Zp or Zs rune in text mode; the raw categories were L, M, N, P, S only. The held-writer counted 268 code points printed raw that draw
+  nothing (U+034F, U+115F-1160, U+17B4-17B5, U+180B-180D, U+180F, U+2800, U+3164, U+FE00-FE0F, U+FFA0, U+E0100-E01EF), a few more than the claim lists.
+  Verified by reading: no document promises that the text form is visibly faithful (`docs/design/decisions.md:88`, `docs/reference.md:258-261`).
+- **Scenario.** An enrolled appender appends `ok` followed by variation selectors encoding other text. An operator running `quill-relay read` sees `"ok"`
+  with nothing after it while a script that copies the line forward carries the hidden bytes: confusion in a human review, not a broken guarantee.
+- **Skeptics.** REFUTE: CONFIRMED (no visible-fidelity promise; no terminal injection; `-json` gives exact bytes; low). DOC: CONFIRMED, low: a gap in
+  documentation, not a broken promise; "documented, not changed" is an acceptable outcome. Filed low.
+- **Disposition.** Held on one item: CLI output (the text form of `read` and `tail` changes for a payload holding such a character). No exported API,
+  route, status, code, header, format, configuration, default limit or guarantee changes; `-json` is untouched. The documentation-only variant would not be
+  held.
+- **Changes.** Decision 80's wording (the text-form clause); the decision's rationale (ASCII output so nothing reaches a terminal as a control sequence) is
+  met by the JSON form as written and is not contradicted before or after. No protected decision.
+- **Recommended answer.** Yes: escape the invisible set and cap combining runs, as one change. High confidence for the invisible set, medium for the cap
+  (8 is a judgment; the two parts are separable). The printer already treats what a payload does to a terminal as its job (the fuzz test at
+  `fuzz_cmd_test.go:107` enforces it for Cc, Cf, U+2028 and U+2029). Cost: an emoji written with VS16 prints as the emoji followed by the escape for U+FE0F,
+  as a ZWJ sequence already prints the escape for U+200D (inferred from the format-character behaviour; the row is in the scratch test and passes).
+  Runner-up: documentation only (one sentence in `docs/reference.md` and the usage text, one hunk in `main.go`, not held; apply at once if the owner declines
+  the output change); it lost because it leaves the hidden-bytes channel open for the reader the printer protects. Third: an ASCII-only text form like JSON;
+  it lost because every non-English payload would print as escapes.
+- **Fix written out.** A prototype was built in a scratch copy (`docs/_scratch/w2-hold-a3-16/`, gitignored). (1) `cmd/quill-relay/main.go`: add
+  `"unicode"` to the imports; in `(*printer).print` change `strconv.AppendQuote(b, string(r.Payload))` to `appendQuoted(b, string(r.Payload))`; add
+  `const maxMarks = 8`; `appendQuoted(b []byte, s string) []byte`: append `"`, walk the runes tracking a run of `unicode.Mn` or `unicode.Me` marks (reset by
+  any other rune), and for each rune that is `invisible(r)` or is a mark past the `maxMarks`-th in a row, flush the text before it with
+  `appendQuotedBody` and append `\uXXXX` (or `\UXXXXXXXX` above 0xffff, as strconv writes them), then append the rest and the closing `"`;
+  `appendQuotedBody(b, s)` appends `strconv.AppendQuote(b, s)` without its two quote characters; `invisible(r)` is `r >= utf8.RuneSelf &&
+  (unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || r == 0x2800)` (the braille blank is in no
+  Unicode table of ignorables). `strconv.Unquote` returns the original payload (verified for every scalar, alone and as a run of 12). (2) The usage and
+  reference text near `main.go:754-756`: replace "and its payload, quoted; a payload that is not UTF-8 is b64: and base64." with "and its payload, quoted, with a
+  character that draws nothing (a variation selector, a filler, a blank braille cell) and every combining mark after the eighth in a row written as a
+  backslash-u escape; a payload that is not UTF-8 is b64: and base64." (3) `docs/reference.md`: regenerate with `GOWORK=off go run ./cmd/quill-relay reference >
+  docs/reference.md` (the diff is that sentence; `TestTheReferenceIsCurrent` fails until regenerated). (4) `docs/design/decisions.md` row 80 (`:88`): after
+  "Records print as tab-separated text with the payload quoted," insert "a character that draws nothing and every combining mark past the eighth in a row
+  shown as an escape,", with an amendment note naming A3-16. (5) `cmd/quill-relay/fuzz_cmd_test.go:107`: extend the check to `... ||
+  unicode.Is(unicode.Cf, c) || !asJSON && c > 0x7f && invisible(c) {`. (6) New `cmd/quill-relay/printer_test.go`, written with rune numbers so no invisible
+  character sits in the source: a helper that prints one record with `(&printer{w: &buf}).print(client.Record{Principal: "p", Payload: ...})` and returns the
+  payload column; `TestTextFormShowsWhatThePayloadHolds` (table: `ok` plus U+FE0F U+E0100 gives two escapes; U+3164 U+FFA0 U+115F U+2800 four; U+034F one;
+  U+200B U+202E U+FEFF U+E0041 stay escapes; `a` plus 8 x U+0301 raw; plus 10 x U+0301 eight raw then two escapes; `a` plus 8 marks plus `b` plus 8 marks raw;
+  accented Latin, U+65E5 U+672C, U+1F642 and `e` U+0301 as they are; a quote and a backslash; the empty payload) and
+  `TestTextFormEscapesEveryInvisibleCharacter` (every valid scalar printed as x+r+y; fails if r is raw while it is Cc, Cf, Zl, Zp or Zs other than space, or in
+  the ranges listed above, written out in the test and not taken from the tables the program uses). Commit: `fix(cli): print a character that draws nothing as an
+  escape in the text form of a record (A3-16)` (suggested). Verified in the scratch copy: `GOWORK=off go vet ./cmd/...` clean; `go test ./cmd/... -count=1`
+  ok for quill-relay (47 s), quill-relayd and quill-ship; the two new tests fail on the unchanged `main.go` (272 failure lines) and pass with the fix;
+  `-fuzz FuzzPrintRecord` 20 s found nothing (about 1.45 million executions); quoting is about 3 times slower on a 40 KB mostly-ASCII payload (62 MB/s against
+  180 MB/s), which does not matter for a terminal printer. Not run: a real relay end to end, the live tier, a longer fuzz. The rule is a fixed set, not a proof
+  that nothing else draws blank in some font (inferred).
+- **Reproduction.** In a scratch copy a test calls `(&printer{w: &buf}).print(client.Record{Principal: "p", Payload: "ok" + U+FE0F U+E0100 U+3164 U+2800 U+0301
+  U+0301})`: every one is printed raw. With the fix the first four are escapes and the two marks print raw (two is under the cap).
+
+---
+
+## Coverage statement (wave 2)
+
+- **What this section covers.** The 17 items above. Every entry is written from the finding data the workflow supplied (the auditors' claims, the two
+  skeptics' verdicts and reproductions per item, the held-writer's hold, recommended answer, fix and what changes, and for A6-14 and A6-16 the fix skeptic's
+  rejection). I re-ran no reproduction and no fix, and I did not re-read the quill sources: "verified" in an entry means verified by the named run or
+  reading of this wave, as the entry says.
+- **Lines I re-read in the checkout as it is now (`main` at `0d3deac`, after W2's fixes landed).** Unchanged from the cited text: `server/lease.go:255`
+  and `:333`; `internal/keys/store.go:172` and `:444` (the condition is as quoted); `client/reader.go:144`; `server/http.go:72`, `:115` and `:534`;
+  `cmd/quill-relay/main.go:451`; `server/lease.go:217`. `internal/keys/file.go` `ParseToken` is at `:317` and its prefix test is one combined condition with
+  the length test (`file.go` was changed by the A3-11 commit), so A6-13's line numbers and prototype should be re-read before applying. All other line
+  numbers are as the wave gave them at `b171f8f`, not re-read.
+- **Differences found against the tree.** (1) `main` has moved 19 commits since `b171f8f` (fixes A3-2, A3-3, A3-11, A3-15, A3-17, A3-10, A6-19 and tests and
+  documents from A6-1 to A6-12, A6-7, the A3 and A6 records). Files that moved and that an entry cites: `server/http.go`, `server/serve.go`,
+  `internal/keys/file.go`, `internal/keys/golden_test.go`, `cmd/quill-relayd/main.go`, `docs/protocol.md`, `docs/userguide.md`, `docs/design/scope.md`. (2)
+  A3-1: `docs/protocol.md` already says (`3b0fe60`, A3-2) that callers with no principal share the per-principal places, so A3-1's document hunks replace that
+  text. (3) A6-17: the golden-test hunk was written against `b171f8f`; `golden_test.go` has since changed (the A6 test commits), so re-read it. (4) The
+  `docs/userguide.md` line numbers of A6-5, A6-14, A3-4 and A3-8 may have moved (that file changed in `55c7b6f` and `0ae637f`); the entries name the section
+  and bullet as well.
+- **What this section does not cover.** Which lenses ran and what each found clean, which auditor did not return, and every cap or limit applied by the
+  wave are in the pass records ([a3-threat-model.md](../passes/a3-threat-model.md), [a6-format-compatibility.md](../passes/a6-format-compatibility.md)),
+  not in the data this section was written from; no claim of "nothing else found" is made. Items fixed, refuted or classed prior in W2 are in those records,
+  not in this ledger (the wave's A3 and A6 fix commits are in `git log`).
+- **Not run (by me, or by anyone in the wave, as the entries say).** The A6-5 full suite on the final test file; the A6-6 whole `./...` gate and the client
+  `Commit(0)` path; the A6-9 daemon-level 503; the A6-14 shipper `Duplicates` run (the fix skeptic ran it; I did not) and an `Expect: 100-continue` check for A6-16;
+  the A6-16 HTTP/1.1 rate on Linux and with a third-party client; the A6-17 full gate after the golden edit; A3-1's sustained 5-address denial and 120-slot
+  boundary; A3-4's end-to-end loss after the fix and its lease-and-commit equivalent; A3-5's live run at 1024/256; A3-6's Linux figures and `-race`; A3-7's
+  fix (never built) and any Linux run; A3-8's `enrol revoke` on a restored root with the relay stopped; A3-12 against a real terminal and the head of the
+  full-gate output; A3-13's gzip case under the fix and the OOM kill; A3-16 end to end against a relay.
+- **Process notes.** Four items have one skeptic who REFUTED the claim as a defect (A6-5, A6-17, A3-4 by REFUTE; A6-18 by DOC); the wave recorded CONFIRMED
+  for all of them and arbitrated none. The reasoning is in each entry, and the owner may weigh it differently (for A6-5 the writer's recommendation keeps the
+  retry the REFUTE skeptic defends). A6-5's and A3-4's REFUTE skeptics each raised a second path that was reasoned and not executed (a 0x3c body; a lease
+  plus a commit past the head). Severities in the table are the wave's recorded ones; where the skeptics ranged (A3-6, A3-8) the entry says so.
