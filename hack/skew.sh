@@ -494,6 +494,8 @@ exp_matrix() {
 		check_has matrix "$raw" "ACK {Accepted:1 Duplicates:1 Gap:0 HWM:12}" "$C/$R: an overlap is one duplicate and one new"
 		check_has matrix "$raw" "ACK {Accepted:1 Duplicates:0 Gap:0 HWM:13}" "$C/$R: the largest record that fits"
 		check_has matrix "$raw" "[status 413 code too_large]" "$C/$R: a record over the body limit is 413 too_large"
+		# a relay that has A3-3 must show the address: the rule above only allows it, it would not notice its absence
+		if has "$R" A33; then check_has matrix "$raw" 'kind=too_large held_back=0 addr=127.0.0.1 status=413' "$C/$R: a refusal's log line names the source address (A3-3)"; fi
 		check_count matrix "$raw" "ACK {Accepted:0 Duplicates:6 Gap:0 HWM:6}" 1 "$C/$R: the repeat of the first batch is all duplicates"
 		check_count matrix "$raw" "ACK {Accepted:0 Duplicates:6 Gap:0 HWM:13}" 1 "$C/$R: the same batch after a restart is all duplicates"
 		check_has matrix "$raw" "CONS commit 4 err <nil>" "$C/$R: first commit"
