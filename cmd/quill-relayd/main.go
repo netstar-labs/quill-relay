@@ -23,6 +23,7 @@ package main
 import (
 	"time"
 
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -315,6 +316,8 @@ type setting struct{ name, was, now string }
 // the listener, the root and the access file's path, and the ones the
 // configuration's documentation says "change only at a restart". A reload that
 // logs "complete" while ignoring one of these leaves the operator believing it took.
+// A setting a file leaves out runs at its default, so that is the value compared
+// and reported: "0s" is what the file says, not what is in force.
 func changedAtRestart(was, now *config.File) []setting {
 	var out []setting
 	add := func(name string, a, b any) {
@@ -322,18 +325,21 @@ func changedAtRestart(was, now *config.File) []setting {
 			out = append(out, setting{name, sa, sb})
 		}
 	}
+	both := func(name string, a, b, def time.Duration) {
+		add(name, cmp.Or(a, def), cmp.Or(b, def))
+	}
 	add("listen", was.Listen, now.Listen)
 	add("root", was.Root, now.Root)
 	add("access", was.Access, now.Access)
-	add("streams_per_principal", was.StreamsPerPrincipal, now.StreamsPerPrincipal)
-	add("stream_idle", time.Duration(was.StreamIdle), time.Duration(now.StreamIdle))
-	add("stream_ttl", time.Duration(was.StreamTTL), time.Duration(now.StreamTTL))
-	add("checkpoint_interval", time.Duration(was.CheckpointInterval), time.Duration(now.CheckpointInterval))
-	add("key_grace", time.Duration(was.KeyGrace), time.Duration(now.KeyGrace))
-	add("limits.header_timeout", time.Duration(was.Limits.HeaderTimeout), time.Duration(now.Limits.HeaderTimeout))
-	add("limits.read_timeout", time.Duration(was.Limits.ReadTimeout), time.Duration(now.Limits.ReadTimeout))
-	add("limits.write_timeout", time.Duration(was.Limits.WriteTimeout), time.Duration(now.Limits.WriteTimeout))
-	add("limits.idle_timeout", time.Duration(was.Limits.IdleTimeout), time.Duration(now.Limits.IdleTimeout))
+	add("streams_per_principal", cmp.Or(was.StreamsPerPrincipal, server.DefaultStreamsPerPrincipal), cmp.Or(now.StreamsPerPrincipal, server.DefaultStreamsPerPrincipal))
+	both("stream_idle", time.Duration(was.StreamIdle), time.Duration(now.StreamIdle), server.DefaultStreamIdle)
+	both("stream_ttl", time.Duration(was.StreamTTL), time.Duration(now.StreamTTL), server.DefaultStreamTTL)
+	both("checkpoint_interval", time.Duration(was.CheckpointInterval), time.Duration(now.CheckpointInterval), server.DefaultCheckpointInterval)
+	both("key_grace", time.Duration(was.KeyGrace), time.Duration(now.KeyGrace), server.DefaultGrace)
+	both("limits.header_timeout", time.Duration(was.Limits.HeaderTimeout), time.Duration(now.Limits.HeaderTimeout), server.DefaultHeaderTimeout)
+	both("limits.read_timeout", time.Duration(was.Limits.ReadTimeout), time.Duration(now.Limits.ReadTimeout), server.DefaultReadTimeout)
+	both("limits.write_timeout", time.Duration(was.Limits.WriteTimeout), time.Duration(now.Limits.WriteTimeout), server.DefaultWriteTimeout)
+	both("limits.idle_timeout", time.Duration(was.Limits.IdleTimeout), time.Duration(now.Limits.IdleTimeout), server.DefaultIdleTimeout)
 	return out
 }
 

@@ -328,6 +328,59 @@ func TestAReloadNamesEverySettingThatChangesOnlyAtARestart(t *testing.T) {
 	}
 }
 
+// A setting the running file left out is running at its default, and that is what
+// the reload's warning must say is in force: it used to print the raw field, "0s",
+// which reads as "no time at all" and is not what runs. By the same account a file
+// that now spells the default out has not changed the setting, and one that now
+// leaves out what the running file set changes it to the default.
+func TestAReloadSaysTheValueInForceForASettingTheRunningFileLeftOut(t *testing.T) {
+	dur := func(d time.Duration) config.Duration { return config.Duration(d) }
+	byName := func(was, now *config.File) map[string]setting {
+		got := map[string]setting{}
+		for _, c := range changedAtRestart(was, now) {
+			got[c.name] = c
+		}
+		return got
+	}
+	base := config.File{Listen: "a:1", Root: "/r", Access: "/a"}
+	now := base
+	now.StreamsPerPrincipal = 5
+	now.StreamIdle, now.StreamTTL, now.CheckpointInterval, now.KeyGrace = dur(time.Minute), dur(48*time.Hour), dur(time.Second), dur(time.Hour)
+	now.Limits.HeaderTimeout, now.Limits.ReadTimeout, now.Limits.WriteTimeout, now.Limits.IdleTimeout = dur(time.Second), dur(time.Minute), dur(5*time.Minute), dur(time.Minute)
+	for name, inForce := range map[string]string{
+		"streams_per_principal": "1024", "stream_idle": "1h0m0s", "stream_ttl": "168h0m0s", "checkpoint_interval": "10s", "key_grace": "24h0m0s",
+		"limits.header_timeout": "10s", "limits.read_timeout": "2m0s", "limits.write_timeout": "2m30s", "limits.idle_timeout": "5m0s",
+	} {
+		c, ok := byName(&base, &now)[name]
+		if !ok {
+			t.Errorf("%s: a file that sets what the running file left out is not reported", name)
+			continue
+		}
+		if c.was != inForce {
+			t.Errorf("%s: in force is reported as %q, want the default %q", name, c.was, inForce)
+		}
+	}
+
+	// Spelling the default out changes nothing, either way round.
+	spelled := base
+	spelled.StreamsPerPrincipal = 1024
+	spelled.StreamIdle, spelled.StreamTTL, spelled.CheckpointInterval, spelled.KeyGrace = dur(time.Hour), dur(168*time.Hour), dur(10*time.Second), dur(24*time.Hour)
+	spelled.Limits.HeaderTimeout, spelled.Limits.ReadTimeout, spelled.Limits.WriteTimeout, spelled.Limits.IdleTimeout = dur(10*time.Second), dur(2*time.Minute), dur(150*time.Second), dur(5*time.Minute)
+	if got := changedAtRestart(&base, &spelled); len(got) != 0 {
+		t.Errorf("a file that spells out the defaults the running file left out reports %+v", got)
+	}
+	if got := changedAtRestart(&spelled, &base); len(got) != 0 {
+		t.Errorf("a file that leaves out what the running file spelled as the defaults reports %+v", got)
+	}
+
+	// A running value that is not the default, left out of the file now: the restart brings the default.
+	was := base
+	was.StreamTTL = dur(48 * time.Hour)
+	if c := byName(&was, &base)["stream_ttl"]; c.was != "48h0m0s" || c.now != "168h0m0s" {
+		t.Errorf("stream_ttl left out after 48h: %+v", c)
+	}
+}
+
 // Moving the relay's key is two steps, the first of which announces the new key
 // (docs/userguide.md). A reload that moves to a key that was not announced first
 // is not refused, since it may be deliberate, but it must not look like the
