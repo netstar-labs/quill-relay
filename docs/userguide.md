@@ -285,8 +285,9 @@ retention or missing, is reported as a gap with its first and last sequence, nev
 library it is quill's `*GapError`, and `Follow` can resume from `To + 1`.
 
 The numbers a command takes (`-from`, `-limit`, `-next` and `-to`) are plain decimal. Leading zeros are read as decimal
-(`0100` is a hundred), and a prefix or a separator (`0x10`, `0b1`, `1_0`) is refused as a usage error before the
-command dials, so a zero-padded sequence can never move a consumer's offset or a stream's mark to another place.
+(`0100` is a hundred), and a prefix or a separator (`0x10`, `0b1`, `1_0`) is refused before the
+command dials, with exit 2, a line that names the flag and the value, and the usage line, so a zero-padded
+sequence can never move a consumer's offset or a stream's mark to another place.
 
 A read that waits for records (`wait`, which `tail` and `Follow` use) holds no request slot while it waits, and takes
 one again when a record wakes it. If none is free it is refused, and the client asks again after `Retry-After`: 503

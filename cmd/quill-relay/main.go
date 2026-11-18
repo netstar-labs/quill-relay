@@ -166,10 +166,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if ferr := out.Flush(); err == nil {
 			err = ferr
 		}
+		var fe flagError
 		switch {
 		case err == nil:
 			return exitOK
-		case errors.Is(err, errUsage), errors.Is(err, flag.ErrHelp):
+		case errors.Is(err, flag.ErrHelp):
+			fmt.Fprintln(stderr, "usage: "+synopsis(v))
+			return exitUsage
+		case errors.Is(err, errUsage):
+			// A flag the command refused is named, with its value, before the usage line.
+			if errors.As(err, &fe) {
+				fmt.Fprintf(stderr, "quill-relay %s: %v\n", name, fe.err)
+			}
 			fmt.Fprintln(stderr, "usage: "+synopsis(v))
 			return exitUsage
 		default:
@@ -181,9 +189,30 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitUsage
 }
 
+// flagError is a flag the command line gave wrongly: an unknown flag, a flag
+// with no value, or a value the flag refused. It is a usage error that keeps
+// the flag package's words, so that run can say what was refused.
+type flagError struct{ err error }
+
+func (e flagError) Error() string        { return e.err.Error() }
+func (e flagError) Unwrap() error        { return e.err }
+func (e flagError) Is(target error) bool { return target == errUsage }
+
+// usageOr is err when it is a refused flag, and otherwise the usage error.
+func usageOr(err error) error {
+	if err != nil {
+		return err
+	}
+	return errUsage
+}
+
 // parse reads a verb's flags and requires exactly positional arguments after them.
+// Its error is a flagError (which is flag.ErrHelp for -h), or errUsage for a stray word.
 func parse(fs *flag.FlagSet, args []string, positional int) error {
-	if err := fs.Parse(args); err != nil || fs.NArg() != positional {
+	if err := fs.Parse(args); err != nil {
+		return flagError{err}
+	}
+	if fs.NArg() != positional {
 		return errUsage
 	}
 	return nil
@@ -215,23 +244,33 @@ func (d decimal[T]) Set(s string) error {
 	case *uint64:
 		v, err := strconv.ParseUint(s, 10, 64)
 		if err != nil {
-			return err
+			return decimalError(err)
 		}
 		*p = v
 	case *int64:
 		v, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
-			return err
+			return decimalError(err)
 		}
 		*p = v
 	case *int:
 		v, err := strconv.ParseInt(s, 10, strconv.IntSize)
 		if err != nil {
-			return err
+			return decimalError(err)
 		}
 		*p = int(v)
 	}
 	return nil
+}
+
+// decimalError says why a flag's value was refused, in words the flag package
+// puts after the flag and the value: its own would be strconv's, which quote
+// the text of a value that the flag package has already quoted.
+func decimalError(err error) error {
+	if errors.Is(err, strconv.ErrRange) {
+		return errors.New("out of range")
+	}
+	return errors.New("not a plain decimal integer")
 }
 
 // dialer declares the flags every verb that talks to a relay has, and
@@ -283,7 +322,10 @@ func topics(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 
 func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
-	if err := fs.Parse(args); err != nil || fs.NArg() > 1 || *topic == "" {
+	if err := fs.Parse(args); err != nil {
+		return flagError{err}
+	}
+	if fs.NArg() > 1 || *topic == "" {
 		return errUsage
 	}
 	in := stdin
@@ -485,7 +527,7 @@ func read(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	limit := decimalFlag(fs, "limit", 0, "stop after this `number` of records (all there are)")
 	asJSON := fs.Bool("json", false, "one JSON object per line")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *limit < 0 {
-		return errUsage
+		return usageOr(err)
 	}
 	c, err := dial()
 	if err != nil {
@@ -513,7 +555,7 @@ func tail(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed")
 	asJSON := fs.Bool("json", false, "one JSON object per line")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || (*consumer != "" && *from != 0) {
-		return errUsage
+		return usageOr(err)
 	}
 	c, err := dial()
 	if err != nil {
@@ -579,7 +621,7 @@ func ended(ctx context.Context, err error) error {
 func stat(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	if err := parse(fs, args, 0); err != nil || *topic == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	c, err := dial()
 	if err != nil {
@@ -608,7 +650,7 @@ func writeStats(w io.Writer, st client.Stats) {
 func streams(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	if err := parse(fs, args, 0); err != nil || *topic == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	c, err := dial()
 	if err != nil {
@@ -637,7 +679,7 @@ func streamLine(s client.StreamInfo) string {
 func consumers(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	if err := parse(fs, args, 0); err != nil || *topic == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	c, err := dial()
 	if err != nil {
@@ -674,7 +716,7 @@ func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	next := decimalFlag(fs, "next", uint64(0), "the `sequence` the consumer reads next")
 	at := fs.String("time", "", "or: the first record at or after this `time`, as 2006-01-02T15:04:05Z")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *consumer == "" || (*next == 0) == (*at == "") {
-		return errUsage
+		return usageOr(err)
 	}
 	var when time.Time
 	if *at != "" {
@@ -713,7 +755,7 @@ func reset(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, st
 	to := decimalFlag(fs, "to", int64(-1), "required: the stream's new mark, a `sequence` below the present one")
 	reason := fs.String("reason", "", "required: why, as `text`; it is logged on the relay")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *reason == "" || *to < 0 {
-		return errUsage
+		return usageOr(err)
 	}
 	var id envelope.StreamID
 	if !codec.DecodeHex(id[:], *stream) {
@@ -827,7 +869,7 @@ func keygen(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	relay := fs.String("relay", "", "a client's key: the relay's `url`, https://host:port")
 	pin := fs.String("pin", "", "a client's key: the relay's `key`")
 	if err := parse(fs, args, 0); err != nil || *out == "" || (*relay == "") != (*pin == "") {
-		return errUsage
+		return usageOr(err)
 	}
 	var pins []keys.ID
 	if *pin != "" {
@@ -851,7 +893,7 @@ func keygen(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 func enrol(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	out := fs.String("out", "", "required: the key `file` to make")
 	if err := parse(fs, args, 1); err != nil || *out == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	token := fs.Arg(0)
 	if token == "-" {
@@ -875,7 +917,7 @@ func enrol(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader
 func rotate(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, _ io.Writer) error {
 	identity := fs.String("identity", "", "required: the client's key `file`")
 	if err := parse(fs, args, 0); err != nil || *identity == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	if err := client.Rotate(ctx, *identity); err != nil {
 		return err
@@ -923,7 +965,7 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 	by := fs.String("by", "", "`who` is issuing it, for the record (the user running the command)")
 	create := fs.Bool("init", false, "make the relay's state directory in -root if there is none, to enrol before the relay's first start")
 	if err := parse(fs, args, 0); err != nil || *key == "" || *addr == "" || *principal == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	if !keys.ValidAddr(*addr) {
 		return fmt.Errorf("-addr: %q is not host:port", *addr)
@@ -956,7 +998,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	by := fs.String("by", "", "`who` is binding it, for the record (the user running the command)")
 	create := fs.Bool("init", false, "make the relay's state directory in -root if there is none, to enrol before the relay's first start")
 	if err := parse(fs, args, 1); err != nil || *principal == "" {
-		return errUsage
+		return usageOr(err)
 	}
 	id, err := keys.ParseID(fs.Arg(0))
 	if err != nil {
@@ -977,7 +1019,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, _ io.Writer) error {
 	root := fs.String("root", "", "required: the relay's root `dir`ectory")
 	if err := parse(fs, args, 1); err != nil {
-		return errUsage
+		return usageOr(err)
 	}
 	store, err := openStore(*root, false)
 	if err != nil {
@@ -999,7 +1041,7 @@ func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 func list(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, _ io.Writer) error {
 	root := fs.String("root", "", "required: the relay's root `dir`ectory")
 	if err := parse(fs, args, 0); err != nil {
-		return errUsage
+		return usageOr(err)
 	}
 	store, err := openStore(*root, false)
 	if err != nil {

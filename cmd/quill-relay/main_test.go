@@ -842,28 +842,78 @@ func TestTheDataVerbsRefuseWrongArguments(t *testing.T) {
 // A sequence, a count and a mark are plain decimal numbers: 0x10, 1_0 and 0b1
 // are refused, not read as 16, 10 and 1, and a number with leading zeros is the
 // decimal one (below), so that "0010" is ten, not eight. The refusal is the
-// command's usage error, before it dials anything.
+// command's usage error, before it dials anything, and it says which flag and
+// which value were refused, on a line before the usage line.
 func TestIntegerFlagsAreDecimal(t *testing.T) {
 	relay := keystest.NewRelay(t.TempDir())
 	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
 	stream := strings.Repeat("ab", 16)
 	for _, form := range []string{"0x10", "0X10", "1_0", "0b1", "0o7", "1e2", "", " 1", "1 ", "+0x1", "--1", "99999999999999999999"} {
-		for name, args := range map[string][]string{
-			"commit -next": {"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-next", form},
-			"reset -to":    {"reset", "-identity", identity, "-topic", "t", "-stream", stream, "-reason", "x", "-to", form},
-			"read -from":   {"read", "-identity", identity, "-topic", "t", "-from", form},
-			"read -limit":  {"read", "-identity", identity, "-topic", "t", "-limit", form},
-			"tail -from":   {"tail", "-identity", identity, "-topic", "t", "-from", form},
+		for name, c := range map[string]struct {
+			flag string
+			args []string
+		}{
+			"commit -next": {"next", []string{"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-next", form}},
+			"reset -to":    {"to", []string{"reset", "-identity", identity, "-topic", "t", "-stream", stream, "-reason", "x", "-to", form}},
+			"read -from":   {"from", []string{"read", "-identity", identity, "-topic", "t", "-from", form}},
+			"read -limit":  {"limit", []string{"read", "-identity", identity, "-topic", "t", "-limit", form}},
+			"tail -from":   {"from", []string{"tail", "-identity", identity, "-topic", "t", "-from", form}},
 		} {
 			// A command that does not refuse goes on to the network, and `tail` to wait
 			// there: the context ends it, so that it is a failure and not a hang.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			var out, errs bytes.Buffer
-			exit := run(ctx, args, strings.NewReader(""), &out, &errs)
+			exit := run(ctx, c.args, strings.NewReader(""), &out, &errs)
 			cancel()
-			if exit != exitUsage || !strings.HasPrefix(errs.String(), "usage: quill-relay "+args[0]) {
-				t.Errorf("%s %q: exit %d, %s", name, form, exit, errs.String())
+			lines := strings.Split(strings.TrimSuffix(errs.String(), "\n"), "\n")
+			verb := c.args[0]
+			if exit != exitUsage || len(lines) != 2 ||
+				!strings.HasPrefix(lines[0], fmt.Sprintf("quill-relay %s: invalid value %q for flag -%s: ", verb, form, c.flag)) ||
+				!strings.HasPrefix(lines[1], "usage: quill-relay "+verb) {
+				t.Errorf("%s %q: exit %d, %q", name, form, exit, errs.String())
 			}
+		}
+	}
+	// The reason is the one the value earned: too large is not "not plain decimal".
+	var errs bytes.Buffer
+	run(context.Background(), []string{"read", "-identity", identity, "-topic", "t", "-from", "99999999999999999999"}, strings.NewReader(""), io.Discard, &errs)
+	if !strings.Contains(errs.String(), ": out of range\n") {
+		t.Errorf("a value too large for the flag: %q", errs.String())
+	}
+	errs.Reset()
+	run(context.Background(), []string{"read", "-identity", identity, "-topic", "t", "-from", "0x10"}, strings.NewReader(""), io.Discard, &errs)
+	if !strings.Contains(errs.String(), ": not a plain decimal integer\n") {
+		t.Errorf("a value that is not decimal: %q", errs.String())
+	}
+}
+
+// A flag that the command refuses is named, then the usage line follows; a
+// request for help, a missing required flag and a stray word are the usage
+// line alone.
+func TestFlagErrorsSayWhatWasRefused(t *testing.T) {
+	relay := keystest.NewRelay(t.TempDir())
+	identity, _ := relay.Client(t.TempDir(), "https://127.0.0.1:1")
+	for name, c := range map[string]struct {
+		args []string
+		says string // the first line, when the flag is named
+	}{
+		"an unknown flag":      {[]string{"read", "-bogus", "1"}, "quill-relay read: flag provided but not defined: -bogus"},
+		"a flag with no value": {[]string{"read", "-from"}, "quill-relay read: flag needs an argument: -from"},
+		"append, unknown flag": {[]string{"append", "-bogus"}, "quill-relay append: flag provided but not defined: -bogus"},
+		"help":                 {[]string{"read", "-h"}, ""},
+		"a required flag":      {[]string{"read", "-identity", "K"}, ""},
+		"a stray word":         {[]string{"read", "-identity", identity, "-topic", "t", "now"}, ""},
+	} {
+		var out, errs bytes.Buffer
+		exit := run(context.Background(), c.args, strings.NewReader(""), &out, &errs)
+		lines := strings.Split(strings.TrimSuffix(errs.String(), "\n"), "\n")
+		want := 1
+		if c.says != "" {
+			want = 2
+		}
+		if exit != exitUsage || len(lines) != want || !strings.HasPrefix(lines[len(lines)-1], "usage: quill-relay "+c.args[0]) ||
+			(c.says != "" && lines[0] != c.says) {
+			t.Errorf("%s: exit %d, %q", name, exit, errs.String())
 		}
 	}
 }
