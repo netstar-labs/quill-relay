@@ -246,6 +246,7 @@ func TestUsageAndErrors(t *testing.T) {
 		"enrol with no token":         {[]string{"enrol", "-out", out}, exitUsage, "usage:"},
 		"enrol with no file":          {[]string{"enrol", "qre1_x"}, exitUsage, "usage:"},
 		"enrol with nonsense":         {[]string{"enrol", "-out", out, "nonsense"}, exitError, "not an enrolment token"},
+		"enrol with another version":  {[]string{"enrol", "-out", out, "qre2_x"}, exitError, "version 2, want 1"},
 		"enrol with empty input":      {[]string{"enrol", "-out", out, "-"}, exitError, "not an enrolment token"},
 		"rotate with no file":         {[]string{"rotate"}, exitUsage, "usage:"},
 		"rotate with a missing file":  {[]string{"rotate", "-identity", filepath.Join(dir, "none.key")}, exitError, "no such file"},

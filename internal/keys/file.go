@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -313,9 +314,35 @@ func (t Token) String() string {
 // ErrToken reports a string that is not an enrolment token.
 var ErrToken = errors.New("not an enrolment token")
 
-// ParseToken reads a token.
+// otherVersion reports the version in a prefix of the form "qre<N>_", N one to
+// four digits with no leading zero, and whether it is not 1. Only the digits
+// are returned, never any of the rest of the token, which is a secret.
+func otherVersion(s string) (string, bool) {
+	rest, ok := strings.CutPrefix(s, "qre")
+	if !ok {
+		return "", false
+	}
+	n := 0
+	for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+		n++
+	}
+	if n == 0 || n > 4 || rest[0] == '0' || n >= len(rest) || rest[n] != '_' {
+		return "", false
+	}
+	return rest[:n], rest[:n] != "1"
+}
+
+// ParseToken reads a token. A token of another version is refused with an
+// error that is ErrToken and names the version, as a key file of another
+// version is.
 func ParseToken(s string) (Token, error) {
-	if len(s) < len(tokenPrefix) || s[:len(tokenPrefix)] != tokenPrefix || len(s) > 1024 {
+	if len(s) > 1024 {
+		return Token{}, ErrToken
+	}
+	if v, ok := otherVersion(s); ok {
+		return Token{}, fmt.Errorf("%w: version %s, want 1", ErrToken, v)
+	}
+	if len(s) < len(tokenPrefix) || s[:len(tokenPrefix)] != tokenPrefix {
 		return Token{}, ErrToken
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(s[len(tokenPrefix):])

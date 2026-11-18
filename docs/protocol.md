@@ -351,7 +351,9 @@ token = "qre1_" | base64url( pin(32) | secret(32) | addr )      no padding
 | `secret` | 32 random bytes. The relay stores only their SHA-256 |
 | `addr` | Where the relay is reached: `host:port`, the host an IP address or a name of letters, digits, dots and hyphens, the port 1 to 65535 with no leading zero |
 
-A token is at most 1024 characters. The token for pin `01 02 … 20`, secret `a0 a1 … bf` and address
+A token is at most 1024 characters. A client that is given a token whose prefix is `qre<N>_` for a version `N` other than 1 refuses it
+with `not an enrolment token: version N, want 1`, as it refuses a key file of another version; any other string that is not a token is
+refused with `not an enrolment token`. The token for pin `01 02 … 20`, secret `a0 a1 … bf` and address
 `relay.example:7443` is
 `qre1_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyCgoaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v3JlbGF5LmV4YW1wbGU6NzQ0Mw`.
 
@@ -645,3 +647,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-13 | Phase 5. Streams and reset specified: `?id=`, `last_sum`, the reset body and its refusals |
 | 2026-11-17 | Checkpoint version 2 (owner's approval of A1-17): each stream ends with `last_used`, the time a request last named it, so that a stream retried only with records already stored keeps its place after a restart. Version 1 files are still read, with `last_used` equal to `last_seen`; a relay that knows only version 1 ignores a version 2 file and folds the log. Only the checkpoint file changed; the wire, envelope and the other files are as they were |
 | 2026-11-17 | Text only, no byte changed (owner's approval of A1-11): `POST /v1/keys/rotate` from a key that is retiring or has retired, and a rotation secret redeemed at `POST /v1/enrol` by the key it retires or after that key expired, are 403 `enrol_refused`; a code and status already in the table |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A6-13): a client refuses an enrolment token of another version with `not an enrolment token: version N, want 1` instead of the bare refusal |

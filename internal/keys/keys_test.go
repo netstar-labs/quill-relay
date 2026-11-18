@@ -486,6 +486,46 @@ func TestTokensRoundTripAndRefuseEverythingElse(t *testing.T) {
 	}
 }
 
+// A token whose prefix names a version other than 1 is refused with the
+// version, as a key file of another version is; anything else that is not a
+// token gets the plain refusal. Only the digits are ever echoed.
+func TestTokenOfAnotherVersion(t *testing.T) {
+	_, pin := newKey(t)
+	secret, err := NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := Token{Addr: "relay.example:7443", Pin: pin, Secret: secret}.String()
+	body := good[len(tokenPrefix):]
+	plain := ErrToken.Error()
+	for _, c := range []struct{ in, want string }{
+		{"qre2_" + body, plain + ": version 2, want 1"},
+		{"qre2_", plain + ": version 2, want 1"},
+		{"qre2_!!!!", plain + ": version 2, want 1"},
+		{"qre10_" + body, plain + ": version 10, want 1"},
+		{"qre9999_x", plain + ": version 9999, want 1"},
+		{"qre0_x", plain},
+		{"qre2", plain},
+		{"qre_x", plain},
+		{"qre01_" + body, plain},
+		{"qre12345_x", plain},
+		{"qre2x_x", plain},
+		{"QRE2_x", plain},
+		{"qre2_" + strings.Repeat("a", 1100), plain},
+		{"qre1_!!!!", plain},
+		{"garbage", plain},
+	} {
+		_, err := ParseToken(c.in)
+		if !errors.Is(err, ErrToken) {
+			t.Errorf("ParseToken(%.12q): %v, want ErrToken", c.in, err)
+			continue
+		}
+		if err.Error() != c.want {
+			t.Errorf("ParseToken(%.12q): %q, want %q", c.in, err.Error(), c.want)
+		}
+	}
+}
+
 // T2: the token decoder never panics, and what it accepts encodes back to
 // the same string.
 func FuzzParseToken(f *testing.F) {
