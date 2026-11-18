@@ -16,8 +16,9 @@ The one-page outcome of the whole sequence, `summary.md`, is written after the l
 README.md                    this file
 reference/                   what the code and the other documents cite: benchmark baselines, test ledger, TLS exceptions,
                              what the tests cannot show, format compatibility (every artifact whose bytes outlive the process or
-                             cross a version boundary, the skew experiments and the `hack/skew.sh` harness), and linux-run/ (the
-                             load driver's source). The threat model and the harness inventory join them in later waves
+                             cross a version boundary, the skew experiments and the `hack/skew.sh` harness), the threat model
+                             (assets, adversaries, trust boundaries with the line that enforces each, what each lens found clean),
+                             and linux-run/ (the load driver's source). The harness inventory joins them in a later wave
 passes/                      one record per audit pass, in the order below
 decisions/                   the ledger of items held for the owner, with an index
 ```
@@ -31,6 +32,7 @@ decisions/                   the ledger of items held for the owner, with an ind
 | Live integration | The live tier (`live/`): a relay and several edge hosts as containers, with kills, a partition and a flood; what it proves and what it does not reach | 2026-11-13 | [passes/live-integration.md](passes/live-integration.md) |
 | Stage 2, wave W1 | Moving this record to the layout described above; no code is examined | 2026-11 | this directory |
 | Stage 2, wave W2 (A6) | Format compatibility: the inventory of every stored and wire artifact, the mutations of its pins, and the skew run between `v0.1.0` and the tree at `b171f8f` in both directions; 20 candidates, 10 fixed, 6 held for the owner, 2 open after a rejected fix, 2 refuted; the harness `hack/skew.sh` | 2026-11-18 | [passes/a6-format-compatibility.md](passes/a6-format-compatibility.md), with the ledger and the experiments in [reference/format-compatibility.md](reference/format-compatibility.md) |
+| Stage 2, wave W2 (A3) | The threat model, and six lenses against it (a peer with no enrolled key, an enrolled principal twice over, the relay's file system and the operator's tools, a hostile relay, record bytes crossing into output) on the tree at `b171f8f`; 17 items, 15 new and all CONFIRMED, 6 fixed, 9 held for the owner, 2 classed prior; gate green on `0ae637f` | 2026-11-18 | [passes/a3-threat-model.md](passes/a3-threat-model.md), with the model in [reference/threat-model.md](reference/threat-model.md) |
 
 The stage 2 audit is run in waves by [docs/design/audit-prompt.md](../design/audit-prompt.md). `passes/a1-round4/` will hold the
 record of a fourth round of the A1 audit and is created when that record is written. The ledger of held items for stage 2 is
@@ -38,7 +40,7 @@ record of a fourth round of the A1 audit and is created when that record is writ
 
 Standing references: [benchmark baselines](reference/benchmark-baselines.md), [test ledger](reference/test-ledger.md),
 [TLS exceptions](reference/tls-exceptions.md), [what the tests cannot show](reference/untestable-without-x.md),
-[format compatibility](reference/format-compatibility.md), and the [load driver's source](reference/linux-run/qrdrive.go.txt).
+[format compatibility](reference/format-compatibility.md), the [threat model](reference/threat-model.md), and the [load driver's source](reference/linux-run/qrdrive.go.txt).
 
 ## Finding ids
 
