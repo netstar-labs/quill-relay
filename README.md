@@ -65,7 +65,7 @@ There is no root package. The import paths are `github.com/netstar-labs/quill-re
 | `cmd/quill-relay/` | The client's and operator's tool: append, read, tail, consumers, keys and enrolment | 6–7 |
 | `examples/` | A producer, a consumer and a local reader | 7 |
 | `live/` | The container topology tier, opt-in | 7 |
-| `hack/gate.sh` | The commit gate; `hack/fuzz.sh` runs every fuzz target | — |
+| `hack/gate.sh` | The commit gate; `hack/fuzz.sh` runs every fuzz target; `hack/skew.sh` checks two refs against each other (`hack/skewprobe/` is its helper) | — |
 | `build/quill-relay` | The release build: archives, checksums and an SBOM | 7 |
 
 ## Building and checking
@@ -76,4 +76,15 @@ Go 1.27 (the toolchain line in `go.mod`). The only dependency is quill, at a pin
 GOWORK=off go build ./...
 hack/gate.sh            # gofmt, vet, build, test -race, staticcheck, deadcode, fuzz, tidy
 build/quill-relay --dev # the three commands for four platforms, with checksums and an SBOM
+hack/skew.sh v0.1.0 HEAD # two refs against each other: clients, relays, shippers, upgrades, kills
 ```
+
+`hack/skew.sh REFA REFB` builds the three commands of each ref in a temporary directory, runs both directions of
+every experiment it has (`-list` names them, `-only` picks some) with only those binaries and the helper
+`hack/skewprobe`, and exits 1 with the evidence on any difference it cannot explain. That includes every JSON
+control body the relay answers with, compared member by member (names and values, the clock and secrets masked),
+the acknowledgement bytes, the checkpoint a relay writes and the envelope a record is stored in. The differences that
+were decided on purpose (decisions 83 to 94 and the answered entries of `docs/audits/decisions/stage2-owner-decisions.md`)
+are a list in the script, each tied to the commit that introduced it, so a ref is allowed a difference only if it
+has that commit and shows exactly the new form; the run prints what it allowed. It takes a few minutes, uses ports
+it finds by listening on port 0, and removes what it made. It is not part of the gate.
