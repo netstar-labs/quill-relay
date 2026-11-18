@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -30,7 +31,7 @@ type Limits struct {
 	BodyBytes    int64 // the largest request body (4 MiB); over it is 413
 	Records      int   // the most records in one request (1 Mi); over it is 413
 	Concurrent   int   // requests being served at once (256); over it is 503
-	PerPrincipal int   // requests of one principal being served at once (8); over it is 429
+	PerPrincipal int   // requests of one principal being served at once (8); over it is 429. Not applied to a caller with no principal (at /v1/enrol)
 	// SlotWait is how long a request waits for a place when the relay is at its
 	// limit of requests in flight (250 ms); a request still without one then is
 	// 503. It waits before its body is read, so it holds a connection and no
@@ -531,7 +532,16 @@ func (s *Server) route(methods routes) http.Handler {
 			return
 		}
 		lim := s.limits()
-		if ref := s.slots.acquire(r.Context(), s.ctxQuit, c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight", lim.SlotWait); ref != nil {
+		perPrincipal := lim.PerPrincipal
+		if c.principal == "" {
+			// A caller whose key is bound to nobody is every stranger, and a bound
+			// they share would let a few of them lock the rest out of enrolment. The
+			// enrolment limits count each request, so they are what bounds these, and
+			// the relay's own limit: no bound of their own, so that strangers who fill
+			// every place meet 503 busy and not 429 principal_busy.
+			perPrincipal = math.MaxInt
+		}
+		if ref := s.slots.acquire(r.Context(), s.ctxQuit, c.principal, perPrincipal, lim.Concurrent, "requests in flight", lim.SlotWait); ref != nil {
 			s.send(w, r, c.principal, ref)
 			return
 		}

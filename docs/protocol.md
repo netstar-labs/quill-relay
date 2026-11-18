@@ -377,11 +377,11 @@ and answers `{"principal":"edge-07"}`. The body cannot name a key or a principal
 - **Rate limits**, counted in whole minutes before the token is looked at: 5 attempts from one source address
   (429 `rate_limited`) and 60 in all (503 `busy`), by default. Both carry `Retry-After`, the seconds to the
   next minute.
-- **Places in flight**: a key with no principal has no places of its own. All such callers share the
-  `limits.per_principal` places (8 by default) that one principal has, and the places are taken before the body is
-  read and before the rate limits are counted. While they are all held, by clients that send their body slowly for
-  instance, the next caller is refused at once with 429 `principal_busy` and no `Retry-After`, and retries with
-  backoff. The places of a bound principal are not touched.
+- **Places in flight**: a key with no principal has no per-principal limit: `limits.per_principal` does not apply
+  to it. Its request takes one of the relay's places before the body is read, as any request does, and what bounds
+  the places such callers hold is the rate limits above, which count every request that reaches the route. A body
+  withheld is closed at `limits.auth_timeout`. A caller with no principal is refused with 503 `busy` when the relay
+  has no place left, and never with 429 `principal_busy`. The places of a bound principal are not touched.
 - A key that is already bound is authenticated like any other and finds no such route (404).
 
 If the answer is lost, the client asks the relay anything (`GET /v1/topics`) with the new key: a 200 means the
@@ -563,7 +563,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 408 | `request_timeout` | The body did not arrive before the relay's read timeout (a slow upload) | Retry with backoff |
 | 413 | `too_large` | The body, or its record count, is over the limit | Halve the batch; permanent for a single record. Over HTTP/1.1 the status may not arrive: [see below](#a-body-refused-by-its-declared-length) |
 | 416 | `gap` | The requested position is unavailable, by retention or a hole; `from`, `to` | Resume from `to + 1` |
-| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys. Callers with no principal share one principal's requests in flight (`POST /v1/enrol`) | Retry with backoff |
+| 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys. A caller with no principal, which reaches only `POST /v1/enrol`, has no such limit on its requests in flight | Retry with backoff |
 | 429 | `rate_limited` | Too many enrolment attempts from this address this minute, or more than six key rotations by one principal this minute; `Retry-After` | Retry after `Retry-After` |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
 | 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings (or they were read and are gone), or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
@@ -608,7 +608,8 @@ proved:
 3. **404 `unknown_route`, 405.**
 4. **429, then 503 `busy`**: the two concurrency limits. They are taken before the body is read, so a client
    that sends its body slowly holds one of its principal's slots while it does. A caller with no principal, which
-   reaches only `POST /v1/enrol`, holds one of the slots that all such callers share.
+   reaches only `POST /v1/enrol`, has no per-principal limit: it is bound by the enrolment rate limits and by the
+   relay's own limit (503), and a body it withholds is closed at `limits.auth_timeout`.
 5. **403.** Authorisation is asked before the topic is looked up: a principal that may not use a topic gets 403
    whether or not the topic exists. On the consumer routes the consumer name is checked first (400, `malformed`),
    so a bad name gets 400 before 403. On taking a lease and on registering a consumer, the body (413, then 400) and
@@ -671,3 +672,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-13): a client refuses an enrolment token of another version with `not an enrolment token: version N, want 1` instead of the bare refusal |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-16): over HTTP/1.1 a body refused by its declared length is answered 413 and the connection closed, so a client still sending may see a write error or a reset and no status; it should treat that as a probable 413, and can send `Expect: 100-continue` or use HTTP/2 to get the status |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-17): a rotation secret redeemed at `POST /v1/enrol` while the key it would retire is already retiring is 403 `enrol_refused` and is not spent, as it already was for a key that had expired; a code and status already in the table |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A3-1): a caller with no principal, which reaches only `POST /v1/enrol`, is no longer bound by `limits.per_principal`, which all such callers shared; the enrolment rate limits and the relay's own limit bound them, so `POST /v1/enrol` no longer answers 429 `principal_busy`; a code and status already in the table |
