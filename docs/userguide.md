@@ -523,6 +523,16 @@ checkpoints them every ten seconds, and after a crash rebuilds them from the che
   gap, reported at both ends). A direct producer has nothing to resend: its next records show as stream gaps.
   A stream the relay has forgotten altogether (the backup is older than the stream) is not resent, because
   shipping it all again could store records twice; reset it (`quill-ship reset`) if you want that.
+- **A restore also restores the keys as they were at the backup.** `.relay/bindings` is the only record of who is
+  enrolled and of which tokens are unspent, so a restored copy undoes whatever was done to it since. Keys revoked
+  since the backup are bound again, and the relay takes them back on their next request with nothing in its log: a
+  stolen key you revoked works again. A token redeemed since the backup can be redeemed again by anyone who still
+  holds it, until it expires. A key enrolled, bound or rotated to since the backup is not bound any more, and its
+  client gets 401 (a producer stops with that error) until it is enrolled again. After restoring the root: stop the
+  relay if it is running; run `quill-relay enrol list -root ROOT` and compare it with what you expect; run
+  `quill-relay enrol revoke -root ROOT NAME_OR_KEY` again for every principal or key you revoked since the backup
+  (keep that list outside the root, so a restore does not take it back) and for every principal whose token was
+  redeemed since, then enrol those clients again; start the relay only after that.
 - If you restore **only a topic's log**, delete `.relay/<topic>.checkpoint` with it. (The relay ignores a
   checkpoint that is ahead of its log, so this is a precaution, not a requirement.)
 - A consumer whose offset is ahead of a restored log is refused until it is set back:
@@ -574,6 +584,9 @@ quill-relay enrol revoke -root /var/lib/quill-relay CLIENT_KEY   # one key
   successor. Retired keys expire by themselves and are not listed once they have.
   Binding again a key that had expired (with `enrol bind`) cuts the chain at that key: revoking a key further
   up no longer reaches the keys rotated from it, so revoke those by name.
+- A revocation lives only in `.relay/bindings`. Restoring an older copy of that file, or of the whole root, undoes it
+  (see "Backing up and restoring a relay"): keep a record of what you revoked, and check `enrol list` after any
+  restore.
 - To take away what a principal may do without touching its keys, edit the access file and send `SIGHUP`.
 
 ### A lost key
