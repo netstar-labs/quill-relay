@@ -323,7 +323,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `topics.NAME.consumer_ttl` | duration | A protected consumer this far behind stops protecting (off). |
 | `limits` | object | The bounds on what clients can make the relay hold. |
 | `limits.body_bytes` | integer | The largest request body (4 MiB). |
-| `limits.records` | integer | The most records in one request (1048576). |
+| `limits.records` | integer | The most records in one request (65536). A request holds its topic's lock while it is validated and stored, for a time in proportion to its records (about 0.14 microseconds a record on the machine measured), so lower this where the principals that may append are not trusted. |
 | `limits.concurrent` | integer | Requests served at once (256). |
 | `limits.per_principal` | integer | Requests of one principal served at once (8). Not applied to callers with no bound key at the enrolment route; the enrolment limits bound them. |
 | `limits.slot_wait` | duration | How long a request waits for a place when the relay is at its limit of requests served at once, before it is refused with 503 (250ms). |

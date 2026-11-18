@@ -145,7 +145,7 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | Limit | Proposed default |
 |---|---|
 | Request body | 4 MiB (decision 48; at 256 concurrent requests, 1 GiB in the worst case) |
-| Records per request | 1 Mi |
+| Records per request | 64 Ki (65,536) |
 | Concurrent requests | 256 global (decision 86), 8 per principal |
 | Connections | 1024, or half of `RLIMIT_NOFILE` if lower; 128 from one source address (decision 70) |
 | A connection with no authenticated request | closed after 20 s (decision 70) |
@@ -156,6 +156,11 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | `StreamTTL` | 7 days idle |
 | Lease | 30 s, renewed by any read or commit on it |
 | Server timeouts | header 10 s, read 2 min, write 2 min 30 s, fixed (it does not follow `wait`, and the relay refuses a `wait` that is not shorter than it), idle 5 min |
+
+A request holds its topic's lock while its records are validated and stored (decision 40), for a time in proportion to their number: about 0.14 µs a record on one
+measured machine, so 65,536 records hold it for milliseconds, where 1 Mi records held it for a quarter of a second. The default is the most a default client
+sends in one request (a batch of 1 MiB, 16 bytes of accounting a record), so it refuses no default client. Where the principals that may append are not
+trusted, `limits.records` is the lever to lower; it is a configuration field, and a request over it is the documented 413 `too_large`.
 
 ## Scale target (decision 19, accepted 2026-11-13)
 

@@ -443,6 +443,15 @@ same file.
   host that cannot spare 1 GiB. The relay sets no Go memory limit, so its resident size rides above the live
   data until the garbage collector runs (about 1.7 GiB of heap with 256 large reads in flight, against 1.07 GiB
   live); on a host with little memory to spare set `GOMEMLIMIT` for the daemon (for example `GOMEMLIMIT=1500MiB`).
+- **Records per request**: a request holds its topic's lock while its records are validated and stored, so one sender's large
+  request makes every other sender on that topic wait. The time grows with the records, about 0.14 microseconds a record on
+  the one machine measured: 65,536 records (the default of `limits.records`, and the most a default client sends in a request)
+  hold the lock for about 9 ms, where the former default of 1,048,576 records held it for 0.2 to 0.4 s once the disk's fsync and
+  other requests were counted. A sender within its other limits can still keep several such requests in flight: with eight
+  senders looping on one topic, another sender's acknowledgement took about 0.5 s at 65,536 records a request and about 2.3 s at
+  1,048,576 (measured on a shared machine, so the figures are rough, and they could not tell 16,384 from 65,536). Where the
+  principals that may append are not trusted, set `limits.records` to between 4,096 and 16,384; a request over it is refused
+  with 413, and the library halves its batch.
 - **Concurrent requests**: each sender has one request in flight, so the relay refuses nothing while the senders
   number fewer than `limits.concurrent`; at the limit it answers 503 `busy` with `Retry-After`, and the
   refusals cost each request a second or more. On a 2-vCPU, 3.9 GB host with about 100 senders at 30,000

@@ -66,7 +66,7 @@ type Topic struct {
 // Limits is server.Limits.
 type Limits struct {
 	BodyBytes               int64    `json:"body_bytes" doc:"The largest request body (4 MiB)."`
-	Records                 int      `json:"records" doc:"The most records in one request (1048576)."`
+	Records                 int      `json:"records" doc:"The most records in one request (65536). A request holds its topic's lock while it is validated and stored, for a time in proportion to its records (about 0.14 microseconds a record on the machine measured), so lower this where the principals that may append are not trusted."`
 	Concurrent              int      `json:"concurrent" doc:"Requests served at once (256)."`
 	PerPrincipal            int      `json:"per_principal" doc:"Requests of one principal served at once (8). Not applied to callers with no bound key at the enrolment route; the enrolment limits bound them."`
 	SlotWait                Duration `json:"slot_wait" doc:"How long a request waits for a place when the relay is at its limit of requests served at once, before it is refused with 503 (250ms)."`
