@@ -10,6 +10,8 @@ held items, the coverage statement, the gate and what in the audit prompt did no
 follows) and the owner's answers in [../decisions/stage2-owner-decisions.md](../decisions/stage2-owner-decisions.md). Wave W3 has not
 started.*
 
+Update 2026-11-18: the owner answered the nine held items of this pass (A3-1, A3-4, A3-5, A3-6, A3-7, A3-8, A3-12, A3-13 and A3-16) on 2026-11-18, taking the recommendations. All nine were applied, one commit each, and every fix-skeptic outcome is FIXED-VERIFIED (reported by the driving session). Four more items that the fixes of this pass raised in passing (A3-18, A3-19, A3-20 and A3-21) were fixed with them. The applied fixes, the commits, the fix-skeptics' outcomes and anything still open are in the ledger, ../decisions/stage2-owner-decisions.md. The tables below are as of the audit and are not revised; where a record says that a held item is not applied, it is no longer so. One statement of this record is corrected in place: the fuzz target count in section 8.
+
 Labels: **verified** (run, or the exact lines read, by the party named), **reported** (a lens, a skeptic, an arbiter, a fix writer or a
 document says it; the source is named), **inferred** (constructed; the basis is given). Unless a claim says otherwise it is *reported* from
 the party that produced it. Findings carry the verdicts of their skeptics (CONFIRMED, PLAUSIBLE, REFUTED); the default verdict is refuted.
@@ -892,9 +894,12 @@ and personal paths. The first two are not in the data; the third is not in the d
 - **The tree.** The prompt and the task name `b171f8f` as the tree under audit; main moved during the wave (commit `c251365`, the A6 record, was
   on main before the fixes; the A3-2 fix-skeptic noted the branch base moved from `b171f8f` to `c251365`). The gate was therefore run on a later
   tree (section 7).
-- **The fuzz target count.** The prompt says 18 fuzz targets at `v0.1.5`. The first gate run at `0ae637f` reports 17 at 20 s each (reported); the
-  fix-skeptics' runs report 17, 19, 18, 18 and 18 at their commits; the writer of this record counted `func Fuzz` declarations at HEAD and found
-  **18** (verified by `grep`). The data does not reconcile 17 with 18. Cheapest check: run `hack/fuzz.sh` and count the `==> fuzz` lines.
+- **The fuzz target count (corrected 2026-11-18).** The prompt says 18 fuzz targets at `v0.1.5`, and 18 is right: 18 `func Fuzz` declarations exist, and all 18 ran
+  in both W2 gates and in the baseline gate (verified by the driving session from the gate logs and `git grep`; the 18 declarations were counted again by `git grep` at `84dd72f`
+  for this correction, verified). This record first said that the first gate run at `0ae637f` reported 17 at 20 s each, that the fix-skeptics' runs reported 17, 19, 18, 18 and
+  18 at their commits, and that the data did not reconcile 17 with 18. For the gates that was wrong: the gate ran 18, not 17. This correction settles the count for the gates only;
+  it does not explain the other figures in the fix-skeptics' reports (17 and 19), which stay as reported, as does the list of differing numbers in
+  [a6-format-compatibility.md](a6-format-compatibility.md).
 - **One `A3-principal` lens.** The prompt names one; the run used two (a: isolation and access; b: resource abuse). Two things the prompt's
   `A3-principal` text lists have no reported result: "a mark poisoned so that a later legitimate record is skipped" and the timing of 403 against
   404 (principal-a says timing was not measured).

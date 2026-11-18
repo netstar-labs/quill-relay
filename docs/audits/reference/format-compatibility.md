@@ -6,6 +6,8 @@ made then landed on `main` and this file describes them at HEAD `b703eef`. Where
 was true at `b171f8f` and what the fixes changed. Line numbers are those of HEAD, re-read for this record. The old release in every
 skew experiment is `v0.1.0`; the inventory also compared against `v0.1.5` where it says so.*
 
+Update 2026-11-18: the owner answered the held items of pass A6 on 2026-11-18, and all were applied (A6-5, A6-6, A6-9, A6-13, A6-14, A6-16, A6-17, A6-18, and A6-21, which the fixes raised in passing); the applied fixes, the commits and anything still open are in the ledger, ../decisions/stage2-owner-decisions.md. The tables below are as of the audit and are not revised; where a row or a note says that a held item is not applied, it is no longer so. The rows describe the tree as of the audit, before those fixes.
+
 Labels: **verified** (run, or the exact lines read, by the party named), **reported** (a lens, a fix-skeptic or a document says it;
 the source is named), **inferred** (constructed; the basis is given). Unless a claim says otherwise it is *reported* from the lens
 that produced it: five lenses ran (A6-inventory-a, A6-inventory-b, A6-skew-a, A6-skew-b, A6-skew-c; the inventory was split in two by

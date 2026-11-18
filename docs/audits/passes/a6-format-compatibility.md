@@ -8,6 +8,8 @@ its verdict, reproduction, disposition, fix-skeptic outcome and commit, the cove
 [a1-round4/a1-round4-findings.md](a1-round4/a1-round4-findings.md) (the form this follows) and the owner's answers in
 [../decisions/stage2-owner-decisions.md](../decisions/stage2-owner-decisions.md). Wave W3 has not started.*
 
+Update 2026-11-18: the owner answered the eight held items of this pass (A6-5, A6-6, A6-9, A6-13, A6-14, A6-16, A6-17 and A6-18; A6-14 and A6-16 are the two whose fixes were rejected in the pass) on 2026-11-18, taking the recommendations. All eight were applied, one commit each, and every fix-skeptic outcome is FIXED-VERIFIED (reported by the driving session); A6-14 was applied as a corrected note and A6-16 as documentation, as the ledger says. One more item that the fixes of this pass raised in passing (A6-21) was fixed with them. The applied fixes, the commits and anything still open are in the ledger, ../decisions/stage2-owner-decisions.md. The tables below are as of the audit and are not revised; where a record says that a held item is not applied, it is no longer so.
+
 Labels: **verified** (run, or the exact lines read, by the party named), **reported** (a lens, a skeptic, an arbiter or a document says it;
 the source is named), **inferred** (constructed; the basis is given). Unless a claim says otherwise it is *reported* from the party
 that produced it. Findings carry the verdicts of their skeptics (CONFIRMED, PLAUSIBLE, REFUTED); the default verdict is refuted. What

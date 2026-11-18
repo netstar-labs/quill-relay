@@ -8,6 +8,8 @@ each was moved by a script over the diff `b171f8f..HEAD` and then read again (se
 file changes only `docs/audits/`. This is the one file of the audit that the project is meant to keep current: when a boundary in
 section 5 moves, change its row.*
 
+Update 2026-11-18: the owner answered the held items of pass A3 on 2026-11-18, and all were applied (A3-1, A3-4, A3-5, A3-6, A3-7, A3-8, A3-12, A3-13 and A3-16, and A3-18 to A3-21, which the fixes raised in passing); the applied fixes, the commits and anything still open are in the ledger, ../decisions/stage2-owner-decisions.md. The tables below are as of the audit and are not revised; where a boundary or a finding says that a held item is not applied, it is no longer so. The boundary rows in section 5 were not re-read for these fixes.
+
 Labels: **verified** (run, or the exact lines read, by the party named), **reported** (a lens, a skeptic, an arbiter or a document says
 it; the source is named), **inferred** (constructed; the basis is given). The model itself (sections 1 to 5) was written by reading the
 code and [scope.md](../../design/scope.md), [decisions.md](../../design/decisions.md) and [protocol.md](../../protocol.md); nothing was
