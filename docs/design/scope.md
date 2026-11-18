@@ -91,7 +91,10 @@ Records returned by remote reads carry the central `Seq` and `At` and the decode
 `StreamID`, `StreamSeq`, `SourceAt` and `Payload`.
 
 **Envelope (`github.com/netstar-labs/quill-relay/envelope`)**: the exported encoder and decoder, so a process on the
-relay host can read a topic directly with `quill.OpenReader` and decode records itself.
+relay host can read a topic directly with `quill.OpenReader` and decode records itself. That path is outside the
+access file, which governs network requests only: it reads every principal's records, with their principals, and
+what keeps other accounts on the host out is the operating system's mode and owner on the root and topic
+directories, which the relay does not check.
 
 **Shipper (`github.com/netstar-labs/quill-relay/ship` and `cmd/quill-ship`)**: tails one edge log with
 `quill.OpenReader` and a protected consumer, pushes it, and commits after each acknowledgement.

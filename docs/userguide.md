@@ -333,6 +333,13 @@ recs, _ := r.Read(1, 100)
 e, _ := envelope.Decode(recs[0].Payload)   // e.Principal, e.StreamID, e.StreamSeq, e.SourceAt, e.Payload
 ```
 
+This path never meets the relay, so **the access file does not apply to it**. A process that reads a log this
+way sees every principal's records, each with the name of the principal that sent it, whatever the access file
+allows that process's account over the network. What keeps another account on the relay host out is only the
+operating system's mode and owner on the root directory and on each topic directory. The relay does not check
+them: quill creates them for its owner alone (0700, files 0600), so keep them so, and give a shell on the relay
+host only to accounts that may read every topic.
+
 ## Operating the relay
 
 ### Changing things without a restart
