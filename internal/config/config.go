@@ -75,7 +75,7 @@ type Limits struct {
 	AuthTimeout             Duration `json:"auth_timeout" doc:"How long a connection may live without an authenticated request (20s)."`
 	EnrolAttempts           int      `json:"enrol_attempts" doc:"Enrolment attempts a minute, in all (60)."`
 	EnrolAttemptsPerAddress int      `json:"enrol_attempts_per_address" doc:"Enrolment attempts a minute from one source address (5)."`
-	ReadRecords             int      `json:"read_records" doc:"The most records in one read (10000)."`
+	ReadRecords             int      `json:"read_records" doc:"The most records in one read (10000). The Go client asks for at most 262,144 when its caller names no limit."`
 	ReadBytes               int      `json:"read_bytes" doc:"The size a read's answer stays within, except that its first record is always returned (4 MiB)."`
 	Wait                    Duration `json:"wait" doc:"The longest a read waits for records (30s). It must be shorter than limits.write_timeout; a reload that raises it past the write timeout that is running is refused."`
 	Waiting                 int      `json:"waiting" doc:"Reads waiting for records at once (256)."`

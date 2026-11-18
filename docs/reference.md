@@ -333,7 +333,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.auth_timeout` | duration | How long a connection may live without an authenticated request (20s). |
 | `limits.enrol_attempts` | integer | Enrolment attempts a minute, in all (60). |
 | `limits.enrol_attempts_per_address` | integer | Enrolment attempts a minute from one source address (5). |
-| `limits.read_records` | integer | The most records in one read (10000). |
+| `limits.read_records` | integer | The most records in one read (10000). The Go client asks for at most 262,144 when its caller names no limit. |
 | `limits.read_bytes` | integer | The size a read's answer stays within, except that its first record is always returned (4 MiB). |
 | `limits.wait` | duration | The longest a read waits for records (30s). It must be shorter than limits.write_timeout; a reload that raises it past the write timeout that is running is refused. |
 | `limits.waiting` | integer | Reads waiting for records at once (256). |

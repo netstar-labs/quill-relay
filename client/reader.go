@@ -20,6 +20,11 @@ import (
 // wait. The relay cuts it to its own limit.
 const pollWait = 20 * time.Second
 
+// maxAnswerRecords is the most records one read asks for, and takes, when the
+// caller names no limit. The relay's own limit is 10,000 by default; a relay
+// configured for more is cut to this and asked again.
+const maxAnswerRecords = 1 << 18
+
 // Record is one record of a topic, as the relay stored it.
 type Record struct {
 	Seq       uint64            // central sequence: the record's position in the topic
@@ -59,10 +64,10 @@ func (r *Reader) path(rest string) string { return "/v1/topics/" + url.PathEscap
 
 // read makes one records request. A 416 becomes the *quill.GapError it carries.
 func (r *Reader) read(ctx context.Context, offset uint64, limit int, wait time.Duration, lease *Consumer) ([]Record, error) {
-	q := url.Values{"from": {strconv.FormatUint(offset, 10)}}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
+	if limit <= 0 {
+		limit = maxAnswerRecords
 	}
+	q := url.Values{"from": {strconv.FormatUint(offset, 10)}, "limit": {strconv.Itoa(limit)}}
 	if wait > 0 {
 		q.Set("wait", strconv.FormatInt(wait.Milliseconds(), 10))
 	}
@@ -85,8 +90,12 @@ func (r *Reader) read(ctx context.Context, offset uint64, limit int, wait time.D
 	if err != nil {
 		return nil, unusable(err)
 	}
-	// The count is the relay's word and the cap on the body is 128 MiB: append grows
-	// what a long answer needs, and nothing is sized from the declared count.
+	// The count is the relay's word, and each record built costs several times its
+	// bytes on the wire: an answer of more records than were asked for is refused
+	// before any is built.
+	if frames.Count > limit {
+		return nil, unusable(fmt.Errorf("%d records, more than the %d asked for", frames.Count, limit))
+	}
 	recs := make([]Record, 0, min(frames.Count, 1024))
 	for f := range frames.All() {
 		e, err := envelope.Decode(f.Envelope)
@@ -106,7 +115,8 @@ func (r *Reader) read(ctx context.Context, offset uint64, limit int, wait time.D
 }
 
 // Read returns the records from offset, at most limit of them (limit <= 0
-// leaves the number to the relay), and none when offset is past the head. It
+// leaves the number to the relay, up to 262,144), and none when offset is past
+// the head. An answer of more records than were asked for is refused. It
 // makes one request; an error may be worth retrying (see StatusError.Permanent).
 func (r *Reader) Read(offset uint64, limit int) ([]Record, error) {
 	return r.read(context.Background(), offset, limit, 0, nil)

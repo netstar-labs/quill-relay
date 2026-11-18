@@ -169,7 +169,7 @@ Worked example: the two envelopes above at central 1000 (time 1700000001) and 10
 | Parameter | Meaning |
 |---|---|
 | `from` | The first central sequence wanted, from 1. Required |
-| `limit` | The most records to return. Absent or 0: the relay's limit (10,000 by default) |
+| `limit` | The most records to return. Absent or 0: the relay's limit (10,000 by default). The Go client never leaves it absent: with no limit named it sends 262,144, and it refuses an answer of more records than it asked for |
 | `max_bytes` | The answer stops before the record that would take its frames past this size; the first record is always returned, whatever its size. Absent: the relay's limit (4 MiB) |
 | `wait` | Milliseconds to wait for a record at `from` if there is none. Absent or 0: do not wait |
 | `consumer` | The read is made under that consumer's lease, whose token is in the `Relay-Lease` header, and renews it |
@@ -685,3 +685,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-18 | Text only, no byte changed (owner's approval of A3-5): 503 `consumers_full` is also answered to a new consumer name, by register or lease, when the caller's `consume` grant already covers `limits.consumers_per_principal` names on the topic (256 by default; deleted names included); a grant of `*` is exempt and bounded by the topic's limit only. A code and status already in the table; its `Retry-After` is as it was |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A3-7): a take of a consumer lease is 503 `busy` with `Retry-After: 1` when the relay already holds `limits.leases` leases in all (1024 by default, or a quarter of the process's descriptor limit if lower), where a relay out of descriptors answered 500 `storage`; a renewal is never refused. A code and status already in the table |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A3-8): the bindings file is read like any other when an older copy has replaced it, so keys revoked and tokens redeemed since the copy was made are in force again; stated, not changed |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A3-13): the Go client never leaves `limit` absent, sending 262,144 when its caller names none, and refuses an answer of more records than it asked for; a relay at its default answers as before, and one configured above 262,144 records a read is cut to it |

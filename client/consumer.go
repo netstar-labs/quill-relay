@@ -191,7 +191,7 @@ func (c *Consumer) Lag() (uint64, error) {
 }
 
 // Read reads from the committed offset without committing, at most limit
-// records.
+// records (limit <= 0 leaves the number to the relay, up to 262,144).
 func (c *Consumer) Read(limit int) ([]Record, error) {
 	if err := c.usable(); err != nil {
 		return nil, err
