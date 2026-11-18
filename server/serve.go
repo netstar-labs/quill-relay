@@ -223,8 +223,14 @@ func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 	s.refusals[code]++
 	s.mu.Unlock()
 	if r.gone {
-		// A client that gives up is not the relay's fault: not a warning.
-		s.log.Debug("request abandoned", "principal", principal, "status", r.status, "cause", r.cause)
+		// A client that gives up is not the relay's fault: not a warning. An
+		// enrolled principal can still make any number, so at Debug the line
+		// is under the same budget as a refusal, and is not asked for below it.
+		if s.log.Enabled(context.Background(), slog.LevelDebug) {
+			if ok, held := s.budget.Allow(principal+"\x00"+refusedGone, s.cfg.now()); ok {
+				s.log.Debug("request abandoned", "principal", principal, "held_back", held, "addr", src, "status", r.status, "cause", r.cause)
+			}
+		}
 		return
 	}
 	s.notice(principal, r.body.Code, "request refused", "addr", src, "status", r.status, "cause", r.cause)
