@@ -69,6 +69,50 @@ func TestControlBodies(t *testing.T) {
 	}
 }
 
+// The JSON members and headers that docs/protocol.md names and that no other
+// test spells out. A client and a relay one version apart share nothing but
+// these names, so each is a literal here, written from the protocol and not
+// taken from the declarations: a rename of one is a wire change and must fail
+// this test, and be made on purpose with a new version of the path.
+func TestControlBodiesNamedByTheProtocol(t *testing.T) {
+	to := uint64(40)
+	for want, v := range map[string]any{
+		`{"to":40,"reason":"edge restored from backup"}`:         ResetRequest{To: &to, Reason: "edge restored from backup"},
+		`{"hwm":40,"was":100}`:                                   ResetResponse{HWM: 40, Was: 100},
+		`{"secret":"a0a1","expires":1700000300,"grace_s":86400}`: RotateResponse{Secret: "a0a1", Expires: 1700000300, GraceSeconds: 86400},
+		`{"secret":"a0a1"}`:                                      EnrolRequest{Secret: "a0a1"},
+		`{"principal":"edge-07"}`:                                EnrolResponse{Principal: "edge-07"},
+		`{"consumers":[{"name":"billing","offset":5001,"lag":120,"protected":true,"leased":true},{"name":"tail","offset":1,"lag":0,"damaged":true}]}`: ConsumersResponse{Consumers: []ConsumerInfo{
+			{Name: "billing", Offset: 5001, Lag: 120, Protected: true, Leased: true},
+			{Name: "tail", Offset: 1, Damaged: true}}},
+		`{"streams":[{"id":"000102030405060708090a0b0c0d0e0f","hwm":40,"last_central":1001,"last_seen":1700000002,"resets":2,"last_reset_at":1700000100,"last_sum":"0000abcd"}]}`: StreamsResponse{Streams: []StreamInfo{{
+			ID: "000102030405060708090a0b0c0d0e0f", HWM: 40, LastCentral: 1001, LastSeen: 1700000002, Resets: 2, LastResetAt: 1700000100, LastSum: "0000abcd"}}},
+	} {
+		if got := string(EncodeControl(v)); got != want {
+			t.Errorf("%T encodes as\n%s\nwant\n%s\na member name is a wire name: do not re-record this test to match, change the protocol and the path version", v, got, want)
+		}
+	}
+	// A request is read by the same names: the strict decoder takes them and
+	// refuses the unknown field a renamed member would leave behind.
+	if got, err := DecodeControl[ResetRequest]([]byte(`{"to":40,"reason":"r"}`)); err != nil || got.To == nil || *got.To != 40 || got.Reason != "r" {
+		t.Errorf("a reset request: %+v, %v", got, err)
+	}
+	if got, err := DecodeControl[EnrolRequest]([]byte(`{"secret":"a0a1"}`)); err != nil || got.Secret != "a0a1" {
+		t.Errorf("an enrolment request: %+v, %v", got, err)
+	}
+}
+
+// The two headers of the protocol, as the bytes a peer of another version
+// sends and looks for.
+func TestHeaderNames(t *testing.T) {
+	if LeaseHeader != "Relay-Lease" {
+		t.Errorf("LeaseHeader = %q, want Relay-Lease: a header name is a wire name, do not re-record this test to match", LeaseHeader)
+	}
+	if NextPinHeader != "Relay-Next-Pin" {
+		t.Errorf("NextPinHeader = %q, want Relay-Next-Pin: a header name is a wire name, do not re-record this test to match", NextPinHeader)
+	}
+}
+
 // T2 (G9): the control decoder never panics, returns only its typed error, and
 // what it accepts survives a round trip.
 func FuzzDecodeControl(f *testing.F) {
