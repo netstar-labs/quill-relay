@@ -339,6 +339,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.waiting_per_principal` | integer | Reads of one principal waiting at once (16). |
 | `limits.lease` | duration | How long a consumer lease lasts after the last request under it (30s). |
 | `limits.leases_per_principal` | integer | Leases one principal holds on one topic (64). |
+| `limits.leases` | integer | Consumer leases held at once, in all (1024, or a quarter of the file descriptor limit if lower). Each lease holds one file descriptor; a take over it is refused with 503 busy. |
 | `limits.consumers_per_topic` | integer | Consumer names on one topic, a deleted consumer's name included (1024). |
 | `limits.consumers_per_principal` | integer | Consumer names on one topic inside one principal's consume grant, a deleted consumer's name included and whoever made it (256). A grant that covers every name is bounded by consumers_per_topic only. |
 | `limits.header_timeout` | duration | To read a request's headers (10s). It changes only at a restart. |

@@ -40,7 +40,7 @@ const full = `{
   "limits": {
     "body_bytes": 1, "records": 2, "concurrent": 3, "per_principal": 4, "slot_wait": "27s", "conns": 5, "conns_per_address": 6,
     "auth_timeout": "7s", "enrol_attempts": 8, "enrol_attempts_per_address": 9, "read_records": 10, "read_bytes": 11,
-    "wait": "12s", "waiting": 13, "waiting_per_principal": 14, "lease": "15s", "leases_per_principal": 16, "consumers_per_topic": 26, "consumers_per_principal": 27,
+    "wait": "12s", "waiting": 13, "waiting_per_principal": 14, "lease": "15s", "leases_per_principal": 16, "leases": 28, "consumers_per_topic": 26, "consumers_per_principal": 27,
     "header_timeout": "17s", "read_timeout": "18s", "write_timeout": "19s", "idle_timeout": "20s"
   },
   "streams_per_principal": 21, "stream_idle": "22m", "stream_ttl": "23h", "checkpoint_interval": "24s",
@@ -364,6 +364,7 @@ func TestTheDefaultsTheDocsStateAreTheCodesConstants(t *testing.T) {
 		"limits.waiting_per_principal":      n(server.DefaultWaitingPerPrincipal),
 		"limits.lease":                      dur(server.DefaultLease),
 		"limits.leases_per_principal":       n(server.DefaultLeasesPerPrincipal),
+		"limits.leases":                     n(server.DefaultLeases),
 		"limits.consumers_per_topic":        n(server.DefaultConsumersPerTopic),
 		"limits.consumers_per_principal":    n(server.DefaultConsumersPerPrincipal),
 		"limits.header_timeout":             dur(server.DefaultHeaderTimeout),
@@ -417,7 +418,7 @@ func TestTheNamesOfTheFileAreFrozen(t *testing.T) {
 		"access", "checkpoint_interval", "key", "key_grace", "limits", "limits.auth_timeout", "limits.body_bytes",
 		"limits.concurrent", "limits.conns", "limits.conns_per_address", "limits.consumers_per_principal", "limits.consumers_per_topic",
 		"limits.enrol_attempts", "limits.enrol_attempts_per_address", "limits.header_timeout", "limits.idle_timeout",
-		"limits.lease", "limits.leases_per_principal", "limits.per_principal", "limits.read_bytes",
+		"limits.lease", "limits.leases", "limits.leases_per_principal", "limits.per_principal", "limits.read_bytes",
 		"limits.read_records", "limits.read_timeout", "limits.records", "limits.slot_wait", "limits.wait",
 		"limits.waiting", "limits.waiting_per_principal", "limits.write_timeout", "listen", "log_level", "next_key",
 		"root", "stream_idle", "stream_ttl", "streams_per_principal", "topics", "topics.NAME.consumer_ttl",

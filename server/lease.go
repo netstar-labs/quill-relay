@@ -35,8 +35,24 @@ type lease struct {
 func (t *topic) endLocked(name string, l *lease) {
 	l.timer.Stop()
 	delete(t.leases, name)
+	t.s.liveLeases.Add(-1)
 	if err := l.consumer.Close(); err != nil {
 		t.s.log.Warn("closing a consumer", "topic", t.name, "consumer", name, "err", err)
+	}
+}
+
+// reserveLease takes one of the relay's limit of leases, and reports whether there was one. Every lease holds a quill
+// consumer open, one descriptor, so the limit is relay-wide (limits.leases). A lease that ends gives its slot back in
+// endLocked; a limit lowered below the number held refuses new takes and ends none.
+func (s *Server) reserveLease(limit int) bool {
+	for {
+		n := s.liveLeases.Load()
+		if n >= int64(limit) {
+			return false
+		}
+		if s.liveLeases.CompareAndSwap(n, n+1) {
+			return true
+		}
 	}
 }
 
@@ -236,8 +252,14 @@ func (s *Server) handleLease(c *call) error {
 	if err := t.roomForLocked(c.principal, name); err != nil {
 		return err
 	}
+	if !s.reserveLease(lim.Leases) {
+		busy := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is at its limit of %d leases", lim.Leases)
+		busy.retry = retryBusy
+		return busy
+	}
 	consumer, err := log.Consumer(name, opts)
 	if err != nil {
+		s.liveLeases.Add(-1)
 		return err
 	}
 	var raw [16]byte

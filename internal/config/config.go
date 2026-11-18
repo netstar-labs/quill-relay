@@ -82,6 +82,7 @@ type Limits struct {
 	WaitingPerPrincipal     int      `json:"waiting_per_principal" doc:"Reads of one principal waiting at once (16)."`
 	Lease                   Duration `json:"lease" doc:"How long a consumer lease lasts after the last request under it (30s)."`
 	LeasesPerPrincipal      int      `json:"leases_per_principal" doc:"Leases one principal holds on one topic (64)."`
+	Leases                  int      `json:"leases" doc:"Consumer leases held at once, in all (1024, or a quarter of the file descriptor limit if lower). Each lease holds one file descriptor; a take over it is refused with 503 busy."`
 	ConsumersPerTopic       int      `json:"consumers_per_topic" doc:"Consumer names on one topic, a deleted consumer's name included (1024)."`
 	ConsumersPerPrincipal   int      `json:"consumers_per_principal" doc:"Consumer names on one topic inside one principal's consume grant, a deleted consumer's name included and whoever made it (256). A grant that covers every name is bounded by consumers_per_topic only."`
 	HeaderTimeout           Duration `json:"header_timeout" doc:"To read a request's headers (10s). It changes only at a restart."`
@@ -161,7 +162,7 @@ func (f *File) ServerLimits() server.Limits {
 		Conns: l.Conns, ConnsPerAddress: l.ConnsPerAddress, AuthTimeout: time.Duration(l.AuthTimeout),
 		EnrolAttempts: l.EnrolAttempts, EnrolAttemptsPerAddress: l.EnrolAttemptsPerAddress,
 		ReadRecords: l.ReadRecords, ReadBytes: l.ReadBytes, Wait: time.Duration(l.Wait), Waiting: l.Waiting,
-		WaitingPerPrincipal: l.WaitingPerPrincipal, Lease: time.Duration(l.Lease), LeasesPerPrincipal: l.LeasesPerPrincipal,
+		WaitingPerPrincipal: l.WaitingPerPrincipal, Lease: time.Duration(l.Lease), LeasesPerPrincipal: l.LeasesPerPrincipal, Leases: l.Leases,
 		ConsumersPerTopic: l.ConsumersPerTopic, ConsumersPerPrincipal: l.ConsumersPerPrincipal, HeaderTimeout: time.Duration(l.HeaderTimeout), ReadTimeout: time.Duration(l.ReadTimeout),
 		WriteTimeout: time.Duration(l.WriteTimeout), IdleTimeout: time.Duration(l.IdleTimeout),
 	}

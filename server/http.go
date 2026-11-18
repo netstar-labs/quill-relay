@@ -63,6 +63,9 @@ type Limits struct {
 	// ConsumersPerPrincipal is the consumer names on one topic inside one principal's consume grant, deleted ones included,
 	// whoever made them (256); a new name over it is 503. A grant that covers every name is exempt.
 	ConsumersPerPrincipal int
+	// Leases is the consumer leases held at once, in all (1024, or a quarter of the file descriptor limit if lower). Each
+	// holds one descriptor; a take over it is 503 busy.
+	Leases int
 
 	HeaderTimeout time.Duration // to read a request's headers (10 s)
 	ReadTimeout   time.Duration // to read a whole request (2 min)
@@ -89,6 +92,7 @@ const (
 	DefaultWaitingPerPrincipal   = 16
 	DefaultLease                 = 30 * time.Second
 	DefaultLeasesPerPrincipal    = 64
+	DefaultLeases                = 1024
 	DefaultConsumersPerTopic     = 1024
 	DefaultConsumersPerPrincipal = 256
 	DefaultHeaderTimeout         = 10 * time.Second
@@ -96,6 +100,10 @@ const (
 	DefaultWriteTimeout          = 2*time.Minute + 30*time.Second
 	DefaultIdleTimeout           = 5 * time.Minute
 )
+
+// defaultLeases is the default of Limits.Leases for a process allowed files open descriptors: connections may take
+// half of them, leases a quarter, and the rest is for the segments, checkpoints and marker of the logs.
+func defaultLeases(files int) int { return min(DefaultLeases, files/4) }
 
 // What Retry-After says for each 503, in seconds.
 const (
@@ -109,7 +117,7 @@ func (l *Limits) withDefaults() error {
 	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.SlotWait < 0 || l.Conns < 0 ||
 		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
 		l.ConnsPerAddress < 0 || l.AuthTimeout < 0 || l.EnrolAttempts < 0 || l.EnrolAttemptsPerAddress < 0 ||
-		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.ConsumersPerTopic < 0 || l.ConsumersPerPrincipal < 0 {
+		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.Leases < 0 || l.ConsumersPerTopic < 0 || l.ConsumersPerPrincipal < 0 {
 		return fmt.Errorf("%w: a limit is negative", ErrConfig)
 	}
 	l.BodyBytes = cmp.Or(l.BodyBytes, DefaultBodyBytes)
@@ -119,6 +127,7 @@ func (l *Limits) withDefaults() error {
 	l.SlotWait = cmp.Or(l.SlotWait, DefaultSlotWait)
 	l.Conns = cmp.Or(l.Conns, min(DefaultConns, fileLimit()/2))
 	l.ConnsPerAddress = cmp.Or(l.ConnsPerAddress, min(DefaultConnsPerAddress, l.Conns))
+	l.Leases = cmp.Or(l.Leases, defaultLeases(fileLimit()))
 	l.EnrolAttempts = cmp.Or(l.EnrolAttempts, DefaultEnrolAttempts)
 	l.EnrolAttemptsPerAddress = cmp.Or(l.EnrolAttemptsPerAddress, DefaultEnrolPerAddress)
 	l.AuthTimeout = cmp.Or(l.AuthTimeout, DefaultAuthTimeout)

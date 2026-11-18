@@ -463,7 +463,12 @@ same file.
   request over 2 s in the same runs.
 - **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
   them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
-- **File descriptors**: the connection limit defaults to 1024, or half the process's limit if that is lower.
+- **File descriptors**: the connection limit defaults to 1024, or half the process's limit if that is lower. Each live
+  consumer lease also holds one descriptor (the relay holds the consumer's lock file open while the lease lives),
+  and `limits.leases` bounds the leases in all: 1024, or a quarter of the process's limit if that is lower. A take
+  over it is 503 `busy` with `Retry-After: 1`; renewing a lease is not refused. The rest of the descriptors are for
+  the logs' segments, checkpoints and consumer files. On a host where the process's limit is low, or where more
+  than 1024 consumers are held at once, raise `LimitNOFILE` together with `limits.conns` or `limits.leases`.
 
 ### What the relay remembers about a stream
 

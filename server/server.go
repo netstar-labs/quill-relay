@@ -146,6 +146,7 @@ type Server struct {
 	quitNow      context.CancelFunc
 	budget       logbudget.Budget
 	connsRefused atomic.Uint64
+	liveLeases   atomic.Int64 // consumer leases held, in all: one descriptor each (limits.leases)
 
 	lim    atomic.Pointer[Limits]
 	tmu    sync.RWMutex // the topics map; a topic has its own locks

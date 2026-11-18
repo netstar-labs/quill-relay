@@ -148,6 +148,7 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | Records per request | 64 Ki (65,536) |
 | Concurrent requests | 256 global (decision 86), 8 per principal |
 | Connections | 1024, or half of `RLIMIT_NOFILE` if lower; 128 from one source address (decision 70) |
+| Leases | 64 per principal and topic (429 `principal_busy`); 1024 in all, or a quarter of `RLIMIT_NOFILE` if lower, since each live lease holds a descriptor (`limits.leases`; a take over it is 503 `busy`) |
 | A connection with no authenticated request | closed after 20 s (decision 70) |
 | Enrolment attempts | 5 a minute from one source address, 60 a minute in all (decision 71) |
 | Key rotations | 6 a minute from one principal; the seventh is 429 `rate_limited` with `Retry-After` (decision 83, F31) |
