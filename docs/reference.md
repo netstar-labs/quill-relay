@@ -259,6 +259,7 @@ A record is printed as its central sequence, the time the relay stored it, its p
 digits of its stream ID with its stream sequence, and its payload, quoted; a payload that is not UTF-8 is
 `b64:` and base64. With `-json` it is one object per line, in ASCII, with the fields `seq`, `at`, `time`, `len`,
 `principal`, `stream`, `stream_seq`, `source_at` and exactly one of `payload` and `payload_b64`.
+What else a relay says that a command prints (topic and consumer names, the principal that `enrol` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, and bytes that are not UTF-8 as `\x` and `\u` escapes: a relay cannot send the operator's terminal a command.
 
 ## quill-ship
 

@@ -181,12 +181,51 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			fmt.Fprintln(stderr, "usage: "+synopsis(v))
 			return exitUsage
 		default:
-			fmt.Fprintf(stderr, "quill-relay %s: %v\n", name, err)
+			fmt.Fprintf(stderr, "quill-relay %s: %s\n", name, printableLines(err.Error()))
 			return exitError
 		}
 	}
 	usage(stderr)
 	return exitUsage
+}
+
+// printable is s as it may be written to a terminal when a relay chose it: a
+// topic or consumer name, the principal enrol reports, the code and text of a
+// refusal. Every character that strconv.IsGraphic rejects (controls, DEL, format
+// characters such as U+202E, line and paragraph separators) is written as a Go
+// escape, and so is each byte that is not UTF-8, so that a relay cannot send the
+// operator's terminal a command. Printable text, non-ASCII included, is kept, and
+// a string with nothing to escape is returned as it is.
+func printable(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool { return r == utf8.RuneError || !strconv.IsGraphic(r) }) < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case !strconv.IsGraphic(r):
+			q := strconv.QuoteRuneToASCII(r)
+			b.WriteString(q[1 : len(q)-1])
+		default:
+			b.WriteString(s[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// printableLines is printable for text of several lines, an error built with
+// errors.Join: the newlines between the lines stay, so that a refusal that is
+// several lines is still printed as several, and each line is escaped on its own.
+func printableLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = printable(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // flagError is a flag the command line gave wrongly: an unknown flag, a flag
@@ -315,7 +354,7 @@ func topics(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	defer c.Close()
 	names, err := c.Topics()
 	for _, name := range names {
-		fmt.Fprintln(stdout, name)
+		fmt.Fprintln(stdout, printable(name))
 	}
 	return err
 }
@@ -698,7 +737,7 @@ func consumers(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, 
 
 // consumerLine is the line consumers prints for one consumer: scripts read it.
 func consumerLine(ci client.ConsumerInfo) string {
-	line := fmt.Sprintf("%s offset %d lag %d", ci.Name, ci.Offset, ci.Lag)
+	line := fmt.Sprintf("%s offset %d lag %d", printable(ci.Name), ci.Offset, ci.Lag)
 	for _, mark := range []struct {
 		on   bool
 		text string
@@ -811,6 +850,7 @@ arguments are wrong; `+"`quill-ship run`"+` exits 3 for an edge log that was res
 	fmt.Fprint(w, `A record is printed as its central sequence, the time the relay stored it, its principal, the first eight
 digits of its stream ID with its stream sequence, and its payload, quoted; a payload that is not UTF-8 is
 `+"`b64:`"+` and base64. With `+"`-json`"+` it is one object per line, in ASCII, with the fields `+"`seq`, `at`, `time`, `len`,\n`principal`, `stream`, `stream_seq`, `source_at`"+` and exactly one of `+"`payload` and `payload_b64`"+`.
+What else a relay says that a command prints (topic and consumer names, the principal that `+"`enrol`"+` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, and bytes that are not UTF-8 as `+"`\\x`"+` and `+"`\\u`"+` escapes: a relay cannot send the operator's terminal a command.
 
 ## quill-ship
 
@@ -910,7 +950,7 @@ func enrol(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.Reader
 	if principal == "" {
 		principal = "(the relay's answer was lost; the key is enrolled)"
 	}
-	fmt.Fprintf(stdout, "enrolled as %s; the key file is %s\n", principal, *out)
+	fmt.Fprintf(stdout, "enrolled as %s; the key file is %s\n", printable(principal), *out)
 	return nil
 }
 
