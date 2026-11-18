@@ -248,14 +248,21 @@ func TestCheckpointRefusals(t *testing.T) {
 	}
 }
 
-// allocated reports the bytes f allocates.
+// allocated reports the fewest bytes f allocates in any of several runs. TotalAlloc counts the whole
+// process, so a goroutine that is not f (the runtime's, the race detector's, the test framework's)
+// adds to one run now and then; a decoder that allocates from a declared count does it in every run,
+// so the smallest is the decoder's own.
 func allocated(f func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	f()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
+	least := ^uint64(0)
+	for range 9 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		f()
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least
 }
 
 // T2 (G9): a decoder never allocates from a count or a length it read. Each
