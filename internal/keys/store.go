@@ -181,7 +181,7 @@ func (s *Store) load() *snapshot {
 }
 
 func (sn *snapshot) read(path string) error {
-	f, err := os.Open(path)
+	f, err := codec.OpenFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if sn.seen {
 			// The file was there and is gone, as when its volume is unmounted or a
@@ -197,6 +197,11 @@ func (sn *snapshot) read(path string) error {
 	sn.file, sn.seen = f, true
 	if sn.info, err = f.Stat(); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	// The mode is tested on the opened file: a FIFO, which OpenFile did not wait
+	// on, is no bindings file, and reading it would wait for a writer.
+	if !sn.info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s has mode %v: it must be a regular file", ErrUnavailable, path, sn.info.Mode())
 	}
 	b, err := codec.ReadLimited(f, codec.MaxFile)
 	if err == nil {
