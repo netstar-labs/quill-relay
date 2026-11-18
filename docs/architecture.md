@@ -147,7 +147,7 @@ next request, which is what makes revocation immediate with no signal.
 Everything a client can make the relay hold has a limit and a documented refusal: the size of a request and
 the records in it, requests in flight per principal and in all, connections in all and per address, the time
 a connection may stay unauthenticated, the wait of a read and the number of reads waiting, streams per
-principal, leases, consumer names per topic, keys per principal, enrolment attempts per minute. The requests in flight and the size of a body are
+principal, leases, consumer names per topic and per principal's consume scope, keys per principal, enrolment attempts per minute. The requests in flight and the size of a body are
 checked before the body is read, and the number of records in it after. Refusals are logged at most once a minute per principal and kind.
 
 ## What is not here, on purpose

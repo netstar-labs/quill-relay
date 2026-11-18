@@ -329,7 +329,11 @@ for rec, err := range cons.Follow(ctx) {
   consumer's protection ends with it, so deleting a protected consumer, one named in `protected_consumers`, or one
   whose file the relay cannot read is 403 `forbidden` without `protect`), and neither route is allowed
   while the consumer is leased. A deleted consumer's name still counts toward the topic's limit of consumer
-  names until you remove its lock file from the topic's `consumers` directory on the relay host.
+  names until you remove its lock file from the topic's `consumers` directory on the relay host. A principal's
+  `consume` grant has a limit of its own, `limits.consumers_per_principal` (256): once the grant covers that many
+  names on the topic, deleted ones included and whoever made them, a new name is 503 `consumers_full` for that
+  principal only. A grant of `*` is exempt and bounded by the topic's limit only, and principals whose grants
+  overlap share a count.
 - **Consumers are at-least-once.** A commit survives the relay being killed; after the relay's host loses
   power it may roll back, never forward.
 - A consumer is an ordinary quill consumer file in the topic's log. A **protected** consumer holds retention

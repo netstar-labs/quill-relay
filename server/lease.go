@@ -101,11 +101,14 @@ const (
 	lockSuffix   = ".lock"
 )
 
-// roomForLocked refuses a name that the topic has not seen once it is at its bound on consumer
-// names (limits.consumers_per_topic). A name counts while either of its files is there, and quill
-// leaves the lock file of a deleted consumer, so deleting does not make room. The caller holds
+// roomForLocked refuses a name that the topic has not seen once the topic is at its bound on
+// consumer names (limits.consumers_per_topic), or once the principal is at its own bound on the
+// names its consume grant covers (limits.consumers_per_principal). A name counts while either of
+// its files is there, and quill leaves the lock file of a deleted consumer, so deleting does not
+// make room. A principal's count is of the names it may use, whoever made them: the relay records
+// no creator. A grant that covers every name is bounded by the topic only. The caller holds
 // t.lmu, which covers every creation of a consumer through the relay.
-func (t *topic) roomForLocked(name string) error {
+func (t *topic) roomForLocked(principal, name string) error {
 	entries, err := os.ReadDir(filepath.Join(t.cfg.Dir, consumersDir))
 	if err != nil {
 		return err
@@ -120,10 +123,29 @@ func (t *topic) roomForLocked(name string) error {
 	if _, ok := names[name]; ok {
 		return nil
 	}
-	if limit := t.s.limits().ConsumersPerTopic; len(names) >= limit {
-		full := refuse(http.StatusServiceUnavailable, wire.CodeConsumersFull, "the topic is at its limit of %d consumer names", limit)
-		full.retry = retryConsumersFull
-		return full
+	lim := t.s.limits()
+	full := func(format string, limit int) error {
+		r := refuse(http.StatusServiceUnavailable, wire.CodeConsumersFull, format, limit)
+		r.retry = retryConsumersFull
+		return r
+	}
+	if len(names) >= lim.ConsumersPerTopic {
+		return full("the topic is at its limit of %d consumer names", lim.ConsumersPerTopic)
+	}
+	may := func(n string) bool {
+		return t.s.cfg.Authorizer.Authorize(Access{Principal: principal, Topic: t.name, Op: OpConsume, Consumer: n})
+	}
+	if may("") { // only a grant of "*" matches the empty name
+		return nil
+	}
+	mine := 0
+	for n := range names {
+		if may(n) {
+			mine++
+		}
+	}
+	if mine >= lim.ConsumersPerPrincipal {
+		return full("this principal is at its limit of %d consumer names on the topic", lim.ConsumersPerPrincipal)
 	}
 	return nil
 }
@@ -211,7 +233,7 @@ func (s *Server) handleLease(c *call) error {
 	if mine >= lim.LeasesPerPrincipal {
 		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", lim.LeasesPerPrincipal)
 	}
-	if err := t.roomForLocked(name); err != nil {
+	if err := t.roomForLocked(c.principal, name); err != nil {
 		return err
 	}
 	consumer, err := log.Consumer(name, opts)
@@ -287,7 +309,7 @@ func leaseHeld(l *lease) *refusal {
 // not there, protected if asked, without taking its lease.
 func (s *Server) handleRegister(c *call) error {
 	return s.unleased(c, true, func(t *topic, log topicLog, name string, protect bool) error {
-		if err := t.roomForLocked(name); err != nil {
+		if err := t.roomForLocked(c.principal, name); err != nil {
 			return err
 		}
 		opts := quill.ConsumerOptions{}

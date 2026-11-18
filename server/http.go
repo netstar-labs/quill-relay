@@ -60,6 +60,9 @@ type Limits struct {
 	Lease               time.Duration // how long a consumer lease lasts after the last request under it (30 s)
 	LeasesPerPrincipal  int           // leases one principal holds on one topic (64); over it is 429
 	ConsumersPerTopic   int           // consumer names on one topic, deleted ones included (1024); a new name over it is 503
+	// ConsumersPerPrincipal is the consumer names on one topic inside one principal's consume grant, deleted ones included,
+	// whoever made them (256); a new name over it is 503. A grant that covers every name is exempt.
+	ConsumersPerPrincipal int
 
 	HeaderTimeout time.Duration // to read a request's headers (10 s)
 	ReadTimeout   time.Duration // to read a whole request (2 min)
@@ -69,28 +72,29 @@ type Limits struct {
 
 // The defaults of Limits.
 const (
-	DefaultBodyBytes           = 4 << 20
-	DefaultRecords             = 1 << 20
-	DefaultConcurrent          = 256
-	DefaultPerPrincipal        = 8
-	DefaultSlotWait            = 250 * time.Millisecond
-	DefaultConns               = 1024
-	DefaultConnsPerAddress     = 128
-	DefaultAuthTimeout         = 20 * time.Second
-	DefaultEnrolAttempts       = 60
-	DefaultEnrolPerAddress     = 5
-	DefaultReadRecords         = 10_000
-	DefaultReadBytes           = 4 << 20
-	DefaultWait                = 30 * time.Second
-	DefaultWaiting             = 256
-	DefaultWaitingPerPrincipal = 16
-	DefaultLease               = 30 * time.Second
-	DefaultLeasesPerPrincipal  = 64
-	DefaultConsumersPerTopic   = 1024
-	DefaultHeaderTimeout       = 10 * time.Second
-	DefaultReadTimeout         = 2 * time.Minute
-	DefaultWriteTimeout        = 2*time.Minute + 30*time.Second
-	DefaultIdleTimeout         = 5 * time.Minute
+	DefaultBodyBytes             = 4 << 20
+	DefaultRecords               = 1 << 20
+	DefaultConcurrent            = 256
+	DefaultPerPrincipal          = 8
+	DefaultSlotWait              = 250 * time.Millisecond
+	DefaultConns                 = 1024
+	DefaultConnsPerAddress       = 128
+	DefaultAuthTimeout           = 20 * time.Second
+	DefaultEnrolAttempts         = 60
+	DefaultEnrolPerAddress       = 5
+	DefaultReadRecords           = 10_000
+	DefaultReadBytes             = 4 << 20
+	DefaultWait                  = 30 * time.Second
+	DefaultWaiting               = 256
+	DefaultWaitingPerPrincipal   = 16
+	DefaultLease                 = 30 * time.Second
+	DefaultLeasesPerPrincipal    = 64
+	DefaultConsumersPerTopic     = 1024
+	DefaultConsumersPerPrincipal = 256
+	DefaultHeaderTimeout         = 10 * time.Second
+	DefaultReadTimeout           = 2 * time.Minute
+	DefaultWriteTimeout          = 2*time.Minute + 30*time.Second
+	DefaultIdleTimeout           = 5 * time.Minute
 )
 
 // What Retry-After says for each 503, in seconds.
@@ -105,7 +109,7 @@ func (l *Limits) withDefaults() error {
 	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.SlotWait < 0 || l.Conns < 0 ||
 		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
 		l.ConnsPerAddress < 0 || l.AuthTimeout < 0 || l.EnrolAttempts < 0 || l.EnrolAttemptsPerAddress < 0 ||
-		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.ConsumersPerTopic < 0 {
+		l.ReadRecords < 0 || l.ReadBytes < 0 || l.Wait < 0 || l.Waiting < 0 || l.WaitingPerPrincipal < 0 || l.Lease < 0 || l.LeasesPerPrincipal < 0 || l.ConsumersPerTopic < 0 || l.ConsumersPerPrincipal < 0 {
 		return fmt.Errorf("%w: a limit is negative", ErrConfig)
 	}
 	l.BodyBytes = cmp.Or(l.BodyBytes, DefaultBodyBytes)
@@ -124,6 +128,7 @@ func (l *Limits) withDefaults() error {
 	l.WaitingPerPrincipal = cmp.Or(l.WaitingPerPrincipal, DefaultWaitingPerPrincipal)
 	l.LeasesPerPrincipal = cmp.Or(l.LeasesPerPrincipal, DefaultLeasesPerPrincipal)
 	l.ConsumersPerTopic = cmp.Or(l.ConsumersPerTopic, DefaultConsumersPerTopic)
+	l.ConsumersPerPrincipal = cmp.Or(l.ConsumersPerPrincipal, DefaultConsumersPerPrincipal)
 	l.Wait = cmp.Or(l.Wait, DefaultWait)
 	l.Lease = cmp.Or(l.Lease, DefaultLease)
 	l.HeaderTimeout = cmp.Or(l.HeaderTimeout, DefaultHeaderTimeout)

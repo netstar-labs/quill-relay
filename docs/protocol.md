@@ -268,7 +268,9 @@ as for a lease). A consumer
 is also created by its first lease, so register is rarely needed; delete is the only way to retire a consumer
 from a remote client. A deleted consumer's name still counts toward the topic's limit of consumer names (503
 `consumers_full`, below) until the operator removes its lock file from the topic's `consumers` directory on the
-relay host.
+relay host. A new name is also refused with `consumers_full` when the caller's `consume` grant already covers
+`limits.consumers_per_principal` names on the topic (256 by default), deleted ones included and whoever made them;
+a grant of `*` is bounded by the topic's limit only.
 
 | Refusal | When |
 |---|---|
@@ -573,7 +575,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
 | 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings (or they were read and are gone), or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
-| 503 | `consumers_full` | The topic is at its limit of consumer names, and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
+| 503 | `consumers_full` | The topic is at its limit of consumer names, or the caller's `consume` grant already covers its limit of them (`limits.consumers_per_principal`; a grant of `*` is exempt), and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
 | 503 | `reopening` | The topic's log is being reopened after a failure, or a read that was waiting found it failed or closed. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
 
 Every 503 carries `Retry-After`. A client honours it as whole seconds and as an HTTP-date, and need not wait
@@ -679,3 +681,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-18 | Text only, no byte changed (owner's approval of A6-17): a rotation secret redeemed at `POST /v1/enrol` while the key it would retire is already retiring is 403 `enrol_refused` and is not spent, as it already was for a key that had expired; a code and status already in the table |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A3-1): a caller with no principal, which reaches only `POST /v1/enrol`, is no longer bound by `limits.per_principal`, which all such callers shared; the enrolment rate limits and the relay's own limit bound them, so `POST /v1/enrol` no longer answers 429 `principal_busy`; a code and status already in the table |
 | 2026-11-18 | Text only, no byte changed (owner's approval of A3-4): `DELETE …/consumers/{name}` of a protected consumer, or one whose file the relay cannot read, needs the `protect` grant as well as `consume` and is 403 `forbidden` without it (before, `consume` alone deleted it and its protection ended); a code and status already in the table. Deleting an unprotected consumer is as it was |
+| 2026-11-18 | Text only, no byte changed (owner's approval of A3-5): 503 `consumers_full` is also answered to a new consumer name, by register or lease, when the caller's `consume` grant already covers `limits.consumers_per_principal` names on the topic (256 by default; deleted names included); a grant of `*` is exempt and bounded by the topic's limit only. A code and status already in the table; its `Retry-After` is as it was |
