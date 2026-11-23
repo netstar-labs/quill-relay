@@ -4,6 +4,7 @@
 package config
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/netstar-labs/quill"
@@ -246,8 +246,14 @@ func Fields() []Field {
 // goroutine and never blocks its caller: when more than buffer records are
 // waiting, a record is dropped and counted. quill calls its logger with the
 // log's lock held, so a logger that could block, on a full pipe for one,
-// would stop every append (quill.Config.Logger). The dropped count is logged
-// when records flow again. Records are written until ctx ends.
+// would stop every append (quill.Config.Logger). A record at Warn or above is
+// the one an operator must not lose, so with the queue full it is kept and the
+// oldest queued record of the lowest level below Warn is dropped in its place;
+// a Warn or an Error is dropped only when everything queued is Warn or above.
+// When records flow again the drops are logged at Warn, with the count at each
+// level (dropped_debug, dropped_info, dropped_warn, dropped_error), their total
+// (dropped) and the time since the first of them (window). Records are written
+// until ctx ends.
 //
 // The function it returns is for the end of the program: it writes the
 // records still waiting and the dropped count not yet said, then stops the
@@ -255,33 +261,40 @@ func Fields() []Field {
 // does not hold the program. Without it the tail of the queue is lost when
 // the program exits. It may be called more than once.
 func Async(ctx context.Context, next *slog.Logger, buffer int) (*slog.Logger, func(timeout time.Duration)) {
-	h := &asyncHandler{next: next.Handler(), queue: make(chan queued, buffer), dropped: new(atomic.Uint64)}
+	st := &asyncState{max: buffer, queue: list.New(), wake: make(chan struct{}, 1)}
+	h := &asyncHandler{next: next.Handler(), st: st}
 	stop, done := make(chan struct{}), make(chan struct{})
 	reportDropped := func() {
-		if n := h.dropped.Swap(0); n > 0 {
-			next.Warn("log records dropped: the log's output was not keeping up", "dropped", n)
+		d, window := st.takeDropped()
+		if d.total() == 0 {
+			return
 		}
+		next.Warn("log records dropped: the log's output was not keeping up",
+			"dropped", d.total(), "dropped_debug", d[levelDebug], "dropped_info", d[levelInfo],
+			"dropped_warn", d[levelWarn], "dropped_error", d[levelError], "window", window)
+	}
+	write := func(q *queued) {
+		reportDropped()
+		q.h.Handle(ctx, q.r)
 	}
 	go func() {
 		defer close(done)
-		for {
+		for ctx.Err() == nil {
+			if q := st.pop(); q != nil {
+				write(q)
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-stop:
-				for {
-					select {
-					case q := <-h.queue:
-						reportDropped()
-						q.h.Handle(ctx, q.r)
-					default:
-						reportDropped()
-						return
-					}
+				// Everything queued before flush was called is in the queue by now.
+				for q := st.pop(); q != nil; q = st.pop() {
+					write(q)
 				}
-			case q := <-h.queue:
 				reportDropped()
-				q.h.Handle(ctx, q.r)
+				return
+			case <-st.wake:
 			}
 		}
 	}()
@@ -303,27 +316,114 @@ type queued struct {
 	r slog.Record
 }
 
+// The levels a drop is counted at: the ones slog names, with anything between
+// them counted at the one below it.
+const (
+	levelDebug = iota
+	levelInfo
+	levelWarn
+	levelError
+)
+
+func levelIndex(l slog.Level) int {
+	switch {
+	case l >= slog.LevelError:
+		return levelError
+	case l >= slog.LevelWarn:
+		return levelWarn
+	case l >= slog.LevelInfo:
+		return levelInfo
+	}
+	return levelDebug
+}
+
+type dropCount [4]uint64
+
+func (d dropCount) total() uint64 { return d[0] + d[1] + d[2] + d[3] }
+
+// asyncState is the queue and the drop counts, shared by a handler and every
+// handler made from it with WithAttrs or WithGroup.
+type asyncState struct {
+	max   int
+	wake  chan struct{} // holds a signal when the queue may have a record; capacity one
+	mu    sync.Mutex
+	queue *list.List // of *queued, oldest first
+	drops dropCount
+	first time.Time // the first drop not yet said
+}
+
+// push queues q, or drops a record, and counts what it dropped.
+func (s *asyncState) push(q *queued) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.queue.Len() >= s.max {
+		victim := q
+		var evict *list.Element
+		if q.r.Level >= slog.LevelWarn {
+			low := levelWarn
+			for e := s.queue.Front(); e != nil; e = e.Next() {
+				if l := levelIndex(e.Value.(*queued).r.Level); l < low {
+					low, evict = l, e
+				}
+			}
+		}
+		if evict != nil {
+			victim = s.queue.Remove(evict).(*queued)
+		}
+		if s.first.IsZero() {
+			s.first = time.Now()
+		}
+		s.drops[levelIndex(victim.r.Level)]++
+		if victim == q {
+			return
+		}
+	}
+	s.queue.PushBack(q)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pop returns the oldest queued record, or nil.
+func (s *asyncState) pop() *queued {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.queue.Front(); e != nil {
+		return s.queue.Remove(e).(*queued)
+	}
+	return nil
+}
+
+// takeDropped returns the drops not yet said and the time since the first of
+// them, and starts a new count.
+func (s *asyncState) takeDropped() (dropCount, time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, first := s.drops, s.first
+	s.drops, s.first = dropCount{}, time.Time{}
+	if d.total() == 0 {
+		return d, 0
+	}
+	return d, time.Since(first).Round(time.Millisecond)
+}
+
 type asyncHandler struct {
-	next    slog.Handler
-	queue   chan queued
-	dropped *atomic.Uint64
+	next slog.Handler
+	st   *asyncState
 }
 
 func (h *asyncHandler) Enabled(ctx context.Context, l slog.Level) bool { return h.next.Enabled(ctx, l) }
 
 func (h *asyncHandler) Handle(_ context.Context, r slog.Record) error {
-	select {
-	case h.queue <- queued{h.next, r.Clone()}:
-	default:
-		h.dropped.Add(1)
-	}
+	h.st.push(&queued{h.next, r.Clone()})
 	return nil
 }
 
 func (h *asyncHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &asyncHandler{next: h.next.WithAttrs(attrs), queue: h.queue, dropped: h.dropped}
+	return &asyncHandler{next: h.next.WithAttrs(attrs), st: h.st}
 }
 
 func (h *asyncHandler) WithGroup(name string) slog.Handler {
-	return &asyncHandler{next: h.next.WithGroup(name), queue: h.queue, dropped: h.dropped}
+	return &asyncHandler{next: h.next.WithGroup(name), st: h.st}
 }

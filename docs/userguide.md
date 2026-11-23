@@ -430,6 +430,11 @@ same file.
   so does a request whose client gave up while it waited (`request abandoned`), once per principal a minute, with its `addr`.
   A line that carries text a peer chose, such as a handshake failure that quotes its certificate, is cut at 1 KiB
   and ends `...(cut)`; so is the text of an error the client library returns for a relay that could not be reached.
+- quill's own log lines pass through a queue of 1024 that never blocks an append. If the log's output stalls and
+  the queue fills, a Warn or Error line is kept and the oldest queued Debug or Info line is dropped for it; a Warn
+  or Error is dropped only when the queue holds nothing lower. When the output moves again one Warn line says what
+  was dropped: `dropped` (the total), `dropped_debug`, `dropped_info`, `dropped_warn`, `dropped_error`, and
+  `window`, the time from the first drop to the line.
 - Any quill tool works on a topic's directory: it is an ordinary log.
 
 ### Sizing

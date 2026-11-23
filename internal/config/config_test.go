@@ -254,7 +254,8 @@ func TestTheLoggerGivenToQuillNeverBlocks(t *testing.T) {
 	}
 	close(sink.release)
 	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(sink.String(), "log records dropped") {
+	// The writer may say the count before or after the first record it took.
+	for out := sink.String(); !strings.Contains(out, "log records dropped") || !strings.Contains(out, "g.n=0"); out = sink.String() {
 		if time.Now().After(deadline) {
 			t.Fatalf("the dropped records were not reported:\n%s", sink.String())
 		}
@@ -296,6 +297,141 @@ func TestAsyncFlushWritesTheQueueAndTheDroppedCount(t *testing.T) {
 		t.Fatalf("%d sent: %d written and %d counted as dropped:\n%s", sent, written, dropped, out)
 	}
 }
+
+// held is a log sink whose first write signals that the writer is in it, and
+// then blocks until release, so that a test knows the queue is behind a stuck
+// write and not one record short.
+type held struct {
+	stuck
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (s *held) Write(p []byte) (int, error) {
+	s.once.Do(func() { close(s.entered) })
+	return s.stuck.Write(p)
+}
+
+// summary returns the attributes of the one line that says what was dropped.
+func summary(t *testing.T, out string) map[string]string {
+	t.Helper()
+	var found map[string]string
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, "log records dropped") {
+			continue
+		}
+		if found != nil {
+			t.Fatalf("more than one dropped line:\n%s", out)
+		}
+		found = map[string]string{}
+		for _, f := range strings.Fields(line) {
+			if k, v, ok := strings.Cut(f, "="); ok {
+				found[k] = v
+			}
+		}
+	}
+	if found == nil {
+		t.Fatalf("no dropped line:\n%s", out)
+	}
+	return found
+}
+
+// With the queue full, a Warn or an Error is what the operator needs most
+// (quill says a consumer lost records at Warn): it is kept and a queued Info
+// or Debug record is evicted for it. The dropped line says how many were lost
+// at each level, and over what time.
+func TestAsyncKeepsWarnAndErrorAndEvictsInfoFirst(t *testing.T) {
+	sink := &held{stuck: stuck{release: make(chan struct{})}, entered: make(chan struct{})}
+	logger, flush := Async(context.Background(), slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelDebug})), 4)
+	logger.Info("in-flight")
+	<-sink.entered
+	logger.Debug("queued-debug")
+	for i := range 3 {
+		logger.Info("queued-info", "n", i)
+	}
+	logger.Warn("loss-notice")   // evicts the Debug
+	logger.Error("log-failed")   // evicts the oldest Info
+	logger.Info("late-info")     // nothing lower to evict: dropped
+	logger.Warn("loss-notice-2") // evicts an Info
+	logger.Warn("loss-notice-3") // evicts the last Info
+	logger.Warn("loss-notice-4") // only Warn and Error are queued: dropped
+	logger.Info("late-info-2")
+	close(sink.release)
+	flush(10 * time.Second)
+	out := sink.String()
+	for _, want := range []string{"in-flight", "loss-notice", "log-failed", "loss-notice-2", "loss-notice-3"} {
+		if !strings.Contains(out, "msg="+want+"\n") {
+			t.Errorf("%q was not written:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "loss-notice-4") {
+		t.Errorf("a Warn was kept over the queued Warn and Error records:\n%s", out)
+	}
+	got := summary(t, out)
+	want := map[string]string{"dropped": "7", "dropped_debug": "1", "dropped_info": "5", "dropped_warn": "1", "dropped_error": "0"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s=%q, want %q\n%s", k, got[k], v, out)
+		}
+	}
+	if got["window"] == "" {
+		t.Errorf("the dropped line has no window:\n%s", out)
+	}
+}
+
+// Concurrent callers, at every level, lose nothing unaccounted for: each
+// record is written or counted at its level.
+func TestAsyncCountsEveryRecordUnderConcurrentCallers(t *testing.T) {
+	var mu sync.Mutex
+	var out bytes.Buffer
+	sink := writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		time.Sleep(10 * time.Microsecond) // slow enough that the queue fills
+		return out.Write(p)
+	})
+	logger, flush := Async(context.Background(), slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelDebug})), 8)
+	const callers, each = 8, 200
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				logger.Debug("rec-debug")
+				logger.Info("rec-info")
+				logger.Warn("rec-warn")
+				logger.Error("rec-error")
+			}
+		}()
+	}
+	wg.Wait()
+	flush(10 * time.Second)
+	mu.Lock()
+	text := out.String()
+	mu.Unlock()
+	counted := map[string]int{}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "log records dropped") {
+			for _, f := range strings.Fields(line) {
+				if k, v, ok := strings.Cut(f, "="); ok && strings.HasPrefix(k, "dropped_") {
+					n, _ := strconv.Atoi(v)
+					counted[strings.TrimPrefix(k, "dropped_")] += n
+				}
+			}
+		}
+	}
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		written := strings.Count(text, "msg=rec-"+level+"\n")
+		if written+counted[level] != callers*each {
+			t.Errorf("%s: %d written and %d counted, want %d in all", level, written, counted[level], callers*each)
+		}
+	}
+}
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // A stuck output must not hold the program: flush gives up after its timeout.
 func TestAsyncFlushIsBounded(t *testing.T) {
