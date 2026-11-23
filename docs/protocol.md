@@ -359,7 +359,7 @@ token = "qre1_" | base64url( pin(32) | secret(32) | addr )      no padding
 | `secret` | 32 random bytes. The relay stores only their SHA-256 |
 | `addr` | Where the relay is reached: `host:port`, the host an IP address or a name of letters, digits, dots and hyphens, the port 1 to 65535 with no leading zero |
 
-A token is at most 1024 characters. A client that is given a token whose prefix is `qre<N>_` for a version `N` other than 1 refuses it
+A token is at most 1024 characters. A client that is given a token whose prefix is `qre<N>_`, with `N` one to four digits, no leading zero and not 1, refuses it
 with `not an enrolment token: version N, want 1`, as it refuses a key file of another version; any other string that is not a token is
 refused with `not an enrolment token`. The token for pin `01 02 … 20`, secret `a0 a1 … bf` and address
 `relay.example:7443` is
