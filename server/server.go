@@ -487,8 +487,14 @@ func (s *Server) Close() error {
 	s.quitNow()
 	// Requests in flight get the drain period to finish; then their connections are cut.
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.drain)
+	expired := false
 	for _, srv := range servers {
 		if err := srv.Shutdown(ctx); err != nil {
+			if !expired && errors.Is(err, context.DeadlineExceeded) {
+				// Counted before the cut: closing the connections ends the handlers.
+				expired = true
+				s.log.Warn("drain expired: the requests still in flight were cut", "drain", s.cfg.drain, "cut", s.slots.held())
+			}
 			srv.Close()
 		}
 	}

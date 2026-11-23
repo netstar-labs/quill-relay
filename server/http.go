@@ -222,6 +222,13 @@ func (s *slots) take(principal string, perPrincipal, total int, what string) *re
 	return nil
 }
 
+// held is how many requests hold a slot now.
+func (s *slots) held() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.total
+}
+
 func (s *slots) release(principal string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
