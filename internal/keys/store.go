@@ -454,10 +454,10 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 		d.Bindings = slices.DeleteFunc(d.Bindings, func(b Binding) bool { return b.Key == key }) // an expired link that this key was
 		t := d.Tokens[at]
 		d.Tokens = slices.Delete(d.Tokens, at, at+1)
-		if t.Retires != nil {
+		if t.Retires != nil { // a key is bound once, and the check above found its binding with no end
+			end := now.Add(s.grace).Unix()
 			for i := range d.Bindings {
-				b := &d.Bindings[i]
-				if end := now.Add(s.grace).Unix(); b.Key == *t.Retires && (b.Expires == 0 || b.Expires > end) {
+				if b := &d.Bindings[i]; b.Key == *t.Retires {
 					b.Expires = end
 				}
 			}
