@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,13 +57,21 @@ type daemon struct {
 
 func (s *site) start() *daemon {
 	s.t.Helper()
-	d := &daemon{t: s.t, log: &keystest.Buffer{}, signals: make(chan os.Signal, 4), exit: make(chan int, 1), done: make(chan struct{})}
+	log := &keystest.Buffer{}
+	return s.startOn(log, log)
+}
+
+// startOn starts the daemon with its standard error going to out. log is where
+// the test reads what out kept.
+func (s *site) startOn(out io.Writer, log *keystest.Buffer) *daemon {
+	s.t.Helper()
+	d := &daemon{t: s.t, log: log, signals: make(chan os.Signal, 4), exit: make(chan int, 1), done: make(chan struct{})}
 	var ctx context.Context
 	ctx, d.stop = context.WithCancel(context.Background())
 	addr := make(chan string, 1)
 	go func() {
 		defer close(d.done)
-		d.exit <- run(ctx, []string{"-config", s.config}, d.log, d.signals, func(a string) { addr <- a })
+		d.exit <- run(ctx, []string{"-config", s.config}, out, d.signals, func(a string) { addr <- a })
 	}()
 	select {
 	case d.addr = <-addr:
