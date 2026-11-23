@@ -824,6 +824,12 @@ func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *consumer == "" || (*next == 0) == (*at == "") {
 		return usageOr(err)
 	}
+	// -next 0 -time T names two targets: a zero given is not a zero absent.
+	named := false
+	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "next" })
+	if named && *at != "" {
+		return errUsage
+	}
 	var when time.Time
 	if *at != "" {
 		var err error

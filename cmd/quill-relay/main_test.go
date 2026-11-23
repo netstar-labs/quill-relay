@@ -812,6 +812,7 @@ func TestTheDataVerbsRefuseWrongArguments(t *testing.T) {
 		"consumers with no topic":     {"consumers", "-identity", identity},
 		"commit with no target":       {"commit", "-identity", identity, "-topic", "t", "-consumer", "c"},
 		"commit with two targets":     {"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-next", "1", "-time", "2026-01-01T00:00:00Z"},
+		"commit with next 0 and time": {"commit", "-identity", identity, "-topic", "t", "-consumer", "c", "-next", "0", "-time", "2026-01-01T00:00:00Z"},
 		"commit with no consumer":     {"commit", "-identity", identity, "-topic", "t", "-next", "1"},
 		"reset with no reason":        {"reset", "-identity", identity, "-topic", "t", "-stream", strings.Repeat("ab", 16), "-to", "1"},
 		"reset with a short stream":   {"reset", "-identity", identity, "-topic", "t", "-stream", "abcd", "-to", "1", "-reason", "x"},
