@@ -260,8 +260,9 @@ then the payload).
   indent, K9 `pins` omitempty, M1 `ID.String` upper-case, B12 `MaxPins`: all 7 killed.
 
 **14. Enrolment token** (`qre1_` and 82 raw bytes: pin 32, secret 32, address).
-- Version: the prefix `qre1_` (`internal/keys/file.go:303-304`). Unknown: any other prefix gives `not an enrolment token`, with the
-  same words as garbage and no mention of a version (`file.go:317-320`; verified; A6-13, held).
+- Version: the prefix `qre1_` (`internal/keys/file.go:303-304`). Unknown: a prefix `qre<N>_` with N of one to four digits, no leading zero and not 1 gives `not an enrolment token: version N, want 1`
+  (`otherVersion` and `ParseToken` in `file.go`; A6-13, applied in 5e9f34e); any other string gives `not an enrolment token`. Before 5e9f34e
+  every other prefix gave the bare words, with no mention of a version, and the line numbers cited then (`file.go:303-304`, `:317-320`) have moved.
 - Silent wrong accept: pin and secret are both 32 bytes, so a swapped order would parse and fail later at the pin check; the
   re-encode check makes the string canonical; the address is validated by `ValidAddr`.
 - Blast radius: one enrolment right, once, for an hour by default. Mixed versions normal: yes (issued by the relay host's CLI,
