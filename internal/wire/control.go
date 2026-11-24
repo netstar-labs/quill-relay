@@ -181,6 +181,14 @@ type StatResponse struct {
 	// does not report it. The answer carries no flag for a reopen under way: a
 	// topic whose log is absent answers 503 reopening, not this.
 	Reopens uint64 `json:"reopens,omitempty"`
+
+	// HolesUnknown says that a read met a gap that Holes does not list, since
+	// the relay opened the topic's log: a segment vanished or was damaged under
+	// the running relay. The log lists its holes when it is opened, so until
+	// the relay restarts Holes, Records and Bytes are out of date, and a hole is
+	// refused 416 gap to every read of it all the same. Omitted when false, and
+	// so on a relay that does not report it.
+	HolesUnknown bool `json:"holes_unknown,omitempty"`
 }
 
 // TopicsResponse answers GET /v1/topics.

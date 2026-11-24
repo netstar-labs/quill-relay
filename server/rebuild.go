@@ -44,6 +44,7 @@ func (t *topic) load() error {
 		return errors.Join(errClosed, log.Close())
 	}
 	t.log, t.logID, t.table, t.tail, t.dirty = log, id, table, head, true
+	t.unknown = false // the new log lists the holes of the directory as it is now
 	t.mu.Unlock()
 	return nil
 }
@@ -54,6 +55,11 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		return nil, id, 0, err
 	}
 	head = st.Head
+	for _, h := range st.Holes {
+		// One line for each hole, at each open of the log: a restart is where a hole
+		// that appeared under a running relay is first listed.
+		t.s.log.Warn("the topic's log has a hole: a read of it is refused 416 gap", "topic", t.name, "from", h.From, "to", h.To)
+	}
 	if !codec.DecodeHex(id[:], log.ID()) {
 		return nil, id, 0, fmt.Errorf("log id %q is not 32 hex digits", log.ID())
 	}

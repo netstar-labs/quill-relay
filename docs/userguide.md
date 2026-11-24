@@ -466,8 +466,11 @@ same file.
   been written) and how many times its log has failed and been reopened (`reopens`, since the relay began serving the
   topic, so a restart starts it at 0: each one was a moment of 503 `reopening` for every request of the topic, and a
   count that keeps rising is a log that keeps failing; the line of a topic whose log is being reopened at that moment
-  has `reopening=true` and no `head`, `first` or `bytes`, since there is no log to ask, and a topic in service has
-  all three). It is
+  has `reopening=true` and no `head`, `first`, `bytes`, `records` or `holes`, since there is no log to ask, and a topic
+  in service has all five: `records` is the retained records with the holes left out, and `holes` the runs of
+  sequences missing from the middle of the log as `from-to`, comma-separated, `none` if there are none) and whether
+  a read has met a gap the log does not list (`holes_unknown`, true from the first read that did, since the log was
+  opened; see `quill-relay stat` below). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -497,6 +500,16 @@ same file.
   log for the pair `topic log failed; reopening` and `topic log reopened`. `stat` cannot show a reopen under way: a
   topic whose log is absent answers 503 `reopening`, which `stat` reports as an error, and the line does not change
   an exit status.
+  A segment of a topic's log that vanishes or is damaged while the relay runs is a hole, and a read of its range
+  is refused 416 `gap`. The log lists its holes when it opens, so until the relay restarts `stat` shows no hole
+  line and the old `records`. The first read that meets such a gap marks the topic (a read of a range wholly below the first retained
+  sequence is retention that expired it, not a hole, and marks nothing), and `stat` adds a line
+  `holes unknown, a read met a gap: …`, printed only then and until the relay restarts (and so the log is opened
+  and lists the holes), when the line is gone and `hole N to M` lines say which; the line does not change an
+  exit status. A relay older than 2026-11-24 says nothing. The relay's log says the range: the Warn `request
+  refused` of a 416 has `kind=gap`, `from` and `to` (the sequences that are gone), one a minute for each
+  principal as any refusal; and a start that finds a hole writes one Warn for each, `the topic's log has a hole: …`,
+  with `topic`, `from` and `to`, each time the topic's log is opened (a restart, and a reopening after a failure).
 - **A gap in a stream is logged when an append records it.** A stream that skips sequences, because its edge
   deleted records before the shipper sent them (the shipper logs the lost range at the edge) or because a direct
   producer lost some, or because the relay forgot the stream and it resumed above sequence 1 (decision 14), is

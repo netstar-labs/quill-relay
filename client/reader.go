@@ -95,6 +95,12 @@ type Stats struct {
 	// a one-second 503 and no lasting error, so this is where it shows. 0 when
 	// it has not, and from a relay that does not report it.
 	Reopens uint64
+	// HolesUnknown is true when a read met a gap that Holes does not list, since
+	// the relay opened the topic's log: a segment vanished or was damaged under
+	// the running relay, and the log lists its holes only when it is opened, so
+	// Holes and Records are out of date until the relay restarts. False when no
+	// read has, and from a relay that does not report it.
+	HolesUnknown bool
 }
 
 // Reader reads one topic by central sequence. Its methods have the shapes of
@@ -303,7 +309,7 @@ func (r *Reader) Stat() (Stats, error) {
 		StaleConsumers: resp.StaleConsumers, DroppedSegments: resp.DroppedSegments,
 		Evicted: resp.Evicted, Expired: resp.Expired,
 		CheckpointFailing: resp.CheckpointFailing, CheckpointAge: time.Duration(resp.CheckpointAge) * time.Second,
-		Reopens: resp.Reopens}
+		Reopens: resp.Reopens, HolesUnknown: resp.HolesUnknown}
 	if resp.LastFlushOK != 0 {
 		st.LastFlushOK = time.Unix(resp.LastFlushOK, 0)
 	}

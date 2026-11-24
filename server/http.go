@@ -608,7 +608,13 @@ func (s *Server) route(methods routes) http.Handler {
 		c.held = &s.slots
 		defer c.release()
 		if err := serve(c); err != nil {
-			s.send(w, r, c.principal, c.named(classify(err)))
+			ref := classify(err)
+			if ref.body.Code == wire.CodeGap {
+				if t := s.topic(c.topic); t != nil {
+					t.noteGap(ref.body.From, ref.body.To)
+				}
+			}
+			s.send(w, r, c.principal, c.named(ref))
 		}
 	})
 }

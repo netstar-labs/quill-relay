@@ -71,6 +71,7 @@ func TestControlBodies(t *testing.T) {
 		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"evicted":4,"expired":2}`:                                              StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, Evicted: 4, Expired: 2},
 		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"checkpoint_failing":true,"checkpoint_age":95}`:                        StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, CheckpointFailing: true, CheckpointAge: 95},
 		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"reopens":3}`:                                                          StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, Reopens: 3},
+		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"holes_unknown":true}`:                                                 StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, HolesUnknown: true},
 		`{"topics":["audit","events"]}`: TopicsResponse{Topics: []string{"audit", "events"}},
 		`{"streams":[{"id":"000102030405060708090a0b0c0d0e0f","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`: StreamsResponse{Streams: []StreamInfo{{
 			ID: "000102030405060708090a0b0c0d0e0f", HWM: 301, LastCentral: 1001, LastSeen: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}}}},

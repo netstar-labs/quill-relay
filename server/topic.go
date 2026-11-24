@@ -64,6 +64,7 @@ type topic struct {
 	tail     uint64         // the last central sequence assigned
 	dirty    bool           // the table changed since the last checkpoint
 	reopens  uint64
+	unknown  bool   // a read met a gap the log's list of holes lacks: set by noteGap, cleared when the log is opened; under mu
 	gaps     uint64 // gaps recorded by appends, since the topic was started; under mu
 	ckAt     int64  // when the checkpoint file was last known to hold the table (streamNow seconds): written, or found with nothing to write; the start of serving until then; under mu
 	ckFail   bool   // the last attempt to write the checkpoint failed; under mu
@@ -468,6 +469,49 @@ func (t *topic) forgotten() (evicted, expired uint64) {
 	return t.table.Evicted, t.table.Expired
 }
 
+// noteGap records that a read met the gap from..to. Quill lists a log's holes
+// once, when it opens the log, so a segment that vanishes or is damaged under
+// the running relay is a 416 to every read of it and in no list: unless the log
+// lists the range already, the topic is marked, and stat says that its holes
+// are unknown until the log is opened again. A range wholly below the log's
+// first retained sequence is retention, not a hole, and marks nothing.
+func (t *topic) noteGap(from, to uint64) {
+	t.mu.Lock()
+	log := t.log
+	t.mu.Unlock()
+	if log == nil {
+		return
+	}
+	st, err := log.Stat()
+	if err != nil {
+		return
+	}
+	if to < st.First {
+		// Wholly below the first retained sequence: retention expired it (quill's
+		// refusal of a read below the first record), which is no hole and no lie of
+		// the list. The first retained sequence only grows, so a gap that was at or
+		// above it when it was met and is below it now was expired meanwhile.
+		return
+	}
+	for _, h := range st.Holes {
+		if h.From <= from && to <= h.To {
+			return
+		}
+	}
+	t.mu.Lock()
+	if t.log == log { // not a log that was replaced meanwhile
+		t.unknown = true
+	}
+	t.mu.Unlock()
+}
+
+// holesUnknown reports whether a read met a gap the log's list of holes lacks.
+func (t *topic) holesUnknown() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.unknown
+}
+
 // reopenCount is how many times the topic's log failed and was taken out of
 // service, since the relay began serving the topic.
 func (t *topic) reopenCount() uint64 {
@@ -483,6 +527,7 @@ func (t *topic) stat() TopicStat {
 	st.DedupIncomplete = t.dedupIncompleteLocked()
 	st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
 	st.Gaps = t.gaps
+	st.HolesUnknown = t.unknown
 	st.CheckpointAge, st.CheckpointFailing = t.checkpointStateLocked()
 	st.Resets = slices.Clone(t.resets)
 	if t.log != nil {

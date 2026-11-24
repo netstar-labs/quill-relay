@@ -776,6 +776,9 @@ func writeStats(w io.Writer, st client.Stats) {
 	if st.Reopens > 0 {
 		fmt.Fprintf(w, "reopens: %d: the log of this topic failed and was reopened, since the relay began serving it; each one refused every request with 503 reopening for a moment\n", st.Reopens)
 	}
+	if st.HolesUnknown {
+		fmt.Fprintf(w, "holes unknown, a read met a gap: a segment of this topic's log was lost or damaged since the relay opened it, so the holes and records above are out of date until the relay restarts; a read of the missing range is refused 416\n")
+	}
 	if st.DroppedSegments > 0 {
 		fmt.Fprintf(w, "dropped segments: %d: deleted while a consumer was still below them, since the relay opened this topic's log\n", st.DroppedSegments)
 	}

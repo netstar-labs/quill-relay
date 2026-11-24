@@ -18,6 +18,7 @@ import (
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/logbudget"
+	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
 // Serve serves the relay's API on ln over TLS 1.3 until Close, and then
@@ -276,6 +277,10 @@ func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 		return
 	}
 	args := []any{"addr", src, "status", r.status, "cause", r.cause}
+	if code == wire.CodeGap {
+		// The range the client was told is gone, which the line did not say.
+		args = append(args, "from", r.body.From, "to", r.body.To)
+	}
 	kind := r.body.Code
 	if r.kind != "" {
 		kind = r.kind

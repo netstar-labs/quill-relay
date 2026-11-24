@@ -92,6 +92,9 @@ func TestStatIsWrittenByHandWrittenLiterals(t *testing.T) {
 		{"log reopened", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, Reopens: 3},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"reopens: 3: the log of this topic failed and was reopened, since the relay began serving it; each one refused every request with 503 reopening for a moment\n"},
+		{"holes unknown", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, HolesUnknown: true},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"holes unknown, a read met a gap: a segment of this topic's log was lost or damaged since the relay opened it, so the holes and records above are out of date until the relay restarts; a read of the missing range is refused 416\n"},
 		{"flush failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, FlushFailing: true, BufferedRecords: 3},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"flush failing: the relay cannot write this topic's log; 3 records are held in memory and are not durable\n"},

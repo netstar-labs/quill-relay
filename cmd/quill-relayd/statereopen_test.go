@@ -53,12 +53,12 @@ func TestTheStateLineOfATopicBeingReopenedLeavesOutWhatTheAbsentLogCannotSay(t *
 			}
 		}
 	}
-	for _, w := range []string{" reopening=true ", " reopens="} {
+	for _, w := range []string{" reopening=true ", " reopens=", " holes_unknown=false "} {
 		if !strings.Contains(lines["stuck"], w) {
 			t.Errorf("the state line of the reopening topic has no %q:\n%s", w, lines["stuck"])
 		}
 	}
-	for _, key := range []string{" head=", " first=", " bytes="} {
+	for _, key := range []string{" head=", " first=", " bytes=", " records=", " holes="} {
 		if strings.Contains(lines["stuck"], key) {
 			t.Errorf("the state line of a topic whose log is absent has %q, a zero standing for the absent log:\n%s", key, lines["stuck"])
 		}
