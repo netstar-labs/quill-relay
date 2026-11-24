@@ -425,6 +425,21 @@ restart.
 
 Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.
 
+The relay says what it holds in its bindings on the `serving` line and on every `reloaded` line: `bound_keys=` is the
+number of keys bound and `pending_tokens=` the number of tokens issued and not yet redeemed (what has expired is not
+counted). The numbers come from the bindings the relay itself answers requests from, as they are on disk at that
+moment; a reload does not read, open or make anything in a root the file now names (the `root` setting changes only at a
+restart). Two lines go with them:
+
+- `no bindings file found: no key is bound and no token is pending`, at Info, when the relay starts or reloads and
+  has never found a bindings file. That is the normal state of a relay that has not enrolled anyone yet. It is also
+  what a relay shows when it is started on the wrong root or after the volume holding `.relay` was lost, and the
+  line cannot tell these apart: if clients were enrolled, check `root` and the volume before enrolling them again.
+- `the bindings cannot be read: every request is answered 503 until they can`, at Warn, with the error, when the file
+  cannot be read or decoded, or was read by the relay and is gone (an unmounted volume, a restore that left it out).
+  The `reloaded` line then carries `bindings_err=` with the error and no counts. This is not a 401: a client is told
+  to retry, and the keys are not known to be unenrolled. Put the file back, or restore the volume.
+
 ### Upgrading and going back
 
 The configuration file is read strictly, and a release can add a field or tighten a rule, so a file written for

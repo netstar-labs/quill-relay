@@ -207,7 +207,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 		s.Close()
 		return fail("listening", err)
 	}
-	logger.Info("serving", "version", version, "addr", ln.Addr().String(), "root", cfg.Root, "topics", len(cfg.Topics), "key", auth.Pin())
+	logger.Info("serving", append([]any{"version", version, "addr", ln.Addr().String(), "root", cfg.Root, "topics", len(cfg.Topics), "key", auth.Pin()}, bindingsState(logger, auth)...)...)
 	served := make(chan error, 1)
 	go func() { served <- s.Serve(ln) }()
 	if serving != nil {
@@ -338,7 +338,28 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 	// topic's lock, which a stuck log call holds: the count is bounded, so that
 	// the line that summarises the reload is written either way.
 	summary[1], summary[3] = !failed, servedTopics(logger, s)
-	logger.Info("reloaded", summary...)
+	logger.Info("reloaded", append(summary, bindingsState(logger, auth)...)...)
+}
+
+// bindingsState says what the relay's own bindings are, as auth reports them,
+// and returns the attributes for the line that summarises a start or a reload:
+// bound_keys and pending_tokens, or bindings_err when they cannot be read. The
+// daemon keeps no second reader: a file that is read and made, or lost, between
+// two of its looks would read as something the relay does not decide.
+//
+// No file found is a legitimate first start, so it is an Info and claims only
+// what was found. Bindings that cannot be read are a guarantee that has
+// stopped (decision 66), so that is a Warn with the error.
+func bindingsState(logger *slog.Logger, auth *server.Keys) []any {
+	found, bound, pending, err := auth.Bindings()
+	switch {
+	case err != nil:
+		logger.Warn("the bindings cannot be read: every request is answered 503 until they can", "err", err)
+		return []any{"bindings_err", err.Error()}
+	case !found:
+		logger.Info("no bindings file found: no key is bound and no token is pending")
+	}
+	return []any{"bound_keys", bound, "pending_tokens", pending}
 }
 
 // servedTopics is the number of topics s serves, or "unknown" when a topic does

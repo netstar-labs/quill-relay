@@ -320,6 +320,32 @@ func (s *Store) List() ([]Binding, []Pending, error) {
 	return bindings, tokens, sn.err
 }
 
+// Status reports what the store holds, as a request would find it now: whether
+// a bindings file was found, how many keys are bound and how many tokens are
+// unredeemed (neither counts what has expired, as List does), and why the
+// bindings cannot be read, if they cannot (ErrUnavailable). A file the store
+// read before and that is gone is an error, not a file that was not found:
+// found is true only when the file was opened. With an error the counts are
+// zero and mean nothing. Status reads the file when it has changed, as a
+// request does, and opens, creates and writes nothing else.
+func (s *Store) Status() (found bool, bound, pending int, err error) {
+	sn, now := s.current(), s.now()
+	if sn.err != nil {
+		return sn.info != nil, 0, 0, sn.err
+	}
+	for _, b := range sn.data.Bindings {
+		if !expired(b.Expires, now) {
+			bound++
+		}
+	}
+	for _, t := range sn.data.Tokens {
+		if !expired(t.Expires, now) {
+			pending++
+		}
+	}
+	return sn.info != nil, bound, pending, nil
+}
+
 // change applies fn to the file's contents under the file lock and writes the
 // result. If fn fails, nothing is written.
 func (s *Store) change(fn func(d *stored, now time.Time) error) error {

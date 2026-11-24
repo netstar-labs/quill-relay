@@ -162,6 +162,21 @@ func (k *Keys) announce(shown *keys.ID) string {
 // Close releases the bindings file.
 func (k *Keys) Close() { k.store.Close() }
 
+// Bindings reports the bindings the relay authenticates against, as the next
+// request would find them: whether a bindings file was found, how many keys
+// are bound and how many tokens are waiting to be redeemed (what has expired
+// is not counted), and why the bindings cannot be read, if they cannot.
+//
+// found is false for a relay that has never seen a bindings file, which starts
+// with nobody enrolled and answers 401 to every key. A file that the relay read
+// and that is gone is not "not found": err is set, every request is answered
+// 503, and bound and pending are zero and mean nothing. Bindings reads the file when it has changed, as a request does,
+// and opens, creates and writes nothing: it is for the operator's log, which
+// must say what the relay itself would decide.
+func (k *Keys) Bindings() (found bool, bound, pending int, err error) {
+	return k.store.Status()
+}
+
 // Pin returns the relay's public key as 64 hex digits: what a client pins.
 func (k *Keys) Pin() string { return k.cur.Load().pin.String() }
 
