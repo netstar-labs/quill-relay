@@ -402,7 +402,7 @@ func logState(logger *slog.Logger, s *server.Server) {
 			staleList = strings.Join(t.Log.StaleConsumers, ",")
 		}
 		logger.Log(ctx, level, "state", "topic", name, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes,
-			"streams", t.Streams, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets),
+			"streams", t.Streams, "evicted", t.Evicted, "expired", t.Expired, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets),
 			"disk_full", t.Log.DiskFull, "flush_failing", t.Log.FlushFailing, "buffered_records", t.Log.BufferedRecords, "last_flush_ok", lastOK,
 			"stale_consumers", staleList, "dropped_segments", t.Log.Dropped)
 	}

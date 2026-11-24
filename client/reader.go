@@ -72,6 +72,15 @@ type Stats struct {
 	// consumer's offset was below them, since it opened the topic's log (a
 	// restart starts it again at 0). 0 from a relay that does not report it.
 	DroppedSegments uint64
+	// Evicted is how many streams the relay dropped to make room for a new
+	// stream of a principal whose table was full, since it opened the topic's
+	// log (a restart starts it again at 0). A retry for one is stored again.
+	// 0 from a relay that does not report it.
+	Evicted uint64
+	// Expired is how many streams the relay dropped as unused for its
+	// stream_ttl, over the same period as Evicted. A retry for one is stored
+	// again. 0 from a relay that does not report it.
+	Expired uint64
 }
 
 // Reader reads one topic by central sequence. Its methods have the shapes of
@@ -277,7 +286,8 @@ func (r *Reader) Stat() (Stats, error) {
 	resp, err := control[wire.StatResponse](r.c, context.Background(), http.MethodGet, r.path("/stat"), nil, "", nil)
 	st := Stats{Head: resp.Head, First: resp.First, Records: resp.Records, Bytes: resp.Bytes, Segments: resp.Segments, DedupIncomplete: resp.DedupIncomplete,
 		FlushFailing: resp.FlushFailing, DiskFull: resp.DiskFull, BufferedRecords: resp.BufferedRecords,
-		StaleConsumers: resp.StaleConsumers, DroppedSegments: resp.DroppedSegments}
+		StaleConsumers: resp.StaleConsumers, DroppedSegments: resp.DroppedSegments,
+		Evicted: resp.Evicted, Expired: resp.Expired}
 	if resp.LastFlushOK != 0 {
 		st.LastFlushOK = time.Unix(resp.LastFlushOK, 0)
 	}

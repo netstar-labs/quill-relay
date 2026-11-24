@@ -312,6 +312,19 @@ func (t *topic) checkpoint() {
 	}
 }
 
+// noteExpired says that a checkpoint forgot streams, which a retry of is stored
+// again and which nothing else in the relay's output accounts for. There is no
+// budget: a checkpoint that expires anything is rare, and each is one line.
+// The caller does not hold t.mu: a stalled log sink must not stop the topic
+// (decision 79).
+func (t *topic) noteExpired(e streams.Expiry) {
+	if e.N == 0 {
+		return
+	}
+	t.s.log.Warn("a checkpoint forgot streams unused for stream_ttl; a retry for one is stored again",
+		"topic", t.name, "expired", e.N, "oldest_idle", time.Duration(e.OldestIdle)*time.Second)
+}
+
 // watch takes the topic's log out of service if quill has failed it with no
 // request in flight: its own maintenance can (a lost lock found by the
 // retention pass), and until something looks, Stat and head would report the
@@ -345,9 +358,10 @@ func (t *topic) checkpointNow() error {
 		return nil
 	}
 	now := t.s.streamNow()
-	ck := t.table.Snapshot(t.logID, t.tail, now, int64(t.s.cfg.StreamTTL/time.Second))
+	ck, expiry := t.table.Snapshot(t.logID, t.tail, now, int64(t.s.cfg.StreamTTL/time.Second))
 	t.dirty = false
 	t.mu.Unlock()
+	t.noteExpired(expiry)
 
 	err := log.Sync(t.s.ctx, ck.CentralSeq)
 	if err == nil {
@@ -373,8 +387,9 @@ func (t *topic) close() error {
 		t.mu.Unlock()
 		return nil
 	}
-	ck := t.table.Snapshot(t.logID, t.tail, t.s.streamNow(), int64(t.s.cfg.StreamTTL/time.Second))
+	ck, expiry := t.table.Snapshot(t.logID, t.tail, t.s.streamNow(), int64(t.s.cfg.StreamTTL/time.Second))
 	t.mu.Unlock()
+	t.noteExpired(expiry)
 	t.dropLeases()
 	if err := log.Close(); err != nil {
 		return err
@@ -405,6 +420,17 @@ func (t *topic) dedupIncompleteLocked() bool {
 	}
 	at := t.table.IncompleteAt
 	return at != 0 && t.s.streamNow()-at < int64(t.s.cfg.StreamTTL/time.Second)
+}
+
+// forgotten is how many streams the table has dropped to make room and as
+// unused for StreamTTL, since the log was last opened.
+func (t *topic) forgotten() (evicted, expired uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.table == nil {
+		return 0, 0
+	}
+	return t.table.Evicted, t.table.Expired
 }
 
 func (t *topic) stat() TopicStat {

@@ -61,7 +61,7 @@ func TestSnapshotOrderMatchesASortOverEveryStream(t *testing.T) {
 	for seed := range uint64(20) {
 		got, want := randomTable(seed, 3_000), randomTable(seed, 3_000)
 		// Half the streams are past the TTL at now = 2,000.
-		a := got.Snapshot([16]byte{1}, 77, 2_000, 500)
+		a, _ := got.Snapshot([16]byte{1}, 77, 2_000, 500)
 		b := snapshotBySorting(want, [16]byte{1}, 77, 2_000, 500)
 		if len(a.Streams) == 0 || len(a.Streams) == 3_000 {
 			t.Fatalf("seed %d: %d streams kept of 3000: the test does not expire a part of them", seed, len(a.Streams))
@@ -75,7 +75,7 @@ func TestSnapshotOrderMatchesASortOverEveryStream(t *testing.T) {
 	}
 	// Everything expired, and an empty table: an empty checkpoint, as before.
 	for _, tab := range []*Table{randomTable(1, 100), New(4, 1)} {
-		if c := tab.Snapshot([16]byte{}, 1, 1_000_000, 1); len(c.Streams) != 0 || tab.Len() != 0 {
+		if c, _ := tab.Snapshot([16]byte{}, 1, 1_000_000, 1); len(c.Streams) != 0 || tab.Len() != 0 {
 			t.Fatalf("%d streams kept, %d in the table", len(c.Streams), tab.Len())
 		}
 	}

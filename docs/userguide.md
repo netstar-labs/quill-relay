@@ -453,7 +453,9 @@ same file.
   log's last successful write, `none` if it has not written) and whether retention is deleting what a consumer has
   not read (`stale_consumers`, the protected consumers whose protection `consumer_ttl` ended at the last pass,
   `none` if there are none, and `dropped_segments`, the segments deleted while a consumer was below them since the
-  relay opened the topic's log: 0 after a restart). It is
+  relay opened the topic's log: 0 after a restart) and how many streams it has forgotten (`evicted`, dropped to make room
+  for a new stream, and `expired`, unused for `stream_ttl`; both count since the relay opened the topic's log, so a
+  restart starts them at 0). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -468,7 +470,12 @@ same file.
   a flush interval after an append. When `consumer_ttl` has ended a consumer's protection, `stat` adds a line
   `stale consumers: …` with their names (those the caller may take, as `consumers` shows), and when segments were
   deleted while a consumer was still below them, a line `dropped segments: N: …`; both are printed only while they
-  hold, and a relay older than 2026-11-24 says neither.
+  hold, and a relay older than 2026-11-24 says neither. A relay that has forgotten streams adds a line
+  `streams evicted: N: …` or `streams expired: N: …`, printed only when the count is above zero and counted since
+  the relay opened the topic's log (a restart starts it again at 0); a retry for a forgotten stream is stored again.
+  The relay's log says when: a checkpoint that expires streams writes one Warn, `a checkpoint forgot streams unused
+  for stream_ttl`, with `expired` (how many) and `oldest_idle` (how long the longest unused had been unused), and a
+  rebuild at start that has to evict writes one, `the rebuild dropped streams to make room`, with `evicted`.
 - A key that a rotation has retired, and that a client is still using, is logged once, as `retiring key in use`
   (see Rotating a client's key).
 - **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client
@@ -552,7 +559,8 @@ checkpoints them every ten seconds, and after a crash rebuilds them from the che
   stream takes the place of the one unused longest, if that has been unused for `stream_idle` (1 hour); if
   none has, the new stream is refused with 503. A retry from the evicted stream is stored again, well
   inside `stream_ttl`, and where the sequence falls the log holds the earlier copies too: order within a stream
-  is the stream's own between such points. `Stat` counts both kinds of forgetting (`Evicted`, `Expired`).
+  is the stream's own between such points. `Stat` counts both kinds of forgetting (`Evicted`, `Expired`), and so do the `SIGUSR1` dump and `quill-relay stat`
+  (see Looking at it); the counts are since the relay opened the log.
 - A relay reads the checkpoints of the earlier relay versions. An older relay does not read the newer
   checkpoint (version 2): after going back to it, the topic is rebuilt from the whole log, which takes longer,
   and a stream whose records retention has deleted is forgotten. A reset that no record has yet followed lives

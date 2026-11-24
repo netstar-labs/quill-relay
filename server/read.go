@@ -203,6 +203,7 @@ func (s *Server) handleStat(c *call) error {
 		out.LastFlushOK = st.LastFlushOK.Unix()
 	}
 	out.DroppedSegments = st.Dropped
+	out.Evicted, out.Expired = t.forgotten()
 	for _, name := range st.StaleConsumers {
 		if c.allow(OpConsume, name, false) == nil { // the consumers answer's rule (decision 53)
 			out.StaleConsumers = append(out.StaleConsumers, name)

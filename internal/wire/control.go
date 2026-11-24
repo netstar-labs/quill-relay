@@ -146,6 +146,18 @@ type StatResponse struct {
 	// was below them, since the relay opened the topic's log (it is not
 	// stored, so a restart or a reopen of the log starts it again at 0).
 	DroppedSegments uint64 `json:"dropped_segments,omitempty"`
+
+	// The members below count the streams the relay has forgotten: a retry for
+	// one is stored again (decision 14). Each is omitted when zero.
+
+	// Evicted counts the streams dropped to make room for a new stream of a
+	// principal whose table was full, since the relay opened the topic's log
+	// (a rebuild's evictions are in it; it is not stored, so a restart or a
+	// reopen of the log starts it again at 0).
+	Evicted uint64 `json:"evicted,omitempty"`
+	// Expired counts the streams dropped as unused for stream_ttl at a
+	// checkpoint, over the same period as Evicted.
+	Expired uint64 `json:"expired,omitempty"`
 }
 
 // TopicsResponse answers GET /v1/topics.

@@ -24,7 +24,7 @@ func tableOf(s *Server) []wire.Stream {
 	t := s.topics[testTopic]
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	ck := t.table.Snapshot(t.logID, t.tail, 0, 1<<62)
+	ck, _ := t.table.Snapshot(t.logID, t.tail, 0, 1<<62)
 	for i := range ck.Streams {
 		ck.Streams[i].LastSeen, ck.Streams[i].LastUsed = 0, 0
 	}

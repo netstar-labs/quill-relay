@@ -130,10 +130,18 @@ func (t *Table) Advance(principal string, id envelope.StreamID, first uint64, n 
 	return s, gap
 }
 
+// Expiry says what a Snapshot dropped: how many streams were unused for the
+// TTL, and for how many seconds the longest unused of them had been.
+type Expiry struct {
+	N          int
+	OldestIdle int64
+}
+
 // Snapshot returns the table as a checkpoint as of centralSeq, after dropping
-// every stream unused for ttlSeconds at now. The checkpoint shares nothing
-// with the table.
-func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int64) wire.Checkpoint {
+// every stream unused for ttlSeconds at now, and says what it dropped. The
+// checkpoint shares nothing with the table.
+func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int64) (wire.Checkpoint, Expiry) {
+	var expiry Expiry
 	c := wire.Checkpoint{LogID: logID, CentralSeq: centralSeq, IncompleteAt: t.IncompleteAt, Streams: make([]wire.Stream, 0, t.n)}
 	// Principals in order and, within one, the streams in ID order, sorted as pointers: the
 	// checkpoint is in (principal, ID) order without one sort over every stream.
@@ -146,6 +154,8 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 				delete(of, id)
 				t.n--
 				t.Expired++
+				expiry.N++
+				expiry.OldestIdle = max(expiry.OldestIdle, now-s.LastUsed)
 				continue
 			}
 			live = append(live, s)
@@ -160,7 +170,7 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 			delete(t.byPrincipal, principal)
 		}
 	}
-	return c
+	return c, expiry
 }
 
 // Load replaces the table's content with a checkpoint's. A principal with more

@@ -524,8 +524,8 @@ type TopicStat struct {
 	Reopens         uint64      // how many times the log failed and was reopened
 	DedupIncomplete bool        // a rebuild met a gap less than StreamTTL ago: a retry for a stream last seen inside it is stored again
 	Streams         int         // streams remembered
-	Evicted         uint64      // streams dropped to make room, since the log was last opened
-	Expired         uint64      // streams dropped as unused for StreamTTL, since the log was last opened
+	Evicted         uint64      // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
+	Expired         uint64      // streams dropped as unused for StreamTTL, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
 	Resets          []ResetStat // the most recent stream resets, oldest first, since New; at most 16
 }
 

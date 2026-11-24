@@ -75,6 +75,14 @@ func TestStatIsWrittenByHandWrittenLiterals(t *testing.T) {
 			"head 9\nfirst 4\nrecords 6\nbytes 100\nsegments 1\n" +
 				"stale consumers: billing, a\\x1bb: consumer_ttl has ended their protection, so retention deletes what they have not read\n" +
 				"dropped segments: 3: deleted while a consumer was still below them, since the relay opened this topic's log\n"},
+		// Each count is a line only while it is above zero; one set does not print the other.
+		{"streams forgotten", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, Evicted: 4, Expired: 2},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"streams evicted: 4: dropped to make room for a new stream, since the relay opened this topic's log; a retry for one is stored again\n" +
+				"streams expired: 2: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again\n"},
+		{"streams expired only", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, Expired: 1},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"streams expired: 1: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again\n"},
 		{"flush failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, FlushFailing: true, BufferedRecords: 3},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"flush failing: the relay cannot write this topic's log; 3 records are held in memory and are not durable\n"},

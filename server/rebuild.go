@@ -111,6 +111,12 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		}
 		from = recs[len(recs)-1].Seq + 1
 	}
+	if table.Evicted > 0 {
+		// One line for the whole fold, written before the table is in service, so
+		// no lock is held.
+		t.s.log.Warn("the rebuild dropped streams to make room for newer ones; a retry for one is stored again",
+			"topic", t.name, "evicted", table.Evicted, "streams_per_principal", t.s.cfg.StreamsPerPrincipal)
+	}
 	return table, id, head, nil
 }
 

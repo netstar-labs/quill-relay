@@ -103,7 +103,7 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 	tb.Advance("edge", id(1), 1, 1, 5, 300)
 	tb.IncompleteAt = 77
 	logID := [16]byte{7}
-	ck := tb.Snapshot(logID, 5, 300, 1000)
+	ck, _ := tb.Snapshot(logID, 5, 300, 1000)
 	if len(ck.Streams) != 3 || ck.Streams[0].Principal != "edge" || ck.Streams[0].ID != id(1) || ck.Streams[1].ID != id(2) || ck.Streams[2].Principal != "web" {
 		t.Fatalf("snapshot order: %+v", ck.Streams)
 	}
@@ -122,7 +122,8 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 	}
 	back := New(8, 3600)
 	back.Load(&dec, 1<<40)
-	if back.Len() != 3 || back.IncompleteAt != 77 || !reflect.DeepEqual(back.Snapshot(logID, 5, 300, 1000), ck) {
+	again, none := back.Snapshot(logID, 5, 300, 1000)
+	if back.Len() != 3 || back.IncompleteAt != 77 || !reflect.DeepEqual(again, ck) || none != (Expiry{}) {
 		t.Fatalf("a loaded table snapshots differently")
 	}
 	if got := back.Of("edge"); len(got) != 2 || got[0].ID != id(1) || got[1].HWM != 4 || back.Of("nobody") != nil {
@@ -130,9 +131,12 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 	}
 	// A loaded stream's use is its last record's time: at 1100 the stream last
 	// seen at 100 has been unused for the whole TTL of 1000, the others not.
-	ck = back.Snapshot(logID, 5, 1100, 1000)
+	ck, expiry := back.Snapshot(logID, 5, 1100, 1000)
 	if len(ck.Streams) != 2 || back.Len() != 2 || back.Expired != 1 || back.Get("web", id(9)) != nil {
 		t.Fatalf("after expiry: %d streams, expired %d", back.Len(), back.Expired)
+	}
+	if expiry != (Expiry{N: 1, OldestIdle: 1000}) {
+		t.Fatalf("the snapshot says it dropped %+v, want one stream idle for 1000 s", expiry)
 	}
 	// Loading more streams than the limit keeps them, and the next new stream pushes one out.
 	small := New(1, 3600)
@@ -180,7 +184,7 @@ func TestLoadKeepsTheUseOfAStreamThatOnlyRetried(t *testing.T) {
 	tb.Advance("edge", id(1), 1, 5, 1, 0)  // A at 0
 	tb.Advance("edge", id(2), 1, 1, 6, 10) // B at 10
 	tb.Get("edge", id(1)).Touch(50)        // a retry of A at 50
-	snap := tb.Snapshot([16]byte{}, 6, 50, 1000)
+	snap, _ := tb.Snapshot([16]byte{}, 6, 50, 1000)
 	b, err := wire.AppendCheckpoint(nil, &snap)
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +236,7 @@ func TestLoadTakesMarksFromTheFutureAsNow(t *testing.T) {
 		t.Fatal("a stream marked in the future still holds its place an hour after the table's now")
 	}
 	// And it expires like the other, a week on, instead of staying until the year it names.
-	if got := tb.Snapshot([16]byte{}, 6, 2_000+8*24*3600, 7*24*3600); len(got.Streams) != 0 {
+	if got, _ := tb.Snapshot([16]byte{}, 6, 2_000+8*24*3600, 7*24*3600); len(got.Streams) != 0 {
 		t.Errorf("after a week and a day, %d streams are still remembered", len(got.Streams))
 	}
 }

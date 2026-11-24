@@ -764,6 +764,12 @@ func writeStats(w io.Writer, st client.Stats) {
 		}
 		fmt.Fprintf(w, "stale consumers: %s: consumer_ttl has ended their protection, so retention deletes what they have not read\n", strings.Join(names, ", "))
 	}
+	if st.Evicted > 0 {
+		fmt.Fprintf(w, "streams evicted: %d: dropped to make room for a new stream, since the relay opened this topic's log; a retry for one is stored again\n", st.Evicted)
+	}
+	if st.Expired > 0 {
+		fmt.Fprintf(w, "streams expired: %d: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again\n", st.Expired)
+	}
 	if st.DroppedSegments > 0 {
 		fmt.Fprintf(w, "dropped segments: %d: deleted while a consumer was still below them, since the relay opened this topic's log\n", st.DroppedSegments)
 	}
