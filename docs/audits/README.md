@@ -19,7 +19,8 @@ reference/                   what the code and the other documents cite: benchma
                              cross a version boundary, the skew experiments and the `hack/skew.sh` harness), the threat model
                              (assets, adversaries, trust boundaries with the line that enforces each, what each lens found clean),
                              and linux-run/ (the load driver's source). The harness inventory joins them in a later wave
-passes/                      one record per audit pass, in the order below
+passes/                      one record per audit pass, in the order below; the latest is silent-degradation.md (pass A5, wave W3:
+                             the ledger of 136 driven states, 31 items, 8 fixes)
 decisions/                   the ledger of items held for the owner, with an index
 ```
 
@@ -35,11 +36,16 @@ decisions/                   the ledger of items held for the owner, with an ind
 | Stage 2, wave W1 (layout) | Moving this record to the layout described above; no code is examined | 2026-11 | this directory |
 | Stage 2, wave W2 (A6) | Format compatibility: the inventory of every stored and wire artifact, the mutations of its pins, and the skew run between `v0.1.0` and the tree at `b171f8f` in both directions; 20 candidates, 10 fixed, 6 held for the owner, 2 open after a rejected fix, 2 refuted; the harness `hack/skew.sh` | 2026-11-18 | [passes/a6-format-compatibility.md](passes/a6-format-compatibility.md), with the ledger and the experiments in [reference/format-compatibility.md](reference/format-compatibility.md) |
 | Stage 2, wave W2 (A3) | The threat model, and six lenses against it (a peer with no enrolled key, an enrolled principal twice over, the relay's file system and the operator's tools, a hostile relay, record bytes crossing into output) on the tree at `b171f8f`; 17 items, 15 new and all CONFIRMED, 6 fixed, 9 held for the owner, 2 classed prior; gate green on `0ae637f` | 2026-11-18 | [passes/a3-threat-model.md](passes/a3-threat-model.md), with the model in [reference/threat-model.md](reference/threat-model.md) |
+| Stage 2, wave W3 (A5) | Silent degradation: 57 guarantees enumerated blind in 6 groups, 21 degraded states driven by six lenses (a ledger of 136 rows: 63 OK, 46 log-only, 27 none), on the tree at `cf85790`; 31 items, 27 new (23 CONFIRMED, 1 PLAUSIBLE, 3 REFUTED) and 4 classed prior; 8 fixed, 15 held for the owner and 1 whose fix was rejected after a rework; macOS gate green on `8d151f1` | 2026-11-23 | [passes/silent-degradation.md](passes/silent-degradation.md), the held items in [decisions/stage2-owner-decisions.md](decisions/stage2-owner-decisions.md) ("Wave 3 (A5)") |
 
 The counts in the two wave W2 rows are as of the audit. The owner answered every held item of wave W2 on 2026-11-18 and all were applied; the commits and
 the fix-skeptics' outcomes are in [decisions/stage2-owner-decisions.md](decisions/stage2-owner-decisions.md).
 
-The stage 2 audit is run in waves by [docs/design/audit-prompt.md](../design/audit-prompt.md); waves W1 and W2 have run. The ledger of held
+The counts in the wave W3 row are as of the audit and of the fixes that followed it: 8 items were fixed, one commit each, on the way to `8d151f1`, and
+16 entries (15 held items and one whose fix was rejected) are open in the "Wave 3 (A5)" section of the same ledger; the owner has not answered them.
+The Linux gate for that tree is run after the record is committed and is not in it.
+
+The stage 2 audit is run in waves by [docs/design/audit-prompt.md](../design/audit-prompt.md); waves W1 and W2 have run, and pass A5 of wave W3 has. The ledger of held
 items for stage 2 is [decisions/stage2-owner-decisions.md](decisions/stage2-owner-decisions.md) (see [decisions/](decisions/)).
 
 Standing references: [benchmark baselines](reference/benchmark-baselines.md), [test ledger](reference/test-ledger.md),
