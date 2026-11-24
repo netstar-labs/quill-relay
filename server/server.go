@@ -150,8 +150,9 @@ type Server struct {
 	liveLeases   atomic.Int64 // consumer leases held, in all: one descriptor each (limits.leases)
 
 	lim    atomic.Pointer[Limits]
-	tmu    sync.RWMutex // the topics map; a topic has its own locks
-	reload sync.Mutex   // one Reload at a time
+	rec    atomic.Pointer[[]ReloadPart] // the record of the reloads (NoteReload); replaced whole, never changed
+	tmu    sync.RWMutex                 // the topics map; a topic has its own locks
+	reload sync.Mutex                   // one Reload at a time
 
 	mu       sync.Mutex
 	closed   bool
@@ -550,11 +551,17 @@ type Stat struct {
 	Refusals     map[string]uint64 // requests refused, by error code, since New
 	Conns        int               // connections open now
 	ConnsRefused uint64            // connections closed on arrival because Limits.Conns were open, or Limits.ConnsPerAddress from their address
+	// Reload says, for each part a reload changes, when it was last applied, when a reload last tried and why the last try
+	// failed, the topics served and the limits the relay runs on (the timeouts being the listeners' own, which a reload does
+	// not change): a failed reload keeps what was in force and logs it once, and this is how a relay that has run since then
+	// is asked what it is running on. It holds only what NoteReload was told; the SIGUSR1 dump carries it. Stat waits for
+	// every topic's lock; Reloads returns the same value without any.
+	Reload ReloadStat
 }
 
 // Stat returns the state of every topic.
 func (s *Server) Stat() Stat {
-	st := Stat{Topics: map[string]TopicStat{}, ConnsRefused: s.connsRefused.Load()}
+	st := Stat{Topics: map[string]TopicStat{}, ConnsRefused: s.connsRefused.Load(), Reload: s.Reloads()}
 	s.mu.Lock()
 	st.Refusals = maps.Clone(s.refusals)
 	listens := s.listens

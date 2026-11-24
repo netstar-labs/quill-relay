@@ -404,6 +404,20 @@ and the limits could not be applied. If a topic does not answer within two secon
 `topics=unknown` and a warning say so, and the reload still ends. A configuration that cannot be read or validated
 ends with an error and no `reloaded` line, and nothing changes.
 
+A part that a reload could not apply stays as it was, and the log says so once, at the moment of the reload. The relay
+also keeps, for each part, when it was last applied, when a reload last tried it and why the last try failed, and the
+`SIGUSR1` dump (below) prints it, so an access file that was broken after an edit, which leaves the old rules in force,
+can be found out later without the log. One line for each of `access`, `keys` and `topics` (the topics and the limits):
+`part=` the part, `applied_at=` when it was last applied (the time of the start for a part no reload has changed, `never`
+if it never was), `last_attempt=` when a reload last tried it, `ok=` whether that try applied it, and `err=` why not (`none`
+when it did). A configuration that cannot be read or validated fails every part, since none was tried: all three say
+`ok=false` with that error. The `topics` line also names the topics served, `topics=a,b`, and has `limits=`, the limits
+the relay runs on, with the defaults applied: the old ones while `ok=false`. The four timeouts (`header_timeout`,
+`read_timeout`, `write_timeout` and `idle_timeout`) are the ones the listener started with, which a reload does not change:
+after a reload that edits one, `limits=` still shows the old value until the relay restarts. `ok=false` on a part means the
+file on disk is not what the relay runs on; fix the file and send `SIGHUP` again. The reload lines come first in the dump, and
+are written even when a topic's log call is stuck and the lines that follow, which wait for every topic, are not.
+
 `limits.wait` must be shorter than `limits.write_timeout`, or a long read would be cut off with no answer. The relay
 refuses a configuration where it is not, at start, under `-check` and on a reload. A reload compares a new `wait` with
 the write timeout that is running, which a reload does not change: to raise `wait` past it, raise `write_timeout` and
@@ -450,7 +464,7 @@ same file.
 
 ### Looking at it
 
-- `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count, reopens and
+- `SIGUSR1` logs the state: connections, refusals by kind, what the last reload did to each part (the `part=` lines, above), and each topic's head, stream count, reopens and
   whether its storage is failing (`disk_full`, `flush_failing`, `buffered_records` and `last_flush_ok`, the time of the
   log's last successful write, `none` if it has not written) and whether retention is deleting what a consumer has
   not read (`stale_consumers`, the protected consumers whose protection `consumer_ttl` ended at the last pass,

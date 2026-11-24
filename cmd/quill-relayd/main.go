@@ -13,8 +13,9 @@
 //	SIGHUP   read the configuration, the access file and the key files again:
 //	         topics are added and removed, limits, access rules and the
 //	         relay's keys change, with no restart
-//	SIGUSR1  log the relay's state: topics, connections, refusals, at the
-//	         lowest of Info, Warn and Error that log_level lets through
+//	SIGUSR1  log the relay's state: topics, connections, refusals and what the
+//	         last reload did to each part, at the lowest of Info, Warn and
+//	         Error that log_level lets through
 //	SIGTERM, SIGINT   stop: finish the requests in flight, write the
 //	         checkpoints, close the logs. While the logs are still opening at
 //	         start, the stop ends the process at once, without waiting for them;
@@ -51,10 +52,22 @@ var newServer = server.New
 
 // statServer and statBound are how a reload counts the topics served: Stat waits
 // for each topic's lock, so a topic whose log call is stuck must not hold the
-// reload; the tests replace them.
+// reload; the dump takes its Stat through statServer too, after it has written
+// what the reload record says. The tests replace them.
 var (
 	statServer = (*server.Server).Stat
 	statBound  = 2 * time.Second
+)
+
+// reloadParts are the parts a reload applies one by one, as the record of the
+// reloads (server.ReloadPart) names them, in the order the dump lists them. The
+// topics and the limits are one part.
+var reloadParts = []string{partAccess, partKeys, partTopics}
+
+const (
+	partAccess = "access"
+	partKeys   = "keys"
+	partTopics = "topics"
 )
 
 // reaping counts the openings run left behind on a stop, each closing what it
@@ -165,6 +178,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 			return fail("starting", o.err)
 		}
 		s = o.s
+		// What the start applied is the first entry of the record; the dump says
+		// of a part that no reload has touched that it is as the start left it.
+		for _, part := range reloadParts {
+			s.NoteReload(part, nil)
+		}
 	case <-ctx.Done():
 		logger.Info("stopping: the logs were still opening; not waiting for them")
 		reaping.Add(1)
@@ -273,10 +291,18 @@ func checkFiles(cfg *config.File, logger, quillLogger *slog.Logger) (keys.ID, er
 // was. The topics and the limits are one part, so neither changes if either
 // cannot be applied. announced is the pin of the next key the clients were last
 // told, "" for none: it is kept between reloads.
+//
+// Each part's try is recorded in s (NoteReload), whether it applied or not: the
+// record is the relay's own state, which the dump reads back from Stat, and the
+// daemon keeps no copy of it.
 func reload(logger *slog.Logger, path string, was *config.File, s *server.Server, auth *server.Keys, announced *string, rules *server.Rules, quillLogger *slog.Logger, setLevel func(*config.File)) {
 	cfg, err := config.Load(path)
 	if err != nil {
 		logger.Error("reload: the configuration cannot be used; nothing changed", "err", err)
+		// No part was tried, and none was applied: each one's last try failed with this.
+		for _, part := range reloadParts {
+			s.NoteReload(part, err)
+		}
 		return
 	}
 	for _, fixed := range changedAtRestart(was, cfg) {
@@ -284,16 +310,17 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 	}
 	setLevel(cfg)
 	failed := false
-	step := func(what string, err error) {
+	step := func(part, what string, err error) {
+		s.NoteReload(part, err)
 		if err != nil {
 			failed = true
 			logger.Error("reload: "+what+" not changed", "err", err)
 		}
 	}
-	step("the access rules were", rules.Reload())
+	step(partAccess, "the access rules were", rules.Reload())
 	pinWas := auth.Pin()
 	rekeyed := auth.Rekey(cfg.Key, cfg.NextKey)
-	step("the relay's keys were", rekeyed)
+	step(partKeys, "the relay's keys were", rekeyed)
 	summary := []any{"complete", nil, "topics", 0, "key", auth.Pin()}
 	if rekeyed == nil {
 		if pin := auth.Pin(); pin != pinWas && pin != *announced {
@@ -305,7 +332,7 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 		}
 		*announced = nextPin(cfg.NextKey)
 	}
-	step("the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
+	step(partTopics, "the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
 	// topics is what the relay serves now, which is not what the file declares
 	// when the topics and limits could not be applied. Stat waits for every
 	// topic's lock, which a stuck log call holds: the count is bounded, so that
@@ -390,7 +417,29 @@ func logState(logger *slog.Logger, s *server.Server) {
 			break
 		}
 	}
-	st := s.Stat()
+	// What the last reload did to each part, from the relay's own record: a part
+	// whose last try failed is still the one that was in force before it. It is
+	// read before Stat, which waits for every topic's lock, so a topic whose log
+	// call is stuck does not keep the dump from saying it.
+	rs := s.Reloads()
+	for _, p := range rs.Parts {
+		appliedAt := "never"
+		if !p.LastOK.IsZero() {
+			appliedAt = p.LastOK.UTC().Format(time.RFC3339)
+		}
+		errText := "none"
+		if p.Err != "" {
+			errText = p.Err
+		}
+		attrs := []any{"part", p.Name, "applied_at", appliedAt, "last_attempt", p.LastAttempt.UTC().Format(time.RFC3339), "ok", p.OK, "err", errText}
+		if p.Name == partTopics {
+			// The limits are the ones the relay runs on: the four timeouts are
+			// the listener's own, which a reload does not change.
+			attrs = append(attrs, "topics", strings.Join(rs.Topics, ","), "limits", fmt.Sprintf("%+v", rs.Limits))
+		}
+		logger.Log(ctx, level, "state", attrs...)
+	}
+	st := statServer(s)
 	logger.Log(ctx, level, "state", "connections", st.Conns, "connections_refused", st.ConnsRefused, "refusals", fmt.Sprint(st.Refusals))
 	for name, t := range st.Topics {
 		lastOK := "none"

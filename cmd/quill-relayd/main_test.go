@@ -474,8 +474,8 @@ func TestTheStateIsLoggedAtTheLowestLevelTheLogKeeps(t *testing.T) {
 					lines = append(lines, l)
 				}
 			}
-			if len(lines) != 2 {
-				t.Fatalf("want the connections line and one topic line, got %d:\n%s", len(lines), d.log.String())
+			if len(lines) != 5 {
+				t.Fatalf("want the connections line, the three reload lines and one topic line, got %d:\n%s", len(lines), d.log.String())
 			}
 			for _, l := range lines {
 				if !strings.Contains(l, "level="+tc.want+" ") {
