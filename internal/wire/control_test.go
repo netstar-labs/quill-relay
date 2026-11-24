@@ -63,8 +63,10 @@ func TestControlBodies(t *testing.T) {
 		`{"protect":false}`:             RegisterRequest{},
 		`{"offset":1,"protected":true}`: ConsumerResponse{Offset: 1, Protected: true},
 		`{"head":1001}`:                 HeadResponse{Head: 1001},
-		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"holes":[{"from":6,"to":6}],"dedup_incomplete":true}`: StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, Holes: []Gap{{6, 6}}, DedupIncomplete: true},
-		`{"head":0,"first":1,"records":0,"bytes":0,"segments":1}`:                                                       StatResponse{First: 1, Segments: 1},
+		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"holes":[{"from":6,"to":6}],"dedup_incomplete":true}`:                  StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, Holes: []Gap{{6, 6}}, DedupIncomplete: true},
+		`{"head":0,"first":1,"records":0,"bytes":0,"segments":1}`:                                                                        StatResponse{First: 1, Segments: 1},
+		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"flush_failing":true,"buffered_records":3,"last_flush_ok":1700000000}`: StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, FlushFailing: true, BufferedRecords: 3, LastFlushOK: at},
+		`{"head":0,"first":1,"records":0,"bytes":0,"segments":1,"disk_full":true,"last_flush_ok":1700000000}`:                            StatResponse{First: 1, Segments: 1, DiskFull: true, LastFlushOK: at},
 		`{"topics":["audit","events"]}`: TopicsResponse{Topics: []string{"audit", "events"}},
 		`{"streams":[{"id":"000102030405060708090a0b0c0d0e0f","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`: StreamsResponse{Streams: []StreamInfo{{
 			ID: "000102030405060708090a0b0c0d0e0f", HWM: 301, LastCentral: 1001, LastSeen: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}}}},

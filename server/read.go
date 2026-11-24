@@ -198,6 +198,10 @@ func (s *Server) handleStat(c *call) error {
 	for _, h := range st.Holes {
 		out.Holes = append(out.Holes, wire.Gap{From: h.From, To: h.To})
 	}
+	out.FlushFailing, out.DiskFull, out.BufferedRecords = st.FlushFailing, st.DiskFull, st.BufferedRecords
+	if (st.FlushFailing || st.DiskFull) && !st.LastFlushOK.IsZero() {
+		out.LastFlushOK = st.LastFlushOK.Unix()
+	}
 	return c.json(out)
 }
 

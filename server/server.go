@@ -519,7 +519,7 @@ func (s *Server) Close() error {
 
 // TopicStat describes one topic.
 type TopicStat struct {
-	Log             quill.Stats // the topic log's own statistics; zero while Reopening
+	Log             quill.Stats // the topic log's own statistics; zero while Reopening. Its DiskFull, FlushFailing, BufferedRecords and LastFlushOK say whether the log can store what it is sent: the stat answer and the SIGUSR1 dump carry them
 	Reopening       bool        // the log failed and is being reopened; appends get 503
 	Reopens         uint64      // how many times the log failed and was reopened
 	DedupIncomplete bool        // a rebuild met a gap less than StreamTTL ago: a retry for a stream last seen inside it is stored again

@@ -437,12 +437,21 @@ same file.
 
 ### Looking at it
 
-- `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens. It is
+- `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count, reopens and
+  whether its storage is failing (`disk_full`, `flush_failing`, `buffered_records` and `last_flush_ok`, the time of the
+  log's last successful write, `none` if it has not written). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
   on errors that matches on the message.
-- `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
+- `quill-relay stat`, `streams` and `consumers` show a topic from a client's side. A topic whose disk is below
+  `min_free_bytes` with nothing left to delete answers every append 500 `storage`, and `stat` then adds a line
+  `disk full: …`; a topic whose log cannot write its flushes gets a line `flush failing: …` with the number of
+  records held in memory, which are not durable and are lost if the relay stops. Each line is printed only while it
+  holds, so the five lines a script reads are as they were, and each ends with the time of the last successful write
+  when the relay says it. A relay older than 2026-11-24 does not say either, so `stat` of one shows neither; read
+  its log, which carries the cause. `buffered_records` alone is not a fault: a healthy topic holds records for up to
+  a flush interval after an append.
 - A key that a rotation has retired, and that a client is still using, is logged once, as `retiring key in use`
   (see Rotating a client's key).
 - **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client

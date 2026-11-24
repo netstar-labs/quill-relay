@@ -392,7 +392,12 @@ func logState(logger *slog.Logger, s *server.Server) {
 	st := s.Stat()
 	logger.Log(ctx, level, "state", "connections", st.Conns, "connections_refused", st.ConnsRefused, "refusals", fmt.Sprint(st.Refusals))
 	for name, t := range st.Topics {
+		lastOK := "none"
+		if !t.Log.LastFlushOK.IsZero() {
+			lastOK = t.Log.LastFlushOK.UTC().Format(time.RFC3339)
+		}
 		logger.Log(ctx, level, "state", "topic", name, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes,
-			"streams", t.Streams, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets))
+			"streams", t.Streams, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets),
+			"disk_full", t.Log.DiskFull, "flush_failing", t.Log.FlushFailing, "buffered_records", t.Log.BufferedRecords, "last_flush_ok", lastOK)
 	}
 }

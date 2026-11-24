@@ -96,6 +96,28 @@ type StatResponse struct {
 	Segments        int    `json:"segments"`
 	Holes           []Gap  `json:"holes,omitempty"` // runs of central sequences missing from the middle
 	DedupIncomplete bool   `json:"dedup_incomplete,omitempty"`
+
+	// The members below say that the topic's log cannot store what it is sent.
+	// Each is omitted when false or zero, so the answer of a healthy topic is
+	// the bytes it was before they were added, and a client that does not know
+	// them ignores them (decision 56).
+
+	// FlushFailing: the log's last flush that tried to write failed, and the
+	// records it holds in memory stay unwritten until one succeeds.
+	FlushFailing bool `json:"flush_failing,omitempty"`
+	// DiskFull: the filesystem's free space is below the topic's
+	// min_free_bytes with nothing left to delete, and every append is refused
+	// 500 storage until room is found.
+	DiskFull bool `json:"disk_full,omitempty"`
+	// BufferedRecords is the number of records acknowledged to the log and not
+	// yet durable. A healthy topic holds some for up to a flush interval after
+	// an append, so a value is a fault only with FlushFailing.
+	BufferedRecords int `json:"buffered_records,omitempty"`
+	// LastFlushOK is when the log last wrote or published successfully, in Unix
+	// seconds. It is sent only with FlushFailing or DiskFull, to say how long
+	// the log has been unable to write; on a healthy topic it is omitted, for a
+	// healthy log with nothing to write keeps an old one.
+	LastFlushOK int64 `json:"last_flush_ok,omitempty"`
 }
 
 // TopicsResponse answers GET /v1/topics.

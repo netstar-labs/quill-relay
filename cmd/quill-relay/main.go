@@ -751,6 +751,21 @@ func writeStats(w io.Writer, st client.Stats) {
 	if st.DedupIncomplete {
 		fmt.Fprintln(w, "dedup incomplete: the relay rebuilt its stream table across a gap; a retry of records older than the gap may be stored twice")
 	}
+	if st.DiskFull {
+		fmt.Fprintf(w, "disk full: the topic's free space is below its floor and every append is refused%s\n", sinceLastWrite(st))
+	}
+	if st.FlushFailing {
+		fmt.Fprintf(w, "flush failing: the relay cannot write this topic's log; %d records are held in memory and are not durable%s\n", st.BufferedRecords, sinceLastWrite(st))
+	}
+}
+
+// sinceLastWrite is the end of the disk full and flush failing lines: when the
+// log last wrote, if the relay said.
+func sinceLastWrite(st client.Stats) string {
+	if st.LastFlushOK.IsZero() {
+		return ""
+	}
+	return "; last write " + st.LastFlushOK.UTC().Format(time.RFC3339)
 }
 
 func streams(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {

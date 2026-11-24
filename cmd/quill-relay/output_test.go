@@ -65,6 +65,15 @@ func TestStatIsWrittenByHandWrittenLiterals(t *testing.T) {
 			Holes: []quill.Hole{{From: 4, To: 5}, {From: 8, To: 8}}, DedupIncomplete: true},
 			"head 9\nfirst 3\nrecords 5\nbytes 100\nsegments 1\nhole 4 to 5\nhole 8 to 8\n" +
 				"dedup incomplete: the relay rebuilt its stream table across a gap; a retry of records older than the gap may be stored twice\n"},
+		// Buffered records alone are a healthy topic between an append and its flush: no line.
+		{"records held for a moment", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, BufferedRecords: 2, LastFlushOK: time.Unix(1700000000, 0)},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n"},
+		{"disk full", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, DiskFull: true, LastFlushOK: time.Unix(1700000000, 0)},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"disk full: the topic's free space is below its floor and every append is refused; last write 2023-11-14T22:13:20Z\n"},
+		{"flush failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, FlushFailing: true, BufferedRecords: 3},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"flush failing: the relay cannot write this topic's log; 3 records are held in memory and are not durable\n"},
 	} {
 		var out bytes.Buffer
 		writeStats(&out, tc.st)

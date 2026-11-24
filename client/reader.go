@@ -47,6 +47,22 @@ type Stats struct {
 	// DedupIncomplete says the relay rebuilt its stream table across a gap, so a
 	// sender's retry of records older than the gap may have been stored twice.
 	DedupIncomplete bool
+	// FlushFailing says the topic's log could not write its last flush, so the
+	// records it holds in memory are not durable. False from a relay that does
+	// not report it.
+	FlushFailing bool
+	// DiskFull says the topic's free space is below its floor with nothing left
+	// to delete, so the relay refuses every append to it. False from a relay
+	// that does not report it.
+	DiskFull bool
+	// BufferedRecords is how many acknowledged records the log has not yet made
+	// durable. A healthy topic holds some for a moment after an append; with
+	// FlushFailing they are the records at risk. 0 from a relay that does not
+	// report it.
+	BufferedRecords int
+	// LastFlushOK is when the log last wrote successfully, to the second. It is
+	// set only with FlushFailing or DiskFull, and is the zero time otherwise.
+	LastFlushOK time.Time
 }
 
 // Reader reads one topic by central sequence. Its methods have the shapes of
@@ -250,7 +266,11 @@ func (r *Reader) Head() (uint64, error) {
 // Stat returns the topic log's statistics.
 func (r *Reader) Stat() (Stats, error) {
 	resp, err := control[wire.StatResponse](r.c, context.Background(), http.MethodGet, r.path("/stat"), nil, "", nil)
-	st := Stats{Head: resp.Head, First: resp.First, Records: resp.Records, Bytes: resp.Bytes, Segments: resp.Segments, DedupIncomplete: resp.DedupIncomplete}
+	st := Stats{Head: resp.Head, First: resp.First, Records: resp.Records, Bytes: resp.Bytes, Segments: resp.Segments, DedupIncomplete: resp.DedupIncomplete,
+		FlushFailing: resp.FlushFailing, DiskFull: resp.DiskFull, BufferedRecords: resp.BufferedRecords}
+	if resp.LastFlushOK != 0 {
+		st.LastFlushOK = time.Unix(resp.LastFlushOK, 0)
+	}
 	for _, h := range resp.Holes {
 		st.Holes = append(st.Holes, quill.Hole{From: h.From, To: h.To})
 	}
