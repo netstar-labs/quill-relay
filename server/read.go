@@ -92,7 +92,7 @@ func (s *Server) handleRecords(c *call) error {
 		// takes appends. It holds a place among the waiting, which is bounded too.
 		c.release()
 		if ref := s.waiting.take(c.principal, lim.WaitingPerPrincipal, lim.Waiting, "reads waiting"); ref != nil {
-			return ref
+			return ref.bounded("limits.waiting_per_principal", "limits.waiting")
 		}
 		c.held = &s.waiting
 		ctx, cancel := context.WithTimeout(c.r.Context(), wait)
@@ -108,7 +108,7 @@ func (s *Server) handleRecords(c *call) error {
 			// being busy is the answer if none is free.
 			c.release()
 			if ref := s.slots.take(c.principal, lim.PerPrincipal, lim.Concurrent, "requests in flight"); ref != nil {
-				return ref
+				return ref.bounded("limits.per_principal", "limits.concurrent")
 			}
 			c.held = &s.slots
 			body, n, stopped, err = scan(log, from, int(limit), int(maxBytes))

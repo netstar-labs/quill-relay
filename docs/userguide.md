@@ -428,9 +428,15 @@ same file.
 
 - `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
 - `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
-- **Refusals** are logged once per principal and kind per minute, with the number held back, so a client
+- **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client
   cannot fill the log. Keys that are not enrolled share one line a minute. The line names the source address
-  of the request it was written for (`addr`), and the others of that minute are only counted. At log level
+  of the request it was written for (`addr`), and the others of that minute are only counted. Several limits answer
+  with one code, 503 `busy` or 429 `principal_busy`, so a line names the one that was hit in `bound`: the limit to
+  raise (`limits.concurrent`, `limits.per_principal`, `limits.waiting`, `limits.waiting_per_principal`, `limits.leases`,
+  `limits.leases_per_principal`, `limits.enrol_attempts`, `limits.enrol_attempts_per_address`) or `closing` (the relay is
+  stopping) or `key_store` (the keys could not be read, with the reason in `cause`). Each bound has its own line a minute,
+  so one that is met behind another is not hidden by it. A `lease_held` or `lease_lost` line says the `topic` and the
+  `consumer`. At log level
   `debug`, the failed handshakes that net/http reports go through the same budget: one line a minute, with the count;
   so does a request whose client gave up while it waited (`request abandoned`), once per principal a minute, with its `addr`.
   A line that carries text a peer chose, such as a handshake failure that quotes its certificate, is cut at 1 KiB

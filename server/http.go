@@ -21,6 +21,7 @@ import (
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/codec"
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
@@ -250,6 +251,27 @@ type refusal struct {
 	retry  int   // Retry-After, seconds; 0 for none
 	cause  error // for the relay's log only; never sent
 	gone   bool  // the client gave up: counted under refusedGone, not its code, and logged at Debug
+
+	// For the relay's log only, never sent. bound names which of the bounds that share a code was hit:
+	// the limit to raise (limits.leases) or the state the relay is in (closing, key_store). Two bounds
+	// that one principal meets in a minute are two lines under the budget, not one.
+	bound string
+	// topic and consumer say which lease a lease_held or lease_lost refusal was about.
+	topic, consumer string
+}
+
+// bounded names the bound a refusal from slots.take hit, by its status: perPrincipal for the principal's
+// own (429), total for the relay's (503). It returns r, which is nil when nothing was refused.
+func (r *refusal) bounded(perPrincipal, total string) *refusal {
+	if r == nil {
+		return nil
+	}
+	if r.status == http.StatusTooManyRequests {
+		r.bound = perPrincipal
+	} else {
+		r.bound = total
+	}
+	return r
 }
 
 // A refusal is also an error, so that a function deep in a route can return
@@ -304,7 +326,7 @@ func classify(err error) *refusal {
 		r.retry = retryReopening
 	case errors.Is(err, errClosed):
 		r = refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is shutting down")
-		r.retry = retryBusy
+		r.retry, r.bound = retryBusy, boundClosing
 	case errors.As(err, &gap):
 		r = refuse(http.StatusRequestedRangeNotSatisfiable, wire.CodeGap, "%v", err)
 		r.body.From, r.body.To = gap.From, gap.To
@@ -383,7 +405,7 @@ func (s *Server) Handler() http.Handler {
 		case err == nil:
 		case errors.Is(err, ErrUnavailable):
 			ref := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay cannot check keys now")
-			ref.retry, ref.cause = retryBusy, err
+			ref.retry, ref.cause, ref.bound = retryBusy, err, boundKeyStore
 			s.send(w, r, "", ref)
 			return
 		case s.auth != nil && r.URL.Path == "/v1/enrol" && wellFormed(r):
@@ -563,15 +585,37 @@ func (s *Server) route(methods routes) http.Handler {
 			perPrincipal = math.MaxInt
 		}
 		if ref := s.slots.acquire(r.Context(), s.ctxQuit, c.principal, perPrincipal, lim.Concurrent, "requests in flight", lim.SlotWait); ref != nil {
-			s.send(w, r, c.principal, ref)
+			s.send(w, r, c.principal, ref.bounded("limits.per_principal", "limits.concurrent"))
 			return
 		}
 		c.held = &s.slots
 		defer c.release()
 		if err := serve(c); err != nil {
-			s.send(w, r, c.principal, classify(err))
+			s.send(w, r, c.principal, c.named(classify(err)))
 		}
 	})
+}
+
+// The bounds a refusal names that are not a limit: states of the relay.
+const (
+	boundClosing  = "closing"   // the relay is stopping
+	boundKeyStore = "key_store" // the keys could not be checked
+)
+
+// named adds to a lease_held or lease_lost refusal the topic and the consumer it was about, for the log: a
+// principal may hold many leases. A name from the request is logged only if it is a consumer name.
+func (c *call) named(ref *refusal) *refusal {
+	if ref.body.Code != wire.CodeLeaseHeld && ref.body.Code != wire.CodeLeaseLost {
+		return ref
+	}
+	name := c.r.PathValue("name")
+	if name == "" {
+		name = c.r.URL.Query().Get("consumer")
+	}
+	if codec.ValidName(name) {
+		ref.topic, ref.consumer = c.topic, name
+	}
+	return ref
 }
 
 func (s *Server) handleAppend(c *call) error {

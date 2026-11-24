@@ -167,11 +167,17 @@ func fileLimit() int {
 }
 
 // notice logs one warning about principal under the budget: one line per
-// (principal, kind) per minute, so a client cannot fill the relay's log
+// (principal, kind) per minute (a refusal also by its bound), so a client cannot fill the relay's log
 // (review.md, "Refusals leave a trace"). Principals are enrolled, so the
 // budget's key bound is not reached in normal running.
 func (s *Server) notice(principal, kind, msg string, args ...any) {
-	if ok, held := s.budget.Allow(principal+"\x00"+kind, s.cfg.now()); ok {
+	s.noticeUnder(principal+"\x00"+kind, principal, kind, msg, args...)
+}
+
+// noticeUnder is notice under a budget key of the caller's: a kind that several bounds answer to has one
+// line a minute for each.
+func (s *Server) noticeUnder(key, principal, kind, msg string, args ...any) {
+	if ok, held := s.budget.Allow(key, s.cfg.now()); ok {
 		s.log.Warn(msg, append([]any{"principal", principal, "kind", kind, "held_back", held}, args...)...)
 	}
 }
@@ -233,5 +239,16 @@ func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 		}
 		return
 	}
-	s.notice(principal, r.body.Code, "request refused", "addr", src, "status", r.status, "cause", r.cause)
+	args := []any{"addr", src, "status", r.status, "cause", r.cause}
+	key := principal + "\x00" + r.body.Code
+	if r.bound != "" {
+		// Which bound answered is in the line, and the budget is per bound: one that is hit behind
+		// another in the same minute would otherwise be only a count in the first line's held_back.
+		args = append(args, "bound", r.bound)
+		key += "\x00" + r.bound
+	}
+	if r.topic != "" {
+		args = append(args, "topic", r.topic, "consumer", r.consumer)
+	}
+	s.noticeUnder(key, principal, r.body.Code, "request refused", args...)
 }

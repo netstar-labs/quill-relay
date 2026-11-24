@@ -247,14 +247,16 @@ func (s *Server) handleLease(c *call) error {
 		}
 	}
 	if mine >= lim.LeasesPerPrincipal {
-		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", lim.LeasesPerPrincipal)
+		busy := refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d leases on this topic for this principal", lim.LeasesPerPrincipal)
+		busy.bound = "limits.leases_per_principal"
+		return busy
 	}
 	if err := t.roomForLocked(c.principal, name); err != nil {
 		return err
 	}
 	if !s.reserveLease(lim.Leases) {
 		busy := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is at its limit of %d leases", lim.Leases)
-		busy.retry = retryBusy
+		busy.retry, busy.bound = retryBusy, "limits.leases"
 		return busy
 	}
 	consumer, err := log.Consumer(name, opts)

@@ -148,7 +148,7 @@ Everything a client can make the relay hold has a limit and a documented refusal
 the records in it, requests in flight per principal and in all, connections in all and per address, the time
 a connection may stay unauthenticated, the wait of a read and the number of reads waiting, streams per
 principal, leases, consumer names per topic and per principal's consume scope, keys per principal, enrolment attempts per minute. The requests in flight and the size of a body are
-checked before the body is read, and the number of records in it after. Refusals are logged at most once a minute per principal and kind.
+checked before the body is read, and the number of records in it after. Refusals are logged at most once a minute per principal, kind and bound (the limit that was hit, for the kinds that several limits share).
 
 ## What is not here, on purpose
 

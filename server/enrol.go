@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -64,8 +65,12 @@ func (a *attempts) take(addr netip.Addr, now time.Time, perAddr, total int) *ref
 	switch {
 	case a.byAddr[addr] >= perAddr:
 		ref = refuse(http.StatusTooManyRequests, wire.CodeRateLimited, "more than %d enrolment attempts a minute from this address", perAddr)
+		ref.bound = "limits.enrol_attempts_per_address"
+		ref.cause = fmt.Errorf("enrolment attempts from this address have reached %d a minute", perAddr)
 	case a.total >= total:
 		ref = refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is at its limit of %d enrolment attempts a minute", total)
+		ref.bound = "limits.enrol_attempts"
+		ref.cause = fmt.Errorf("enrolment attempts have reached %d a minute in all", total)
 	default:
 		a.byAddr[addr]++
 		a.total++
