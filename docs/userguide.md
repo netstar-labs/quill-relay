@@ -262,6 +262,20 @@ that is not sure which shipper it runs can say so without a toolchain.
   waits for a protected consumer. quill's caps do not wait: `MaxBytes`, `MaxRecords`, `MinFreeBytes` and
   `ConsumerTTL` delete what the shipper has not shipped. When that happens the shipper logs the lost range,
   and the relay records the same range as a gap in the stream once the next record arrives.
+- **The shipper asks the relay for the stream's mark at start, after a send it had to retry, and when it
+  wakes after five seconds with nothing to send** (one small request, not one per batch). If the mark is below
+  the shipper's own offset, because the relay was restored from a backup, it takes the consumer back and ships
+  the records again, and logs a Warn, `shipping again from the relay's mark` (`from`, `was`, `records`).
+- **A gap over records this shipper shipped is a Warn and is counted.** When the relay records a gap before a
+  batch that follows the last one it acknowledged, the edge deleted nothing, so the relay lost the range, for
+  instance a relay restored from a backup while the shipper was sending. The shipper logs `the relay holds less
+  than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold
+  them`, with `from` and `to` (the stream sequences), `sequences` and `held_back`, at most one line a minute, and
+  counts every one in `gaps` of its progress line and in `Stat.Gaps`. A restart does not ship the range again,
+  because the relay's mark is above it. Stop the shipper, lower the stream's mark below the range with
+  `quill-relay reset -stream ID -to N`, and start it: it ships again from N + 1, and what the relay already
+  holds above N is stored a second time. A gap over records the edge deleted is the Info line `the relay
+  recorded a gap in the stream`, as before.
 - One shipper per log. A second gets quill's `ErrLocked`.
 - **A record must fit in one request.** The relay refuses a request over `limits.body_bytes` (4 MiB by
   default), and the shipper sends a record whole: its payload must be under `body_bytes` less about 30 bytes of
@@ -697,9 +711,14 @@ final checkpoint could not be written exits 0 all the same.
 ### Backing up and restoring a relay
 
 - **Restore the root directory as a whole**, the topic logs and `.relay/` together. Records acknowledged after
-  the backup are gone from the relay. A shipper that finds the relay's mark below its own offset ships the
-  records again from the mark, as long as the edge log still holds them (what the edge has deleted since is a
-  gap, reported at both ends). A direct producer has nothing to resend: its next records show as stream gaps.
+  the backup are gone from the relay. Stop every shipper of the topic before the relay is restored, so that each
+  is started after it and finds the relay's mark at start. A shipper that finds the relay's mark below its own
+  offset ships the records again from the mark, as long as the edge log still holds them (what the edge has
+  deleted since is a gap, reported at both ends). A shipper that was left running looks again when it wakes
+  from five seconds with nothing to send and before the batch after a send it had to retry, and does the same
+  then. A batch it is sending while the relay is restored lands above the restored mark: the relay records
+  the lost range as a gap, which the shipper says in a Warn (see "Shipping an edge log"). A direct producer has nothing to
+  resend: its next records show as stream gaps.
   A stream the relay has forgotten altogether (the backup is older than the stream) is not resent, because
   shipping it all again could store records twice; reset it (`quill-ship reset`) if you want that.
 - **A restore also restores the keys as they were at the backup.** `.relay/bindings` is the only record of who is

@@ -51,6 +51,7 @@ type Config struct {
 
 	now      func() time.Time // the clock; time.Now if nil
 	progress time.Duration    // how often the progress line is written; 1 h if zero
+	idle     time.Duration    // how long without a send makes the next one wait for a look at the relay's mark; idleRecheck if zero
 	afterAck func()           // a test's hook between an ack and the commit
 }
 
@@ -59,6 +60,12 @@ const (
 	DefaultConsumer   = "relay"
 	DefaultBatchBytes = 1 << 20
 )
+
+// idleRecheck is how long a shipper goes without a send before the next one is
+// preceded by a look at the relay's mark. A relay is stopped, restored and
+// started again over more than a moment, and a shorter pause is a trickle of
+// records, which would cost a request for every batch.
+const idleRecheck = 5 * time.Second
 
 var (
 	// ErrRewound reports that the edge log was restored to an older state: the
@@ -96,7 +103,7 @@ type Stat struct {
 	Offset     uint64            // the next edge sequence to ship: everything below is durable on the relay or was deleted on the edge
 	Shipped    uint64            // records the relay stored, since Open
 	Duplicates uint64            // records sent that the relay already had: resends after a crash between an ack and a commit
-	Gaps       uint64            // runs of records the edge deleted before they were shipped, since Open
+	Gaps       uint64            // runs of records lost, since Open: those the edge deleted before they were shipped, and those the relay lost after (it holds less than this shipper shipped, and the edge may still hold them)
 	Retries    uint64            // waits to send again, since Open
 }
 
@@ -117,6 +124,7 @@ type Shipper struct {
 	stat Stat
 	warn logbudget.Budget // a retry is logged once a minute
 	gaps logbudget.Budget // so is the relay's report of a gap
+	lost logbudget.Budget // and its report of a range it lost
 }
 
 // Open opens the edge log and takes the shipper's consumer in it, creating it
@@ -138,6 +146,7 @@ func Open(cfg Config) (*Shipper, error) {
 		cfg.now = time.Now
 	}
 	cfg.progress = cmp.Or(cfg.progress, time.Hour)
+	cfg.idle = cmp.Or(cfg.idle, idleRecheck)
 	reader, err := quill.OpenReader(cfg.Dir, quill.ReaderOptions{MaxReadBytes: cfg.BatchBytes})
 	if err != nil {
 		return nil, err
@@ -180,6 +189,22 @@ func (s *Shipper) relayGap(sequences, first uint64) {
 		return
 	}
 	s.log.Info("the relay recorded a gap in the stream", "sequences", sequences, "before", first, "held_back", held)
+}
+
+// relayLost counts that the relay holds less than this shipper shipped: the
+// batch that began at first was contiguous with what was shipped, so the edge
+// deleted nothing and the sequences from first-sequences to first-1 are lost on
+// the relay. It logs at most once a minute.
+func (s *Shipper) relayLost(sequences, first uint64) {
+	s.mu.Lock()
+	s.stat.Gaps++
+	s.mu.Unlock()
+	ok, held := s.lost.Allow("", s.cfg.now())
+	if !ok {
+		return
+	}
+	s.log.Warn("the relay holds less than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold them",
+		"from", first-sequences, "to", first-1, "sequences", sequences, "held_back", held)
 }
 
 // Stat returns the shipper's counters.
@@ -260,6 +285,57 @@ func (s *Shipper) check(ctx context.Context) error {
 	}
 }
 
+// refuse is how Run ends on an error of check: nil when the context ended, and
+// otherwise the error, said at Error when the edge log was rewound.
+func (s *Shipper) refuse(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if errors.Is(err, ErrRewound) {
+		s.log.Error("the edge log was rewound; nothing is shipped until an explicit reset", "err", err)
+	}
+	return err
+}
+
+// takeBack applies what rewound found: if the relay's mark is below the
+// consumer's offset, the consumer goes back to the first sequence the relay
+// lacks, so that the records are shipped again. It reports whether it moved.
+func (s *Shipper) takeBack() (bool, error) {
+	from := s.resendFrom
+	if from > 0 && from < s.consumer.Offset() {
+		// A consumer cannot go below the first record the log retains. What the edge
+		// has deleted since is a gap, which the relay records when the next record
+		// arrives (G5); committing below it would fail on every start.
+		st, err := s.reader.Stat()
+		if err != nil {
+			return false, &edgeError{err}
+		}
+		from = max(from, st.First)
+	}
+	off := s.consumer.Offset()
+	if from == 0 || from >= off {
+		return false, nil
+	}
+	if err := s.consumer.Commit(from); err != nil {
+		return false, fmt.Errorf("ship: take the consumer back to %d to ship again what the relay lost: %w", from, err)
+	}
+	s.mu.Lock()
+	s.stat.Offset = from
+	s.mu.Unlock()
+	s.log.Warn("shipping again from the relay's mark", "from", from, "was", off, "records", off-from)
+	return true, nil
+}
+
+// recheck is what Run does at start, for a shipper that is running: it asks the
+// relay for the stream's mark and takes the consumer back if the relay holds less
+// than was shipped (decision 93). It reports whether the consumer moved.
+func (s *Shipper) recheck(ctx context.Context) (bool, error) {
+	if err := s.check(ctx); err != nil {
+		return false, s.refuse(ctx, err)
+	}
+	return s.takeBack()
+}
+
 // commitAfterAck commits the offset after an acknowledged batch. The edge's caps
 // can delete past that offset while the batch was on the wire (G5): the batch is
 // shipped, so what the edge deleted beyond it is a gap, said here as it is when
@@ -295,16 +371,13 @@ func (s *Shipper) commitAfterAck(next uint64) (uint64, error) {
 // Run ships until the context ends, and then returns nil. It returns earlier
 // with an error matching ErrRewound, with a refusal from the relay that no
 // retry can change, or with an error from the edge log. While the relay cannot
-// be reached it keeps trying.
+// be reached it keeps trying. It asks the relay for the stream's mark at start,
+// before the batch that follows a send it had to retry, and before the batch that
+// follows five seconds with nothing to send, and ships again from the mark when
+// the relay holds less than was shipped (decision 93).
 func (s *Shipper) Run(ctx context.Context) error {
 	if err := s.check(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if errors.Is(err, ErrRewound) {
-			s.log.Error("the edge log was rewound; nothing is shipped until an explicit reset", "err", err)
-		}
-		return err
+		return s.refuse(ctx, err)
 	}
 	// A consumer ahead of the log (Config.Rewind) reads nothing now, and would skip
 	// the records between the head and its offset when the head caught up.
@@ -313,26 +386,9 @@ func (s *Shipper) Run(ctx context.Context) error {
 	} else if off := s.consumer.Offset(); off > head+1 {
 		return fmt.Errorf("ship: consumer %s is at %d and the edge log's head is %d; reset it first: %w", s.cfg.Consumer, off, head, quill.ErrAhead)
 	}
-	from := s.resendFrom
-	if from > 0 && from < s.consumer.Offset() {
-		// A consumer cannot go below the first record the log retains. What the edge
-		// has deleted since is a gap, which the relay records when the next record
-		// arrives (G5); committing below it would fail on every start.
-		st, err := s.reader.Stat()
-		if err != nil {
-			return &edgeError{err}
-		}
-		from = max(from, st.First)
-	}
-	if from > 0 && from < s.consumer.Offset() {
-		off := s.consumer.Offset()
-		if err := s.consumer.Commit(from); err != nil {
-			return fmt.Errorf("ship: take the consumer back to %d to ship again what the relay lost: %w", from, err)
-		}
-		s.mu.Lock()
-		s.stat.Offset = from
-		s.mu.Unlock()
-		s.log.Warn("shipping again from the relay's mark", "from", from, "was", off, "records", off-from)
+	moved, err := s.takeBack()
+	if err != nil {
+		return err
 	}
 	lastLine := s.cfg.now()
 	progress := func(now time.Time) {
@@ -342,6 +398,18 @@ func (s *Shipper) Run(ctx context.Context) error {
 		s.log.Info("shipping", "offset", st.Offset, "lag", lag, "shipped", st.Shipped, "duplicates", st.Duplicates, "gaps", st.Gaps, "retries", st.Retries)
 	}
 	var batch []client.StreamRecord
+	// contiguous is the sequence after the last one this run knows the relay held,
+	// or the first it lacked when the consumer was taken back; zero until then. A
+	// batch that begins there and is told of a gap was lost by the relay (the edge
+	// deleted nothing between), and one that begins above it had records deleted by
+	// the edge before it. A first batch with nothing known is the log's beginning,
+	// which may start above 1 when the edge deleted records before the shipper existed.
+	var contiguous uint64
+	if moved {
+		contiguous = s.resendFrom
+	}
+	lastAck := s.cfg.now()
+	retried := false // the last send was retried
 	for {
 		// An idle shipper has no acknowledgement to write its progress line after, so
 		// the wait for records ends when the line is due (decision 60). The least wait
@@ -376,11 +444,29 @@ func (s *Shipper) Run(ctx context.Context) error {
 		case err != nil:
 			return fmt.Errorf("ship: read the edge log: %w", err)
 		}
+		// The relay may have been restored from a backup while this shipper ran:
+		// after a wait with nothing to ship, and after a send the relay did not take
+		// at once (it was unreachable, or restarting). Asked before the batch is sent,
+		// as at start (decision 93).
+		if now := s.cfg.now(); retried || now.Sub(lastAck) >= s.cfg.idle {
+			retried, lastAck = false, now
+			moved, err := s.recheck(ctx)
+			switch {
+			case ctx.Err() != nil:
+				return nil
+			case err != nil:
+				return err
+			case moved:
+				contiguous = s.resendFrom
+				continue
+			}
+		}
 		batch = batch[:0]
 		for _, r := range recs {
 			batch = append(batch, client.StreamRecord{SourceAt: r.At, Payload: r.Payload})
 		}
 		first, last := recs[0].Seq, recs[len(recs)-1].Seq
+		retries := s.Stat().Retries
 		ack, err := s.stream.Append(ctx, first, batch)
 		if ctx.Err() != nil {
 			return nil
@@ -409,8 +495,13 @@ func (s *Shipper) Run(ctx context.Context) error {
 			return fmt.Errorf("ship: commit %d: %w", last+1, err)
 		}
 		if ack.Gap > 0 {
-			s.relayGap(ack.Gap, first)
+			if first == contiguous {
+				s.relayLost(ack.Gap, first)
+			} else {
+				s.relayGap(ack.Gap, first)
+			}
 		}
+		contiguous, lastAck, retried = last+1, s.cfg.now(), s.Stat().Retries != retries
 		s.mu.Lock()
 		s.stat.Shipped += ack.Accepted
 		s.stat.Duplicates += ack.Duplicates
