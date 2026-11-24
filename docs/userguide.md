@@ -332,6 +332,17 @@ for rec, err := range cons.Follow(ctx) {
   lease. A renewal that fails for any reason but a lost lease is logged at `Warn` through the client's `Logger`
   (`topic`, `consumer`, `err`, and in `held_back` how many it left out since the last), at most one line a minute
   for each consumer, and the client goes on renewing.
+- **A consumer can lose records without a failure.** `protected` is the flag the consumer's file stores, and `lag`
+  is `head + 1 − offset`; neither says whether the records are still there. A protected consumer that has not
+  committed for the topic's `consumer_ttl` stops protecting segments, even while a client holds its lease and
+  renews it, and retention then deletes what it has not read; a cap (`max_bytes`, `min_free_bytes`,
+  `max_records`) deletes them whatever the consumer has read. The `consumers` line says it with two marks after
+  the three it always had: `BEHIND-FIRST` (the offset is below the first record the topic retains, so some records
+  between were deleted unread, and `lag` still counts them) and `STALE` (the consumer is protected and behind, and
+  `consumer_ttl` has ended its protection). Neither changes `protected` or `lag`: a consumer shown `protected
+  leased STALE` is not protecting anything, and its next read meets a gap (416 `gap`). A relay older than
+  2026-11-24 sends neither mark. Treat either as a consumer that must be fixed or reset, and commit past what is
+  gone (`commit -next`) or take the loss; see `stat` below for the names of all the stale consumers.
 - **Register and delete have no client method or verb.** The relay also serves `POST` and `DELETE` on
   `/v1/topics/{topic}/consumers/{name}` (create a consumer, optionally protected, without a lease; remove one),
   and the Go client and `quill-relay` do not call them: use plain HTTPS with the client certificate, as
@@ -439,7 +450,10 @@ same file.
 
 - `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count, reopens and
   whether its storage is failing (`disk_full`, `flush_failing`, `buffered_records` and `last_flush_ok`, the time of the
-  log's last successful write, `none` if it has not written). It is
+  log's last successful write, `none` if it has not written) and whether retention is deleting what a consumer has
+  not read (`stale_consumers`, the protected consumers whose protection `consumer_ttl` ended at the last pass,
+  `none` if there are none, and `dropped_segments`, the segments deleted while a consumer was below them since the
+  relay opened the topic's log: 0 after a restart). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -451,7 +465,10 @@ same file.
   holds, so the five lines a script reads are as they were, and each ends with the time of the last successful write
   when the relay says it. A relay older than 2026-11-24 does not say either, so `stat` of one shows neither; read
   its log, which carries the cause. `buffered_records` alone is not a fault: a healthy topic holds records for up to
-  a flush interval after an append.
+  a flush interval after an append. When `consumer_ttl` has ended a consumer's protection, `stat` adds a line
+  `stale consumers: …` with their names (those the caller may take, as `consumers` shows), and when segments were
+  deleted while a consumer was still below them, a line `dropped segments: N: …`; both are printed only while they
+  hold, and a relay older than 2026-11-24 says neither.
 - A key that a rotation has retired, and that a client is still using, is logged once, as `retiring key in use`
   (see Rotating a client's key).
 - **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client

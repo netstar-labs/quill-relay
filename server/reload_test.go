@@ -273,7 +273,7 @@ func TestTheConsumersAPrincipalIsShown(t *testing.T) {
 	defer held.Close()
 
 	got, err := worker.Reader(testTopic).Consumers()
-	want := "[{billing 8 3 true false false} {job-1 11 0 false true false}]"
+	want := "[{billing 8 3 true false false false false} {job-1 11 0 false true false false false}]"
 	if err != nil || fmt.Sprint(got) != want {
 		t.Fatalf("the worker's consumers: %v, %v\nwant %s", got, err, want)
 	}

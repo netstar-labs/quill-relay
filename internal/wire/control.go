@@ -75,6 +75,21 @@ type ConsumerInfo struct {
 	Protected bool   `json:"protected,omitempty"`
 	Leased    bool   `json:"leased,omitempty"`  // a remote client holds it now
 	Damaged   bool   `json:"damaged,omitempty"` // its file cannot be read; quill treats it as protecting everything
+
+	// The members below say that the consumer has lost, or is losing, records
+	// it has not read. Each is omitted when false, so the entry of a consumer
+	// that has lost nothing is the bytes it was, and a client that does not
+	// know them ignores them (decision 56). Neither changes what lag and
+	// protected mean.
+
+	// BehindFirst: the offset is below the log's first retained sequence, so
+	// the records between were deleted before the consumer read them. It is
+	// never set for a damaged consumer, whose offset is not known.
+	BehindFirst bool `json:"behind_first,omitempty"`
+	// Stale: the consumer is protected and behind, and quill's consumer_ttl
+	// has found it stale at its last retention pass, so it no longer holds
+	// segments back: protected is still the stored flag.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // ConsumersResponse answers GET …/consumers.
@@ -118,6 +133,19 @@ type StatResponse struct {
 	// the log has been unable to write; on a healthy topic it is omitted, for a
 	// healthy log with nothing to write keeps an old one.
 	LastFlushOK int64 `json:"last_flush_ok,omitempty"`
+
+	// The members below say that retention is deleting records a consumer has
+	// not read. Each is omitted when empty or zero.
+
+	// StaleConsumers names the protected consumers that quill's consumer_ttl
+	// found stale at its last retention pass and that the caller may take (as
+	// in GET …/consumers, a consumer it may not take is not named). Their
+	// protection has ended: retention deletes what they have not read.
+	StaleConsumers []string `json:"stale_consumers,omitempty"`
+	// DroppedSegments counts the segments deleted while some consumer's offset
+	// was below them, since the relay opened the topic's log (it is not
+	// stored, so a restart or a reopen of the log starts it again at 0).
+	DroppedSegments uint64 `json:"dropped_segments,omitempty"`
 }
 
 // TopicsResponse answers GET /v1/topics.

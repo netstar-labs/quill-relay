@@ -67,6 +67,7 @@ func TestControlBodies(t *testing.T) {
 		`{"head":0,"first":1,"records":0,"bytes":0,"segments":1}`:                                                                        StatResponse{First: 1, Segments: 1},
 		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"flush_failing":true,"buffered_records":3,"last_flush_ok":1700000000}`: StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, FlushFailing: true, BufferedRecords: 3, LastFlushOK: at},
 		`{"head":0,"first":1,"records":0,"bytes":0,"segments":1,"disk_full":true,"last_flush_ok":1700000000}`:                            StatResponse{First: 1, Segments: 1, DiskFull: true, LastFlushOK: at},
+		`{"head":9,"first":4,"records":5,"bytes":512,"segments":2,"stale_consumers":["billing","tail"],"dropped_segments":3}`:            StatResponse{Head: 9, First: 4, Records: 5, Bytes: 512, Segments: 2, StaleConsumers: []string{"billing", "tail"}, DroppedSegments: 3},
 		`{"topics":["audit","events"]}`: TopicsResponse{Topics: []string{"audit", "events"}},
 		`{"streams":[{"id":"000102030405060708090a0b0c0d0e0f","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`: StreamsResponse{Streams: []StreamInfo{{
 			ID: "000102030405060708090a0b0c0d0e0f", HWM: 301, LastCentral: 1001, LastSeen: 1700000002, GapsTotal: 1, Gaps: []Gap{{42, 299}}}}},
@@ -107,6 +108,9 @@ func TestControlBodiesNamedByTheProtocol(t *testing.T) {
 		`{"consumers":[{"name":"billing","offset":5001,"lag":120,"protected":true,"leased":true},{"name":"tail","offset":1,"lag":0,"damaged":true}]}`: ConsumersResponse{Consumers: []ConsumerInfo{
 			{Name: "billing", Offset: 5001, Lag: 120, Protected: true, Leased: true},
 			{Name: "tail", Offset: 1, Damaged: true}}},
+		`{"consumers":[{"name":"billing","offset":1,"lag":30,"protected":true,"leased":true,"behind_first":true,"stale":true},{"name":"tail","offset":1,"lag":30,"behind_first":true}]}`: ConsumersResponse{Consumers: []ConsumerInfo{
+			{Name: "billing", Offset: 1, Lag: 30, Protected: true, Leased: true, BehindFirst: true, Stale: true},
+			{Name: "tail", Offset: 1, Lag: 30, BehindFirst: true}}},
 		`{"streams":[{"id":"000102030405060708090a0b0c0d0e0f","hwm":40,"last_central":1001,"last_seen":1700000002,"resets":2,"last_reset_at":1700000100,"last_sum":"0000abcd"}]}`: StreamsResponse{Streams: []StreamInfo{{
 			ID: "000102030405060708090a0b0c0d0e0f", HWM: 40, LastCentral: 1001, LastSeen: 1700000002, Resets: 2, LastResetAt: 1700000100, LastSum: "0000abcd"}}},
 	} {

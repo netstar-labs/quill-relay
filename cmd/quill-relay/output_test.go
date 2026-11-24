@@ -71,6 +71,10 @@ func TestStatIsWrittenByHandWrittenLiterals(t *testing.T) {
 		{"disk full", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, DiskFull: true, LastFlushOK: time.Unix(1700000000, 0)},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"disk full: the topic's free space is below its floor and every append is refused; last write 2023-11-14T22:13:20Z\n"},
+		{"stale consumers and dropped segments", client.Stats{Head: 9, First: 4, Records: 6, Bytes: 100, Segments: 1, StaleConsumers: []string{"billing", "a\x1bb"}, DroppedSegments: 3},
+			"head 9\nfirst 4\nrecords 6\nbytes 100\nsegments 1\n" +
+				"stale consumers: billing, a\\x1bb: consumer_ttl has ended their protection, so retention deletes what they have not read\n" +
+				"dropped segments: 3: deleted while a consumer was still below them, since the relay opened this topic's log\n"},
 		{"flush failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, FlushFailing: true, BufferedRecords: 3},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"flush failing: the relay cannot write this topic's log; 3 records are held in memory and are not durable\n"},
@@ -114,6 +118,10 @@ func TestConsumersAreWrittenByHandWrittenLiterals(t *testing.T) {
 			"c offset 1 lag 2 protected leased DAMAGED"},
 		{"leased", client.ConsumerInfo{Name: "c", Offset: 1, Lag: 2, Leased: true}, "c offset 1 lag 2 leased"},
 		{"damaged", client.ConsumerInfo{Name: "c", Damaged: true}, "c offset 0 lag 0 DAMAGED"},
+		{"released by consumer_ttl", client.ConsumerInfo{Name: "c", Offset: 1, Lag: 30, Protected: true, Leased: true, BehindFirst: true, Stale: true},
+			"c offset 1 lag 30 protected leased BEHIND-FIRST STALE"},
+		{"behind first only", client.ConsumerInfo{Name: "c", Offset: 1, Lag: 30, BehindFirst: true}, "c offset 1 lag 30 BEHIND-FIRST"},
+		{"stale only", client.ConsumerInfo{Name: "c", Offset: 4, Lag: 5, Protected: true, Stale: true}, "c offset 4 lag 5 protected STALE"},
 	} {
 		if got := consumerLine(tc.ci); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)

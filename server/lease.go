@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -440,6 +441,10 @@ func (s *Server) handleConsumers(c *call) error {
 		ci := wire.ConsumerInfo{Name: info.Name, Offset: info.Offset, Protected: info.Protected, Leased: leased, Damaged: info.Err != nil}
 		if info.Err == nil && info.Offset <= st.Head {
 			ci.Lag = st.Head + 1 - info.Offset
+		}
+		if info.Err == nil {
+			ci.BehindFirst = info.Offset < st.First
+			ci.Stale = info.Protected && info.Offset <= st.Head && slices.Contains(st.StaleConsumers, info.Name)
 		}
 		out.Consumers = append(out.Consumers, ci)
 	}

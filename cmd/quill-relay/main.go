@@ -757,6 +757,16 @@ func writeStats(w io.Writer, st client.Stats) {
 	if st.FlushFailing {
 		fmt.Fprintf(w, "flush failing: the relay cannot write this topic's log; %d records are held in memory and are not durable%s\n", st.BufferedRecords, sinceLastWrite(st))
 	}
+	if len(st.StaleConsumers) > 0 {
+		names := make([]string, len(st.StaleConsumers))
+		for i, n := range st.StaleConsumers {
+			names[i] = printable(n)
+		}
+		fmt.Fprintf(w, "stale consumers: %s: consumer_ttl has ended their protection, so retention deletes what they have not read\n", strings.Join(names, ", "))
+	}
+	if st.DroppedSegments > 0 {
+		fmt.Fprintf(w, "dropped segments: %d: deleted while a consumer was still below them, since the relay opened this topic's log\n", st.DroppedSegments)
+	}
 }
 
 // sinceLastWrite is the end of the disk full and flush failing lines: when the
@@ -823,7 +833,7 @@ func consumerLine(ci client.ConsumerInfo) string {
 	for _, mark := range []struct {
 		on   bool
 		text string
-	}{{ci.Protected, " protected"}, {ci.Leased, " leased"}, {ci.Damaged, " DAMAGED"}} {
+	}{{ci.Protected, " protected"}, {ci.Leased, " leased"}, {ci.Damaged, " DAMAGED"}, {ci.BehindFirst, " BEHIND-FIRST"}, {ci.Stale, " STALE"}} {
 		if mark.on {
 			line += mark.text
 		}

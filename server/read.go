@@ -202,6 +202,12 @@ func (s *Server) handleStat(c *call) error {
 	if (st.FlushFailing || st.DiskFull) && !st.LastFlushOK.IsZero() {
 		out.LastFlushOK = st.LastFlushOK.Unix()
 	}
+	out.DroppedSegments = st.Dropped
+	for _, name := range st.StaleConsumers {
+		if c.allow(OpConsume, name, false) == nil { // the consumers answer's rule (decision 53)
+			out.StaleConsumers = append(out.StaleConsumers, name)
+		}
+	}
 	return c.json(out)
 }
 

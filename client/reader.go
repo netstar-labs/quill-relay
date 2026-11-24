@@ -63,6 +63,15 @@ type Stats struct {
 	// LastFlushOK is when the log last wrote successfully, to the second. It is
 	// set only with FlushFailing or DiskFull, and is the zero time otherwise.
 	LastFlushOK time.Time
+	// StaleConsumers names the protected consumers, among those this client's
+	// principal may use, that the relay's consumer_ttl has found stale: they no
+	// longer hold segments back, so retention deletes what they have not read.
+	// Nil from a relay that does not report it.
+	StaleConsumers []string
+	// DroppedSegments is how many segments the relay deleted while some
+	// consumer's offset was below them, since it opened the topic's log (a
+	// restart starts it again at 0). 0 from a relay that does not report it.
+	DroppedSegments uint64
 }
 
 // Reader reads one topic by central sequence. Its methods have the shapes of
@@ -267,7 +276,8 @@ func (r *Reader) Head() (uint64, error) {
 func (r *Reader) Stat() (Stats, error) {
 	resp, err := control[wire.StatResponse](r.c, context.Background(), http.MethodGet, r.path("/stat"), nil, "", nil)
 	st := Stats{Head: resp.Head, First: resp.First, Records: resp.Records, Bytes: resp.Bytes, Segments: resp.Segments, DedupIncomplete: resp.DedupIncomplete,
-		FlushFailing: resp.FlushFailing, DiskFull: resp.DiskFull, BufferedRecords: resp.BufferedRecords}
+		FlushFailing: resp.FlushFailing, DiskFull: resp.DiskFull, BufferedRecords: resp.BufferedRecords,
+		StaleConsumers: resp.StaleConsumers, DroppedSegments: resp.DroppedSegments}
 	if resp.LastFlushOK != 0 {
 		st.LastFlushOK = time.Unix(resp.LastFlushOK, 0)
 	}
@@ -292,6 +302,15 @@ type ConsumerInfo struct {
 	Protected bool
 	Leased    bool // a remote client holds it now
 	Damaged   bool // the relay cannot read its file
+	// BehindFirst says the offset is below the first record the log retains:
+	// the records between were deleted before the consumer read them. Lag still
+	// counts them. False from a relay that does not report it.
+	BehindFirst bool
+	// Stale says the consumer is protected and behind, and the relay's
+	// consumer_ttl has found it stale: Protected is the stored flag, and the
+	// consumer no longer holds segments back. False from a relay that does not
+	// report it.
+	Stale bool
 }
 
 // Consumers lists the topic's consumers that this client's principal may use.
