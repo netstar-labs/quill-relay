@@ -266,6 +266,21 @@ that is not sure which shipper it runs can say so without a toolchain.
   wakes after five seconds with nothing to send** (one small request, not one per batch). If the mark is below
   the shipper's own offset, because the relay was restored from a backup, it takes the consumer back and ships
   the records again, and logs a Warn, `shipping again from the relay's mark` (`from`, `was`, `records`).
+- **The shipper says when it cannot compare the record at the mark.** The relay checks a restored edge log by the
+  record it stored at the stream's mark. When its own retention or caps have deleted that record, it has nothing
+  to give, and a restored log that has grown past the mark looks like an intact one. If the relay knows the
+  stream, the mark is above zero, the log's head is at or above it and the stream has never been reset, the
+  shipper logs one Warn, `the relay's record at the mark is not available (its retention deleted it, or the stream
+  was reset), so a restored edge log cannot be told from an intact one` (`relay_hwm`, `edge_head`), and goes on
+  shipping. It means: if this log was restored from a backup since the shipper last ran, records of it at or
+  below the mark were taken as already stored and are lost on the relay; the Warn cannot say whether that
+  happened. If you restored the log, do not leave it: stop the shipper, lower the stream with
+  `quill-relay reset -stream ID -to N`, where N is one less than the offset the backup's consumer held (the last record the backup says was
+  shipped; read it from the backup, not from the live log, whose consumer has moved on once the shipper has run),
+  and start the shipper, which ships again from N + 1 (see "When an edge log is restored from a backup", below). If you
+  did not, the Warn is only what it says, and the shipper is right to go on. An edge that was idle for longer
+  than the relay's retention gets it at its next start. The exit status is unchanged, and a stream that has
+  been reset gets no Warn, because a reset also leaves no record to compare.
 - **A gap over records this shipper shipped is a Warn and is counted.** When the relay records a gap before a
   batch that follows the last one it acknowledged, the edge deleted nothing, so the relay lost the range, for
   instance a relay restored from a backup while the shipper was sending. The shipper logs `the relay holds less
@@ -293,7 +308,15 @@ that is not sure which shipper it runs can say so without a toolchain.
 
 A log restored to an older state has sequences the relay has already seen, now naming different records. The
 relay would skip them as duplicates. The shipper detects this, when it starts and on every acknowledgement,
-and **stops, shipping nothing** (`quill-ship run` exits 3). Recovery is a decision:
+and **stops, shipping nothing** (`quill-ship run` exits 3), with one exception: it can compare only the record
+the relay stored at the stream's mark, and when the relay's own retention has deleted that record, a restored
+log that has grown to the mark or past it passes, and its records at or below the mark are skipped as
+duplicates. The shipper then says so in one Warn at its start, `the relay's record at the mark is not
+available`, and ships. If you have restored this log, treat that Warn as the stop above and recover by hand:
+stop the shipper, lower the stream with `quill-relay reset -stream ID -to N`, where N is one less than the
+offset the backup's consumer held (that is, the last record the backup says was shipped; read it from the
+backup, not from the live log, whose consumer has moved on once the shipper has run), and start the shipper. It ships again from N + 1, and what the relay already holds above N is stored a second time.
+`quill-ship reset` does not do this, because it finds the log not rewound. Recovery is a decision:
 
 ```sh
 quill-ship reset -dir /var/lib/app/log -identity /etc/quill/edge.key -topic events -reason "restored from 02:00 backup"

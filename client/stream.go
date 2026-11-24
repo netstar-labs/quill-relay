@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"time"
@@ -36,6 +37,12 @@ type StreamState struct {
 	// longer in its log, or the mark was reset below it.
 	LastSum uint32
 	HasSum  bool
+	// Resets is how many times the relay has seen the stream's sequence fall: an
+	// operator's reset, or records of a stream it had forgotten stored again. A
+	// mark that was lowered by a reset has no sum until a record is stored above
+	// it, so a caller that finds no sum can tell a reset mark from a record the
+	// relay deleted only when this is zero.
+	Resets int
 }
 
 // RecordSum is the checksum a caller compares with StreamState.LastSum to tell
@@ -158,7 +165,7 @@ func (s *Stream) State(ctx context.Context) (StreamState, error) {
 	if want := hex.EncodeToString(s.id[:]); len(resp.Streams) != 1 || resp.Streams[0].ID != want {
 		return StreamState{}, fmt.Errorf("relay: asked for stream %s, answered with %d streams, the first %q", want, len(resp.Streams), resp.Streams[0].ID)
 	}
-	st := StreamState{Known: true, HWM: resp.Streams[0].HWM}
+	st := StreamState{Known: true, HWM: resp.Streams[0].HWM, Resets: int(min(resp.Streams[0].Resets, math.MaxInt32))}
 	st.LastSum, st.HasSum = wire.ParseSum(resp.Streams[0].LastSum)
 	return st, nil
 }

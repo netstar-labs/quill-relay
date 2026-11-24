@@ -120,6 +120,11 @@ type Shipper struct {
 	// sequence the relay lacks. Zero when it did not. Run applies it; Reset ignores it.
 	resendFrom uint64
 
+	// noSumWarned is set once rewound has said that the relay has no record at
+	// its mark to compare, so that the line is said once for this shipper and
+	// not at every look at the relay.
+	noSumWarned bool
+
 	mu   sync.Mutex
 	stat Stat
 	warn logbudget.Budget // a retry is logged once a minute
@@ -256,6 +261,16 @@ func (s *Shipper) rewound(ctx context.Context) error {
 			client.RecordSum(recs[0].At, recs[0].Payload) != st.LastSum {
 			return &RewoundError{RelayHWM: st.HWM, EdgeHead: head, Differs: true}
 		}
+	} else if st.HWM > 0 && st.Resets == 0 && !s.noSumWarned {
+		// The relay has no record at its mark to compare: its caps or retention
+		// deleted it. The head is at or above the mark here (above, it was refused),
+		// so a restored log that has grown past the mark cannot be told from an
+		// intact one. A mark that a reset lowered has no sum either, and is no
+		// restore: it is left out, as is any stream the relay has reset or stored
+		// again, which the sum's absence cannot be read for.
+		s.noSumWarned = true
+		s.log.Warn("the relay's record at the mark is not available (its retention deleted it, or the stream was reset), so a restored edge log cannot be told from an intact one: records of this log at or below the mark are taken as already stored",
+			"relay_hwm", st.HWM, "edge_head", head)
 	}
 	return nil
 }

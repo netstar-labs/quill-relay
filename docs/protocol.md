@@ -209,7 +209,11 @@ not the last one stored.
 A sender whose records come from a log (a shipper) uses the mark and the check to tell that its log was
 **rewound**, that is, restored to an older state: the relay's mark is above the log's head, or the log's
 record at the mark does not have that check. A rewound sender must not send: its sequences at or below the mark
-would be skipped as duplicates although they are other records.
+would be skipped as duplicates although they are other records. When the check is absent the sender can
+compare nothing. `resets` in the same answer tells a mark that a reset lowered (no check until a record is
+stored above it) from one whose record the relay deleted, which is the case where a restored log passes, only
+when it is zero: a non-zero count says the relay saw the stream's sequence fall at some time, and the missing
+check cannot then be read either way. When `resets` is zero, the shipper says so in one Warn at start.
 
 **`POST …/streams/{id}/reset`**, body `{"to":40,"reason":"edge restored from backup"}`, lowers the mark of the
 caller's own stream `id` to `to`. Records the stream sends above `to` are then stored as new; records at or
