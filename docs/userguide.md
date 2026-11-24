@@ -431,7 +431,11 @@ same file.
 
 ### Looking at it
 
-- `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
+- `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens. It is
+  written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
+  at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
+  the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
+  on errors that matches on the message.
 - `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
 - A key that a rotation has retired, and that a client is still using, is logged once, as `retiring key in use`
   (see Rotating a client's key).

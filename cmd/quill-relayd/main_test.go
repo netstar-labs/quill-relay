@@ -449,3 +449,38 @@ func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
 		}
 	})
 }
+
+// SIGUSR1 is answered at every log level: the state is written at the lowest
+// of Info, Warn and Error that the log's level lets through, so a relay
+// logging only warnings or errors still shows its connections, refusals and
+// topics (decision 79). With the level at info or below, nothing changes.
+func TestTheStateIsLoggedAtTheLowestLevelTheLogKeeps(t *testing.T) {
+	for _, tc := range []struct{ level, want string }{{"debug", "INFO"}, {"info", "INFO"}, {"warn", "WARN"}, {"error", "ERROR"}} {
+		t.Run(tc.level, func(t *testing.T) {
+			s := newSite(t)
+			s.write(fmt.Sprintf(`"topics":{"events":{"retention":"-1s"}},"log_level":%q`, tc.level))
+			d := s.start()
+			c, _ := s.client(d, "edge")
+			if _, err := appendTo(c, "events", 1, 3); err != nil {
+				t.Fatal(err)
+			}
+			d.signals <- syscall.SIGUSR1
+			d.wait("topic=events head=3")
+			d.wait("connections=1")
+			var lines []string
+			for _, l := range strings.Split(d.log.String(), "\n") {
+				if strings.Contains(l, "msg=state") {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 2 {
+				t.Fatalf("want the connections line and one topic line, got %d:\n%s", len(lines), d.log.String())
+			}
+			for _, l := range lines {
+				if !strings.Contains(l, "level="+tc.want+" ") {
+					t.Errorf("at log_level %s the state line is not at %s: %s", tc.level, tc.want, l)
+				}
+			}
+		})
+	}
+}

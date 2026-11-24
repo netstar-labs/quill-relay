@@ -13,7 +13,8 @@
 //	SIGHUP   read the configuration, the access file and the key files again:
 //	         topics are added and removed, limits, access rules and the
 //	         relay's keys change, with no restart
-//	SIGUSR1  log the relay's state: topics, connections, refusals
+//	SIGUSR1  log the relay's state: topics, connections, refusals, at the
+//	         lowest of Info, Warn and Error that log_level lets through
 //	SIGTERM, SIGINT   stop: finish the requests in flight, write the
 //	         checkpoints, close the logs. While the logs are still opening at
 //	         start, the stop ends the process at once, without waiting for them;
@@ -346,12 +347,24 @@ func changedAtRestart(was, now *config.File) []setting {
 	return out
 }
 
-// logState writes the relay's state to its log.
+// logState writes the relay's state to its log, at the lowest of Info, Warn
+// and Error that the log's level lets through: the state is what the signal
+// asks for, so it is not hidden by a level that keeps only warnings or errors,
+// and it is not raised to Error beyond what the level needs, where an alert on
+// errors would take it for a fault.
 func logState(logger *slog.Logger, s *server.Server) {
+	ctx := context.Background()
+	level := slog.LevelError
+	for _, l := range []slog.Level{slog.LevelInfo, slog.LevelWarn} {
+		if logger.Handler().Enabled(ctx, l) {
+			level = l
+			break
+		}
+	}
 	st := s.Stat()
-	logger.Info("state", "connections", st.Conns, "connections_refused", st.ConnsRefused, "refusals", fmt.Sprint(st.Refusals))
+	logger.Log(ctx, level, "state", "connections", st.Conns, "connections_refused", st.ConnsRefused, "refusals", fmt.Sprint(st.Refusals))
 	for name, t := range st.Topics {
-		logger.Info("state", "topic", name, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes,
+		logger.Log(ctx, level, "state", "topic", name, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes,
 			"streams", t.Streams, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets))
 	}
 }
