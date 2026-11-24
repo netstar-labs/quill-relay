@@ -428,6 +428,8 @@ same file.
 
 - `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
 - `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
+- A key that a rotation has retired, and that a client is still using, is logged once, as `retiring key in use`
+  (see Rotating a client's key).
 - **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client
   cannot fill the log. Keys that are not enrolled share one line a minute. A key that was enrolled and whose grace has ended (a client
   that was not restarted with its new key file) is the exception: its line is `kind=key_expired`, under the
@@ -570,6 +572,13 @@ quill-relay rotate -identity /etc/quill/edge.key
 The client makes a new key, the relay binds it to the same principal, and the old key keeps working for the
 grace period (`key_grace`, 24 hours). **Programs still running with the old key must be restarted within the
 grace period.** If the command is interrupted, run it again: it finishes what it began.
+
+To learn whether a program is still on the old key before the grace period ends, look for the relay's Info
+line `retiring key in use`, with the `principal`, the old `key` and when it `expires`. It is written the first
+time a request is made with that key since the relay started, and not again for that key; a relay restarted
+during the grace period writes it again at the first request. A key that is retiring and never appears in
+such a line has not been used since the relay started. The line says that some program is on the key, not
+which host: the relay does not log requests.
 
 A key that a rotation has retired works for the grace period and no longer than that: it cannot start another
 rotation (the relay answers 403 `enrol_refused`), cannot be bound again by redeeming a rotation secret, and a rotation secret that it was given before it was retired no longer binds a successor (the relay answers 403 `enrol_refused` and the secret is not spent).

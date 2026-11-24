@@ -4,8 +4,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +51,38 @@ type Keys struct {
 	cfg   KeysConfig
 	store *keys.Store
 	cur   atomic.Pointer[relayKey]
+
+	retiring reported // the retiring keys whose first use was logged
+}
+
+// reported is a bounded memory of the keys a log line was written for: at most
+// keys.MaxKeysPerPrincipal for each principal, the number of keys a principal
+// can hold at once, the oldest forgotten first. A principal that rotates through
+// more keys than that in the life of the process can have an old one reported
+// again, which is a repeated line and not a lost one.
+type reported struct {
+	mu          sync.Mutex
+	byPrincipal map[string][]keys.ID
+}
+
+// first reports whether key of principal was not reported yet, and remembers it.
+func (r *reported) first(principal string, key keys.ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	known := r.byPrincipal[principal]
+	for _, k := range known {
+		if k == key {
+			return false
+		}
+	}
+	if len(known) >= keys.MaxKeysPerPrincipal {
+		known = known[1:]
+	}
+	if r.byPrincipal == nil {
+		r.byPrincipal = map[string][]keys.ID{}
+	}
+	r.byPrincipal[principal] = append(known, key)
+	return true
 }
 
 // relayKey is what Reload read from the key files.
@@ -138,11 +172,19 @@ var ErrUnavailable = errors.New("relay: authentication is unavailable")
 
 // Authenticate returns the principal the request's TLS key is bound to.
 func (k *Keys) Authenticate(r *http.Request) (string, error) {
+	return k.authenticate(r, nil)
+}
+
+// authenticate is Authenticate. If log is not nil it also writes one Info line
+// the first time in the life of this Keys that a retiring key (one a rotation
+// gave an end to) authenticates: before its grace period is over, that is the
+// only sign an operator can have that a client is still on its old key.
+func (k *Keys) authenticate(r *http.Request, log *slog.Logger) (string, error) {
 	key, err := keys.State(r.TLS)
 	if err != nil {
 		return "", err
 	}
-	principal, ok, err := k.store.Lookup(key)
+	b, ok, err := k.store.Find(key)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
@@ -152,7 +194,11 @@ func (k *Keys) Authenticate(r *http.Request) (string, error) {
 		}
 		return "", fmt.Errorf("the key %s is not enrolled", key)
 	}
-	return principal, nil
+	if log != nil && b.Expires != 0 && k.retiring.first(b.Principal, key) {
+		log.Info("retiring key in use", "principal", b.Principal, "key", key.String(),
+			"expires", time.Unix(b.Expires, 0).UTC().Format(time.RFC3339))
+	}
+	return b.Principal, nil
 }
 
 // keyEnded is Authenticate's refusal of a key that was enrolled and has

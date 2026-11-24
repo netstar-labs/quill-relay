@@ -263,15 +263,23 @@ func (s *Store) current() *snapshot {
 // Lookup returns the principal a key is bound to, if it is bound and has not
 // expired. An error means the bindings could not be read (ErrUnavailable).
 func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
+	b, ok, err := s.Find(key)
+	return b.Principal, ok, err
+}
+
+// Find is Lookup that returns the whole binding, so that a caller can see
+// whether the key is retiring: its Expires is not zero. The binding is the zero
+// Binding unless ok.
+func (s *Store) Find(key ID) (b Binding, ok bool, err error) {
 	sn := s.current()
 	if sn.err != nil {
-		return "", false, sn.err
+		return Binding{}, false, sn.err
 	}
-	b, ok := sn.byKey[key]
+	b, ok = sn.byKey[key]
 	if !ok || expired(b.Expires, s.now()) {
-		return "", false, nil
+		return Binding{}, false, nil
 	}
-	return b.Principal, true, nil
+	return b, true, nil
 }
 
 // Ended returns the principal a key was bound to if the file still holds the

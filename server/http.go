@@ -473,7 +473,13 @@ func (s *Server) authenticate(r *http.Request) (string, error) {
 	if !tls13(r) {
 		return "", errors.New("the request did not arrive over TLS 1.3")
 	}
-	principal, err := s.cfg.Authenticator.Authenticate(r)
+	var principal string
+	var err error
+	if s.auth != nil {
+		principal, err = s.auth.authenticate(r, s.log)
+	} else {
+		principal, err = s.cfg.Authenticator.Authenticate(r)
+	}
 	if err != nil {
 		return "", err
 	}
