@@ -446,6 +446,11 @@ same file.
   so does a request whose client gave up while it waited (`request abandoned`), once per principal a minute, with its `addr`.
   A line that carries text a peer chose, such as a handshake failure that quotes its certificate, is cut at 1 KiB
   and ends `...(cut)`; so is the text of an error the client library returns for a relay that could not be reached.
+- **Connections closed before any request is authenticated** have no principal to key a line on. One closed on arrival
+  because a limit was reached is `connection refused`, and one that made no authenticated request within
+  `limits.auth_timeout` is `connection closed`; each is a Warn with `addr` (the source of the one it was written for),
+  `bound` (`limits.conns`, `limits.conns_per_address` or `limits.auth_timeout`) and `held_back`, one line a minute for
+  each bound. A client that sees such a connection end with no answer at all finds the reason there.
 - The relay's own log lines and quill's pass through one queue of 1024 that never blocks an append, a stop or the
   answer to a refusal. If the log's output stalls and the queue fills, a Warn or Error line is kept and the oldest queued Debug or Info line is dropped for it; a Warn
   or Error is dropped only when the queue holds nothing lower. When the output moves again one Warn line says what
@@ -647,7 +652,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 503 | The relay is at a limit, reopening a log, unable to read its key bindings (or they were there and are gone), or stopping | Retry after `Retry-After` |
 
 A connection closed with no answer at all is the connection limit, or 20 seconds without an authenticated
-request.
+request. The relay logs both (see Looking at it).
 
 ## What it does not do
 

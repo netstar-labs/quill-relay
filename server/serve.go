@@ -72,7 +72,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	cur := s.limits()
 	limited := &limitListener{
 		Listener: ln, max: cur.Conns, perAddr: cur.ConnsPerAddress, authTimeout: cur.AuthTimeout,
-		refused: &s.connsRefused, byAddr: map[netip.Addr]int{},
+		refused: &s.connsRefused, byAddr: map[netip.Addr]int{}, warn: s.connNotice,
 	}
 	s.servers = append(s.servers, srv)
 	s.listens = append(s.listens, limited)
@@ -94,6 +94,7 @@ type limitListener struct {
 	max, perAddr int
 	authTimeout  time.Duration
 	refused      *atomic.Uint64
+	warn         func(msg string, src netip.Addr, bound string) // says a connection was closed by a bound; nil says nothing
 
 	mu     sync.Mutex
 	open   int
@@ -108,7 +109,13 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		}
 		src := source(c.RemoteAddr().String())
 		l.mu.Lock()
-		full := l.open >= l.max || l.byAddr[src] >= l.perAddr
+		bound := ""
+		if l.open >= l.max {
+			bound = "limits.conns"
+		} else if l.byAddr[src] >= l.perAddr {
+			bound = "limits.conns_per_address"
+		}
+		full := bound != ""
 		authTimeout := l.authTimeout // under the lock: Reload writes it there
 		if !full {
 			l.open++
@@ -118,11 +125,14 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		if full {
 			l.refused.Add(1)
 			c.Close()
+			if l.warn != nil {
+				l.warn("connection refused", src, bound)
+			}
 			continue
 		}
 		lc := &limitConn{Conn: c, l: l, src: src}
 		// The timer's function must not read the field it is being assigned to.
-		lc.unauthenticated = time.AfterFunc(authTimeout, func() { lc.end() })
+		lc.unauthenticated = time.AfterFunc(authTimeout, lc.timedOut)
 		return lc, nil
 	}
 }
@@ -146,7 +156,14 @@ func (c *limitConn) Close() error {
 
 // end closes the connection and gives its place back, once.
 func (c *limitConn) end() error {
+	c.release()
+	return c.Conn.Close()
+}
+
+// release gives the connection's place back, and reports whether this call was the one that did.
+func (c *limitConn) release() (first bool) {
 	c.once.Do(func() {
+		first = true
 		c.l.mu.Lock()
 		c.l.open--
 		if c.l.byAddr[c.src]--; c.l.byAddr[c.src] == 0 {
@@ -154,7 +171,16 @@ func (c *limitConn) end() error {
 		}
 		c.l.mu.Unlock()
 	})
-	return c.Conn.Close()
+	return first
+}
+
+// timedOut closes a connection that made no authenticated request in time. It says so
+// unless the connection was already closed, as when the timer fired as the peer left.
+func (c *limitConn) timedOut() {
+	if c.release() && c.l.warn != nil {
+		c.l.warn("connection closed", c.src, "limits.auth_timeout")
+	}
+	c.Conn.Close()
 }
 
 // fileLimit is the process's limit on open file descriptors.
@@ -179,6 +205,16 @@ func (s *Server) notice(principal, kind, msg string, args ...any) {
 func (s *Server) noticeUnder(key, principal, kind, msg string, args ...any) {
 	if ok, held := s.budget.Allow(key, s.cfg.now()); ok {
 		s.log.Warn(msg, append([]any{"principal", principal, "kind", kind, "held_back", held}, args...)...)
+	}
+}
+
+// connNotice logs, under the budget, a connection that a limit closed before any request was
+// authenticated, so there is no principal to key it on: one line a minute for each bound, with the
+// source of the connection it was written for and the count of the others held back. Without it
+// the operator's own client sees an unexplained EOF and the relay's log is silent.
+func (s *Server) connNotice(msg string, src netip.Addr, bound string) {
+	if ok, held := s.budget.Allow("\x00conn\x00"+bound, s.cfg.now()); ok {
+		s.log.Warn(msg, "held_back", held, "addr", src, "bound", bound)
 	}
 }
 
