@@ -124,6 +124,15 @@ carries the relay's key, so the client checks the relay before it sends anything
 first use in either direction. Whoever redeems a token first gets the principal: send it over a channel you
 trust, and keep its life short.
 
+When `enrol` fails, read what it says before issuing another token. A refusal of 403 `enrol_refused`, or a
+failure before the request was sent, leaves no key file, and the token is spent or was never good. A 503 `busy`
+with a `Retry-After`, such as the relay's limit of enrolment attempts a minute (`limits.enrol_attempts`), is
+the relay's answer before it looked at the token: the key file is removed, the token is **unspent**, and
+`enrol` says so and for how many seconds to wait. Run the same command with the same token after that time. Only an answer that may
+have come after the relay bound the key (a 500, a 5xx with no relay code, or an answer that never arrived) leaves
+the key file and says the outcome is unknown: check with `quill-relay enrol list` on the relay, and remove the
+file or enrol again with a new token.
+
 **By hand**, when you would rather not have a token in transit. The client makes its key, knowing the relay's:
 
 ```sh
@@ -792,6 +801,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 429 | Too many requests, waiting reads, leases or keys for this principal; or too many enrolment attempts | Retry |
 | 500 | The relay could not store or read | Retry; look at the relay's log |
 | 503 | The relay is at a limit, reopening a log, unable to read its key bindings (or they were there and are gone), or stopping | Retry after `Retry-After` |
+| 503 `busy` with `Retry-After`, from `enrol` | The relay did not process the enrolment: the token is unspent | Run `enrol` again with the same token after the time given |
 
 A connection closed with no answer at all is the connection limit, or 20 seconds without an authenticated
 request. The relay logs both (see Looking at it).

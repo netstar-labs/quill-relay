@@ -168,7 +168,10 @@ func (id *identity) learn(resp *http.Response) {
 // taken to the wrong host gives nothing away. If the relay refuses with a 4xx
 // status, or the request was never sent (the connection was not made, or the
 // TLS handshake failed before any of the request was written), the key file is
-// removed again. If the relay answers 5xx, or its answer is lost, the relay
+// removed again. If the relay answers 503 with its code busy and a Retry-After,
+// it refused before it read the token: the key file is removed, nothing is
+// probed, and the error says that the token is unspent and when to try it again.
+// If the relay answers any other 5xx, or its answer is lost, the relay
 // may have bound the key all the same, so Enrol asks the relay whether the key
 // is now known: if it is, it returns "" and no error. If it cannot find out, it
 // keeps the key file and returns an error that is ErrEnrolUnknown. The file is
@@ -212,6 +215,12 @@ func Enrol(ctx context.Context, token, path string) (principal string, err error
 		// Refused before anything was bound, or never sent.
 		os.Remove(path)
 		return "", err
+	case errors.As(err, &refused) && refused.notProcessed():
+		// The relay's own 503 busy, with the time to try again: its budget or its shutdown
+		// refused the request before the token was read, and nothing was bound.
+		os.Remove(path)
+		return "", fmt.Errorf("relay client: the relay did not process the enrolment, so the token is unspent and can be tried again after %d seconds (%w)",
+			int((refused.RetryAfter+time.Second-1)/time.Second), err)
 	}
 	// A 5xx or no answer. The relay may have bound the key all the same.
 	if _, probe := c.Topics(); probe == nil {
@@ -219,6 +228,14 @@ func Enrol(ctx context.Context, token, path string) (principal string, err error
 	}
 	return "", fmt.Errorf("%w: the relay may hold the key in %s (%w); run Topics with it, or `enrol list` on the relay, to see whether it does, then remove the file or enrol again with a new token",
 		ErrEnrolUnknown, path, err)
+}
+
+// notProcessed reports whether the refusal is the relay's own 503 busy with a
+// Retry-After: the relay answers so only before it has read the request, and
+// never after it has bound a key. The code and the header tell it from any other
+// 5xx, which may follow a binding; the status alone does not.
+func (e *StatusError) notProcessed() bool {
+	return e.Status == http.StatusServiceUnavailable && e.Code == wire.CodeBusy && e.RetryAfter > 0
 }
 
 // unsent reports whether err shows that the enrolment request never reached

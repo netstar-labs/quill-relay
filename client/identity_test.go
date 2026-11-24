@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/internal/keys"
@@ -240,6 +241,14 @@ func equal(a, b []keys.ID) bool {
 // handler a test can wrap.
 func keyedServer(t *testing.T, wrap func(http.Handler) http.Handler) (ts *httptest.Server, root string, relay *keystest.Relay) {
 	t.Helper()
+	ts, root, relay, _ = keyedServerWith(t, server.Limits{}, wrap)
+	return ts, root, relay
+}
+
+// keyedServerWith is keyedServer with the relay's limits given, and the relay returned, so
+// that a test can reload them.
+func keyedServerWith(t *testing.T, limits server.Limits, wrap func(http.Handler) http.Handler) (ts *httptest.Server, root string, relay *keystest.Relay, srv *server.Server) {
+	t.Helper()
 	dir := t.TempDir()
 	root = filepath.Join(dir, "root")
 	relay = keystest.NewRelay(dir)
@@ -252,9 +261,9 @@ func keyedServer(t *testing.T, wrap func(http.Handler) http.Handler) (ts *httpte
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := server.New(server.Config{
+	srv, err = server.New(server.Config{
 		Root: root, Topics: []server.Topic{{Name: testTopic, Log: quill.Config{Retention: -1}}},
-		Authenticator: auth, Authorizer: rules,
+		Authenticator: auth, Authorizer: rules, Limits: limits,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -268,7 +277,7 @@ func keyedServer(t *testing.T, wrap func(http.Handler) http.Handler) (ts *httpte
 	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
 	ts.StartTLS()
 	t.Cleanup(func() { ts.Close(); srv.Close(); auth.Close() })
-	return ts, root, relay
+	return ts, root, relay, srv
 }
 
 func issueToken(t *testing.T, root string, ts *httptest.Server, relay *keystest.Relay) string {
@@ -453,6 +462,125 @@ func TestEnrolKeepsTheKeyFileUnlessTheKeyIsKnownUnbound(t *testing.T) {
 	gone := filepath.Join(dir, "gone.key")
 	if _, err := Enrol(context.Background(), issueToken(t, root, ts, relay), gone); err == nil || errors.Is(err, ErrEnrolUnknown) || exists(gone) {
 		t.Fatalf("Enrol at a relay that is down: %v, file kept %v", err, exists(gone))
+	}
+}
+
+// A 503 busy that carries a Retry-After is the relay's refusal before it read the token: it
+// bound nothing, so the token is unspent and the key file is removed, with no probe. Told apart
+// by the code and the header, never by the status: a 503 without the header, a 503 that is
+// not busy, a 500 and a 502 with the relay's own code and header all keep the probe, and
+// the key file when the probe finds nothing.
+func TestEnrolThatTheRelayDidNotProcessLeavesTheTokenUnspent(t *testing.T) {
+	var status atomic.Int32
+	var code, retryAfter atomic.Value
+	var probes atomic.Int64
+	ts, root, relay := keyedServer(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/enrol" {
+				probes.Add(1)
+			} else if st := int(status.Load()); st != 0 {
+				if ra, _ := retryAfter.Load().(string); ra != "" {
+					w.Header().Set("Retry-After", ra)
+				}
+				w.WriteHeader(st)
+				if c, _ := code.Load().(string); c != "" {
+					w.Write(wire.EncodeError(wire.ErrorBody{Code: c, Message: "stub"}))
+				}
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	dir := t.TempDir()
+	for i, tc := range []struct {
+		name        string
+		status      int
+		code, retry string
+		unspent     bool
+	}{
+		{"503 busy with Retry-After", 503, wire.CodeBusy, "7", true},
+		{"503 busy without Retry-After", 503, wire.CodeBusy, "", false},
+		{"503 busy with a Retry-After of 0", 503, wire.CodeBusy, "0", false},
+		{"503 with Retry-After and no code", 503, "", "7", false},
+		{"503 reopening with Retry-After", 503, wire.CodeReopening, "7", false},
+		{"500 storage with Retry-After", 500, wire.CodeStorage, "7", false},
+		{"502 busy with Retry-After", 502, wire.CodeBusy, "7", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status.Store(int32(tc.status))
+			code.Store(tc.code)
+			retryAfter.Store(tc.retry)
+			probes.Store(0)
+			path := filepath.Join(dir, fmt.Sprintf("case-%d.key", i))
+			_, err := Enrol(context.Background(), issueToken(t, root, ts, relay), path)
+			var se *StatusError
+			if !errors.As(err, &se) || se.Status != tc.status {
+				t.Fatalf("Enrol = %v, want the relay's %d", err, tc.status)
+			}
+			if tc.unspent {
+				if errors.Is(err, ErrEnrolUnknown) || exists(path) || probes.Load() != 0 {
+					t.Fatalf("a refusal that bound nothing: unknown %v, key file kept %v, probes %d: %v", errors.Is(err, ErrEnrolUnknown), exists(path), probes.Load(), err)
+				}
+				if msg := err.Error(); !strings.Contains(msg, "unspent") || !strings.Contains(msg, "7 seconds") || strings.Contains(msg, "new token") {
+					t.Fatalf("the error does not say the token is unspent and can be tried again after 7 seconds: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrEnrolUnknown) || !exists(path) || probes.Load() == 0 {
+				t.Fatalf("an answer that may follow a binding: unknown %v, key file kept %v, probes %d: %v", errors.Is(err, ErrEnrolUnknown), exists(path), probes.Load(), err)
+			}
+		})
+	}
+}
+
+// The relay's enrolment budget refuses with 503 busy before it reads the token, and the
+// token is redeemable afterwards: Enrol leaves no key file, and the same token enrols
+// once the budget allows it.
+func TestEnrolRefusedByTheRelaysBudgetCanBeTriedAgainWithTheSameToken(t *testing.T) {
+	// The budget is a fixed minute: do not start in its last seconds.
+	if s := time.Now().Second(); s >= 57 {
+		time.Sleep(time.Duration(60-s) * time.Second)
+	}
+	ts, root, relay, srv := keyedServerWith(t, server.Limits{EnrolAttempts: 1, EnrolAttemptsPerAddress: 100}, func(h http.Handler) http.Handler { return h })
+	dir := t.TempDir()
+	// One attempt uses the budget up: a token the relay does not know is refused with 403.
+	stray, err := keys.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Enrol(context.Background(), keys.Token{Addr: strings.TrimPrefix(ts.URL, "https://"), Pin: relay.Pin, Secret: stray}.String(), filepath.Join(dir, "stray.key"))
+	var se *StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusForbidden {
+		t.Fatalf("the first attempt: %v, want 403", err)
+	}
+	token := issueToken(t, root, ts, relay)
+	path := filepath.Join(dir, "edge.key")
+	_, err = Enrol(context.Background(), token, path)
+	if !errors.As(err, &se) || se.Status != http.StatusServiceUnavailable || se.Code != wire.CodeBusy || se.RetryAfter <= 0 {
+		t.Fatalf("the attempt over the budget: %v, want 503 busy with a Retry-After", err)
+	}
+	if errors.Is(err, ErrEnrolUnknown) || !strings.Contains(err.Error(), "unspent") {
+		t.Fatalf("the refusal is called unknown, or does not say the token is unspent: %v", err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("the key file was kept after a refusal that bound nothing")
+	}
+	// The budget allows another attempt (the next minute has the same effect): the same token enrols.
+	if err := srv.Reload([]server.Topic{{Name: testTopic, Log: quill.Config{Retention: -1}}}, server.Limits{EnrolAttempts: 100, EnrolAttemptsPerAddress: 100}); err != nil {
+		t.Fatal(err)
+	}
+	principal, err := Enrol(context.Background(), token, path)
+	if err != nil || principal != "edge" {
+		t.Fatalf("the same token after the refusal = %q, %v", principal, err)
+	}
+	c, err := Dial(Options{Identity: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Topics(); err != nil {
+		t.Fatalf("the key enrolled with the same token: %v", err)
 	}
 }
 
