@@ -429,7 +429,10 @@ same file.
 - `SIGUSR1` logs the state: connections, refusals by kind, and each topic's head, stream count and reopens.
 - `quill-relay stat`, `streams` and `consumers` show a topic from a client's side.
 - **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client
-  cannot fill the log. Keys that are not enrolled share one line a minute. The line names the source address
+  cannot fill the log. Keys that are not enrolled share one line a minute. A key that was enrolled and whose grace has ended (a client
+  that was not restarted with its new key file) is the exception: its line is `kind=key_expired`, under the
+  principal's own budget, and names the key, so a stranger's request cannot take its place; the client is
+  answered as any unenrolled key is. The line names the source address
   of the request it was written for (`addr`), and the others of that minute are only counted. Several limits answer
   with one code, 503 `busy` or 429 `principal_busy`, so a line names the one that was hit in `bound`: the limit to
   raise (`limits.concurrent`, `limits.per_principal`, `limits.waiting`, `limits.waiting_per_principal`, `limits.leases`,

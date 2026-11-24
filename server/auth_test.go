@@ -711,7 +711,8 @@ func TestUnenrolledKeysAreRefusedAlikeAndLoggedUnderABudget(t *testing.T) {
 	k.log.Reset()
 	k.clock.Advance(60)
 	answer(c)
-	if !strings.Contains(k.log.String(), "held_back=42") {
+	// The retired key's one request is held back under its principal's own line (kind=key_expired).
+	if !strings.Contains(k.log.String(), "held_back=41") {
 		t.Fatalf("after a minute:\n%s", k.log.String())
 	}
 	// 44 here, and one when Rotate asked whether its new key was already known.

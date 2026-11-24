@@ -147,10 +147,25 @@ func (k *Keys) Authenticate(r *http.Request) (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	case !ok:
+		if p, ended := k.store.Ended(key); ended {
+			return "", &keyEnded{principal: p, key: key}
+		}
 		return "", fmt.Errorf("the key %s is not enrolled", key)
 	}
 	return principal, nil
 }
+
+// keyEnded is Authenticate's refusal of a key that was enrolled and has
+// expired: the end of a rotation's grace. The client is told what any
+// unenrolled key is told; the relay's log names the principal, so that the
+// refusal is not lost among strangers' (see Server.Handler). It is not
+// exported: it is for the relay's own log.
+type keyEnded struct {
+	principal string
+	key       keys.ID
+}
+
+func (e *keyEnded) Error() string { return fmt.Sprintf("the key %s has expired", e.key) }
 
 // TLSConfig returns the configuration Serve listens with: TLS 1.3 only, a
 // client certificate required and judged by its shape alone, and no session

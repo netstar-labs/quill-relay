@@ -240,7 +240,11 @@ func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 		return
 	}
 	args := []any{"addr", src, "status", r.status, "cause", r.cause}
-	key := principal + "\x00" + r.body.Code
+	kind := r.body.Code
+	if r.kind != "" {
+		kind = r.kind
+	}
+	key := principal + "\x00" + kind
 	if r.bound != "" {
 		// Which bound answered is in the line, and the budget is per bound: one that is hit behind
 		// another in the same minute would otherwise be only a count in the first line's held_back.
@@ -250,5 +254,5 @@ func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 	if r.topic != "" {
 		args = append(args, "topic", r.topic, "consumer", r.consumer)
 	}
-	s.noticeUnder(key, principal, r.body.Code, "request refused", args...)
+	s.noticeUnder(key, principal, kind, "request refused", args...)
 }

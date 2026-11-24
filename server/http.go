@@ -258,6 +258,9 @@ type refusal struct {
 	bound string
 	// topic and consumer say which lease a lease_held or lease_lost refusal was about.
 	topic, consumer string
+	// kind is the log's kind and budget in place of the code's, for a refusal that is answered as the
+	// code says for every cause but whose line says more: a former client's, not a stranger's.
+	kind string
 }
 
 // bounded names the bound a refusal from slots.take hit, by its status: perPrincipal for the principal's
@@ -417,6 +420,14 @@ func (s *Server) Handler() http.Handler {
 			ref.cause = err
 			// Nothing more will be served on this connection, so it is not kept.
 			w.Header().Set("Connection", "close")
+			// A key that has ended is answered as any other, but its line is its principal's own, under
+			// that principal's budget, which a stranger's request cannot use up.
+			var ended *keyEnded
+			if errors.As(err, &ended) {
+				ref.kind = "key_expired"
+				s.send(w, r, ended.principal, ref)
+				return
+			}
 			s.send(w, r, "", ref)
 			return
 		}

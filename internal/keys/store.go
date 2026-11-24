@@ -274,6 +274,23 @@ func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
 	return b.Principal, true, nil
 }
 
+// Ended returns the principal a key was bound to if the file still holds the
+// binding and it has expired: a key retired by a rotation whose grace is over,
+// while a later key of the chain still links to it. Lookup refuses it as it
+// refuses a key never enrolled; Ended lets the refusal be logged as the former
+// client's. A key the file no longer holds is not known to have been enrolled.
+func (s *Store) Ended(key ID) (principal string, ok bool) {
+	sn := s.current()
+	if sn.err != nil {
+		return "", false
+	}
+	b, ok := sn.byKey[key]
+	if !ok || !expired(b.Expires, s.now()) {
+		return "", false
+	}
+	return b.Principal, true
+}
+
 // expiry is t in whole seconds, rounded up: a token is refused no sooner than
 // its ttl, which Issue promises is at least a second.
 func expiry(t time.Time) int64 {
