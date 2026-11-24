@@ -463,7 +463,11 @@ same file.
   written (`checkpoint_failing`, true when the last attempt to write it failed, and `checkpoint_age`, how long it is
   since the file was last known to hold the topic's stream table: at most about `checkpoint_interval` on a topic
   that writes, growing without bound while the writes fail; since the relay began serving the topic if none has
-  been written). It is
+  been written) and how many times its log has failed and been reopened (`reopens`, since the relay began serving the
+  topic, so a restart starts it at 0: each one was a moment of 503 `reopening` for every request of the topic, and a
+  count that keeps rising is a log that keeps failing; the line of a topic whose log is being reopened at that moment
+  has `reopening=true` and no `head`, `first` or `bytes`, since there is no log to ask, and a topic in service has
+  all three). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -488,6 +492,11 @@ same file.
   when the relay says, printed only while the last write has failed; a relay older than 2026-11-24 says nothing, so
   read its log for the Warn `checkpoint not written`. The line does not change an exit status: neither `stat` nor
   a stop of the relay fails because a checkpoint could not be written (decision 42).
+  A topic whose log has failed and been reopened adds a line `reopens: N: …`, printed only when the count is above
+  zero and counted since the relay began serving the topic; a relay older than 2026-11-24 says nothing, so read its
+  log for the pair `topic log failed; reopening` and `topic log reopened`. `stat` cannot show a reopen under way: a
+  topic whose log is absent answers 503 `reopening`, which `stat` reports as an error, and the line does not change
+  an exit status.
 - **A gap in a stream is logged when an append records it.** A stream that skips sequences, because its edge
   deleted records before the shipper sent them (the shipper logs the lost range at the edge) or because a direct
   producer lost some, or because the relay forgot the stream and it resumed above sequence 1 (decision 14), is

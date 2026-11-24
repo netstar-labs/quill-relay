@@ -89,6 +89,9 @@ func TestStatIsWrittenByHandWrittenLiterals(t *testing.T) {
 		{"checkpoint failing without an age", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, CheckpointFailing: true},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"checkpoint failing: the relay cannot write this topic's checkpoint, so a crash or a restart now loses what it keeps beyond the log\n"},
+		{"log reopened", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, Reopens: 3},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"reopens: 3: the log of this topic failed and was reopened, since the relay began serving it; each one refused every request with 503 reopening for a moment\n"},
 		{"flush failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, FlushFailing: true, BufferedRecords: 3},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"flush failing: the relay cannot write this topic's log; 3 records are held in memory and are not durable\n"},

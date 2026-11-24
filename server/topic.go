@@ -468,6 +468,14 @@ func (t *topic) forgotten() (evicted, expired uint64) {
 	return t.table.Evicted, t.table.Expired
 }
 
+// reopenCount is how many times the topic's log failed and was taken out of
+// service, since the relay began serving the topic.
+func (t *topic) reopenCount() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.reopens
+}
+
 func (t *topic) stat() TopicStat {
 	t.mu.Lock()
 	defer t.mu.Unlock()

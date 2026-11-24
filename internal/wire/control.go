@@ -172,6 +172,15 @@ type StatResponse struct {
 	// CheckpointFailing: on a topic that writes, it is at most about a
 	// checkpoint_interval and says nothing.
 	CheckpointAge int64 `json:"checkpoint_age,omitempty"`
+
+	// Reopens counts the times the topic's log failed and was taken out of
+	// service to be reopened, since the relay began serving the topic. Each one
+	// is a few seconds of 503 reopening to every client of the topic and no
+	// lasting error, so a log that fails again and again looks like a healthy
+	// one to a client that retries. Omitted when zero, and so on a relay that
+	// does not report it. The answer carries no flag for a reopen under way: a
+	// topic whose log is absent answers 503 reopening, not this.
+	Reopens uint64 `json:"reopens,omitempty"`
 }
 
 // TopicsResponse answers GET /v1/topics.

@@ -90,6 +90,11 @@ type Stats struct {
 	// with CheckpointFailing, and is 0 otherwise and from a relay that does not
 	// report it.
 	CheckpointAge time.Duration
+	// Reopens counts the times the topic's log failed and was reopened, since
+	// the relay began serving the topic: a topic that flaps leaves each client
+	// a one-second 503 and no lasting error, so this is where it shows. 0 when
+	// it has not, and from a relay that does not report it.
+	Reopens uint64
 }
 
 // Reader reads one topic by central sequence. Its methods have the shapes of
@@ -297,7 +302,8 @@ func (r *Reader) Stat() (Stats, error) {
 		FlushFailing: resp.FlushFailing, DiskFull: resp.DiskFull, BufferedRecords: resp.BufferedRecords,
 		StaleConsumers: resp.StaleConsumers, DroppedSegments: resp.DroppedSegments,
 		Evicted: resp.Evicted, Expired: resp.Expired,
-		CheckpointFailing: resp.CheckpointFailing, CheckpointAge: time.Duration(resp.CheckpointAge) * time.Second}
+		CheckpointFailing: resp.CheckpointFailing, CheckpointAge: time.Duration(resp.CheckpointAge) * time.Second,
+		Reopens: resp.Reopens}
 	if resp.LastFlushOK != 0 {
 		st.LastFlushOK = time.Unix(resp.LastFlushOK, 0)
 	}

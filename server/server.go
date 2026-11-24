@@ -522,7 +522,7 @@ func (s *Server) Close() error {
 type TopicStat struct {
 	Log               quill.Stats   // the topic log's own statistics; zero while Reopening. Its DiskFull, FlushFailing, BufferedRecords and LastFlushOK say whether the log can store what it is sent, and its StaleConsumers and Dropped say that retention is deleting what a consumer has not read: the stat answer and the SIGUSR1 dump carry them
 	Reopening         bool          // the log failed and is being reopened; appends get 503
-	Reopens           uint64        // how many times the log failed and was reopened
+	Reopens           uint64        // how many times the log failed and was taken out of service to be reopened, since the relay began serving the topic, so a restart starts it at 0 and a reload that keeps the topic does not; the SIGUSR1 dump carries it, and the stat answer as the optional member reopens when it is above zero (Reopening cannot be answered: the stat of a topic whose log is absent is 503 reopening)
 	DedupIncomplete   bool          // a rebuild met a gap less than StreamTTL ago: a retry for a stream last seen inside it is stored again
 	Streams           int           // streams remembered
 	Evicted           uint64        // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it

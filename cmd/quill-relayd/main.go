@@ -401,9 +401,17 @@ func logState(logger *slog.Logger, s *server.Server) {
 		if len(t.Log.StaleConsumers) > 0 {
 			staleList = strings.Join(t.Log.StaleConsumers, ",")
 		}
-		logger.Log(ctx, level, "state", "topic", name, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes,
+		// While the log is being reopened it is absent, and the zeros of its
+		// statistics would read as an empty topic: reopening=true stands in for
+		// head, first and bytes.
+		attrs := []any{"topic", name}
+		if !t.Reopening {
+			attrs = append(attrs, "head", t.Log.Head, "first", t.Log.First, "bytes", t.Log.Bytes)
+		}
+		attrs = append(attrs,
 			"streams", t.Streams, "evicted", t.Evicted, "expired", t.Expired, "gaps", t.Gaps, "checkpoint_age", t.CheckpointAge, "checkpoint_failing", t.CheckpointFailing, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets),
 			"disk_full", t.Log.DiskFull, "flush_failing", t.Log.FlushFailing, "buffered_records", t.Log.BufferedRecords, "last_flush_ok", lastOK,
 			"stale_consumers", staleList, "dropped_segments", t.Log.Dropped)
+		logger.Log(ctx, level, "state", attrs...)
 	}
 }

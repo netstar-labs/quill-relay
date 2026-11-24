@@ -205,6 +205,7 @@ func (s *Server) handleStat(c *call) error {
 	if age, failing := t.checkpointState(); failing {
 		out.CheckpointFailing, out.CheckpointAge = true, int64(age/time.Second)
 	}
+	out.Reopens = t.reopenCount()
 	out.DroppedSegments = st.Dropped
 	out.Evicted, out.Expired = t.forgotten()
 	for _, name := range st.StaleConsumers {
