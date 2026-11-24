@@ -411,13 +411,14 @@ func unusable(err error) error {
 
 // stopped is what a call that retries returns when its context ends. Where the
 // attempts before had been answered with a version of the ack or of the record
-// frames this client does not know, the answer is the cause worth naming, and it
-// is joined to the context's error; errors.Is finds both.
-func stopped(ctx context.Context, unknown error) error {
-	if unknown == nil {
+// frames this client does not know, or with a refusal that is retried (a 5xx, a
+// 429), the answer is the cause worth naming, and it is joined to the context's
+// error; errors.Is finds the context's error and errors.As the *StatusError.
+func stopped(ctx context.Context, answer error) error {
+	if answer == nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("%w (the relay's last answer: %w)", ctx.Err(), unknown)
+	return fmt.Errorf("%w (the relay's last answer: %w)", ctx.Err(), answer)
 }
 
 // permanent reports whether an error from call says not to try again.

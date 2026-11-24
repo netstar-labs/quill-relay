@@ -163,7 +163,9 @@ twice. When the relay refuses for good (a 403 or a 413, for example), the error 
 on stream S; the rest were refused", with the relay's answer: N is what the relay acknowledged, and nothing of a
 refused request was stored, so the records after the first N are the ones to send again. When the relay cannot be
 reached or is not answering, the command cannot know, and says that the records appended "may or may not be
-stored"; see `Producer.Acked` below for what a program can ask. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
+stored"; where the relay answered with a 5xx or a 429 that it still gives, the message ends with
+`(the relay's last answer: relay: 500 storage: ...)` after the context's error, so that a relay that is failing
+is told from one that cannot be reached. See `Producer.Acked` below for what a program can ask. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
 input: it stops reading, waits (up to 10 s) for the records it has appended, and exits with status 1 and an
 error that says how many are stored and on which stream. A second signal ends it at once.
 
@@ -220,6 +222,15 @@ What to know:
   and `ReadWait`, and the `ErrUndelivered` that `Close` returns, also carry that answer's error, which
   says "unknown version" and the number, for example `context deadline exceeded (the relay's last answer: relay client:
   unusable answer: wire: unknown version: ack version 2)`. `errors.Is` still finds the context's error and `ErrUndelivered`.
+- **A producer that is not acknowledged names the relay's last answer.** A relay that answers 500 `storage`, 503
+  `reopening` or `busy`, or 429 for as long as it likes is retried with backoff, and the producer says nothing while it
+  is: it logs nothing, and `Append` returns `ErrBackpressure` once the buffer is full. When the context of `Sync`
+  ends, and when `Close` gives up, the error carries the last such answer, which says the status and the code, for
+  example `context deadline exceeded (the relay's last answer: relay: 500 storage: ...)`; `errors.As` finds the
+  `*StatusError` in it, and `errors.Is` still finds the context's error and `ErrUndelivered`. One acknowledgement
+  forgets the answer, so a producer that the relay acknowledged and that is now stuck for another reason (the relay
+  cannot be reached) does not name an old 5xx. Only the last answer is kept, not a count or a time, and a producer
+  whose caller never calls `Sync` or `Close` has no way to read it: the relay's own log names the cause.
 
 ## Shipping an edge log
 
