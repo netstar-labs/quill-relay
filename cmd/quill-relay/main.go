@@ -770,9 +770,21 @@ func writeStats(w io.Writer, st client.Stats) {
 	if st.Expired > 0 {
 		fmt.Fprintf(w, "streams expired: %d: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again\n", st.Expired)
 	}
+	if st.CheckpointFailing {
+		fmt.Fprintf(w, "checkpoint failing: the relay cannot write this topic's checkpoint, so a crash or a restart now loses what it keeps beyond the log%s\n", sinceCheckpoint(st))
+	}
 	if st.DroppedSegments > 0 {
 		fmt.Fprintf(w, "dropped segments: %d: deleted while a consumer was still below them, since the relay opened this topic's log\n", st.DroppedSegments)
 	}
+}
+
+// sinceCheckpoint is the end of the checkpoint failing line: how long ago the
+// checkpoint was last current, if the relay said.
+func sinceCheckpoint(st client.Stats) string {
+	if st.CheckpointAge <= 0 {
+		return ""
+	}
+	return "; the checkpoint is " + st.CheckpointAge.String() + " old"
 }
 
 // sinceLastWrite is the end of the disk full and flush failing lines: when the

@@ -520,15 +520,17 @@ func (s *Server) Close() error {
 
 // TopicStat describes one topic.
 type TopicStat struct {
-	Log             quill.Stats // the topic log's own statistics; zero while Reopening. Its DiskFull, FlushFailing, BufferedRecords and LastFlushOK say whether the log can store what it is sent, and its StaleConsumers and Dropped say that retention is deleting what a consumer has not read: the stat answer and the SIGUSR1 dump carry them
-	Reopening       bool        // the log failed and is being reopened; appends get 503
-	Reopens         uint64      // how many times the log failed and was reopened
-	DedupIncomplete bool        // a rebuild met a gap less than StreamTTL ago: a retry for a stream last seen inside it is stored again
-	Streams         int         // streams remembered
-	Evicted         uint64      // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
-	Expired         uint64      // streams dropped as unused for StreamTTL, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
-	Gaps            uint64      // gaps appends recorded in a stream (one that skipped sequences, as when its edge deleted records before shipping them), since the relay began serving the topic, so a restart starts it at 0 and a reopening of the log does not; a rebuild does not count the gaps it meets; the SIGUSR1 dump carries it
-	Resets          []ResetStat // the most recent stream resets, oldest first, since New; at most 16
+	Log               quill.Stats   // the topic log's own statistics; zero while Reopening. Its DiskFull, FlushFailing, BufferedRecords and LastFlushOK say whether the log can store what it is sent, and its StaleConsumers and Dropped say that retention is deleting what a consumer has not read: the stat answer and the SIGUSR1 dump carry them
+	Reopening         bool          // the log failed and is being reopened; appends get 503
+	Reopens           uint64        // how many times the log failed and was reopened
+	DedupIncomplete   bool          // a rebuild met a gap less than StreamTTL ago: a retry for a stream last seen inside it is stored again
+	Streams           int           // streams remembered
+	Evicted           uint64        // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
+	Expired           uint64        // streams dropped as unused for StreamTTL, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
+	Gaps              uint64        // gaps appends recorded in a stream (one that skipped sequences, as when its edge deleted records before shipping them), since the relay began serving the topic, so a restart starts it at 0 and a reopening of the log does not; a rebuild does not count the gaps it meets; the SIGUSR1 dump carries it
+	CheckpointAge     time.Duration // how long since the topic's checkpoint file was last known to hold its stream table, to the second: written, or found with nothing to write at a pass (so at most about checkpoint_interval on a topic that writes); since the relay began serving the topic if none has. It grows without bound while CheckpointFailing; the SIGUSR1 dump carries it, and the stat answer only with CheckpointFailing
+	CheckpointFailing bool          // the last attempt to write the topic's checkpoint failed (the `checkpoint not written` Warn says why), so a crash or a restart now loses what the checkpoint keeps beyond the log: the marks of use, the progress of expiry, a reset no record has followed. A write that succeeds ends it; a stop that cannot write the final checkpoint still exits 0 (decision 42)
+	Resets            []ResetStat   // the most recent stream resets, oldest first, since New; at most 16
 }
 
 // ResetStat is one stream reset: an operator's decision that an edge log was

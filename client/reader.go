@@ -81,6 +81,15 @@ type Stats struct {
 	// stream_ttl, over the same period as Evicted. A retry for one is stored
 	// again. 0 from a relay that does not report it.
 	Expired uint64
+	// CheckpointFailing says the last attempt to write the topic's checkpoint
+	// failed, so a crash or a restart now loses what the checkpoint keeps beyond
+	// the log. False from a relay that does not report it.
+	CheckpointFailing bool
+	// CheckpointAge is how long it is since the relay's checkpoint of the topic
+	// was last known to hold its stream table, to the second. It is set only
+	// with CheckpointFailing, and is 0 otherwise and from a relay that does not
+	// report it.
+	CheckpointAge time.Duration
 }
 
 // Reader reads one topic by central sequence. Its methods have the shapes of
@@ -287,7 +296,8 @@ func (r *Reader) Stat() (Stats, error) {
 	st := Stats{Head: resp.Head, First: resp.First, Records: resp.Records, Bytes: resp.Bytes, Segments: resp.Segments, DedupIncomplete: resp.DedupIncomplete,
 		FlushFailing: resp.FlushFailing, DiskFull: resp.DiskFull, BufferedRecords: resp.BufferedRecords,
 		StaleConsumers: resp.StaleConsumers, DroppedSegments: resp.DroppedSegments,
-		Evicted: resp.Evicted, Expired: resp.Expired}
+		Evicted: resp.Evicted, Expired: resp.Expired,
+		CheckpointFailing: resp.CheckpointFailing, CheckpointAge: time.Duration(resp.CheckpointAge) * time.Second}
 	if resp.LastFlushOK != 0 {
 		st.LastFlushOK = time.Unix(resp.LastFlushOK, 0)
 	}

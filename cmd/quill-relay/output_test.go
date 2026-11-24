@@ -83,6 +83,12 @@ func TestStatIsWrittenByHandWrittenLiterals(t *testing.T) {
 		{"streams expired only", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, Expired: 1},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"streams expired: 1: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again\n"},
+		{"checkpoint failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, CheckpointFailing: true, CheckpointAge: 95 * time.Second},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"checkpoint failing: the relay cannot write this topic's checkpoint, so a crash or a restart now loses what it keeps beyond the log; the checkpoint is 1m35s old\n"},
+		{"checkpoint failing without an age", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, CheckpointFailing: true},
+			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
+				"checkpoint failing: the relay cannot write this topic's checkpoint, so a crash or a restart now loses what it keeps beyond the log\n"},
 		{"flush failing", client.Stats{Head: 9, First: 1, Records: 9, Bytes: 4096, Segments: 2, FlushFailing: true, BufferedRecords: 3},
 			"head 9\nfirst 1\nrecords 9\nbytes 4096\nsegments 2\n" +
 				"flush failing: the relay cannot write this topic's log; 3 records are held in memory and are not durable\n"},

@@ -65,6 +65,8 @@ type topic struct {
 	dirty    bool           // the table changed since the last checkpoint
 	reopens  uint64
 	gaps     uint64 // gaps recorded by appends, since the topic was started; under mu
+	ckAt     int64  // when the checkpoint file was last known to hold the table (streamNow seconds): written, or found with nothing to write; the start of serving until then; under mu
+	ckFail   bool   // the last attempt to write the checkpoint failed; under mu
 	closed   bool   // close was called: a reopen in progress must not put a log back
 
 	lmu    sync.Mutex // the lease table and every use of a lease's consumer
@@ -75,7 +77,7 @@ type topic struct {
 }
 
 func newTopic(s *Server, tc Topic) *topic {
-	t := &topic{s: s, name: tc.Name, declared: tc.Log, cfg: tc.Log}
+	t := &topic{s: s, name: tc.Name, declared: tc.Log, cfg: tc.Log, ckAt: s.streamNow()}
 	t.cfg.Dir = filepath.Join(s.cfg.Root, tc.Name)
 	t.ckPath = filepath.Join(s.cfg.Root, stateDir, tc.Name+".checkpoint")
 	if t.cfg.FlushBytes == 0 {
@@ -365,6 +367,9 @@ func (t *topic) checkpointNow() error {
 	t.mu.Lock()
 	log := t.log
 	if log == nil || !t.dirty {
+		if log != nil {
+			t.ckAt = t.s.streamNow() // nothing changed since the last write: the file is current
+		}
 		t.mu.Unlock()
 		if log == nil {
 			return errReopening
@@ -383,12 +388,28 @@ func (t *topic) checkpointNow() error {
 	} else if failed(log, err) {
 		t.fail(log, err)
 	}
+	t.mu.Lock()
 	if err != nil {
-		t.mu.Lock()
 		t.dirty = true
-		t.mu.Unlock()
+	} else {
+		t.ckAt = now
 	}
+	t.ckFail = err != nil
+	t.mu.Unlock()
 	return err
+}
+
+// checkpointState says whether the last attempt to write the topic's
+// checkpoint failed, and how long it is since the file was known to hold the
+// table.
+func (t *topic) checkpointState() (age time.Duration, failing bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.checkpointStateLocked()
+}
+
+func (t *topic) checkpointStateLocked() (age time.Duration, failing bool) {
+	return time.Duration(max(t.s.streamNow()-t.ckAt, 0)) * time.Second, t.ckFail
 }
 
 // close writes the final checkpoint and closes the log. The checkpoint is
@@ -454,6 +475,7 @@ func (t *topic) stat() TopicStat {
 	st.DedupIncomplete = t.dedupIncompleteLocked()
 	st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
 	st.Gaps = t.gaps
+	st.CheckpointAge, st.CheckpointFailing = t.checkpointStateLocked()
 	st.Resets = slices.Clone(t.resets)
 	if t.log != nil {
 		st.Log, _ = t.log.Stat()

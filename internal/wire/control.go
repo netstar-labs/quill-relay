@@ -158,6 +158,20 @@ type StatResponse struct {
 	// Expired counts the streams dropped as unused for stream_ttl at a
 	// checkpoint, over the same period as Evicted.
 	Expired uint64 `json:"expired,omitempty"`
+
+	// The members below say that the topic's checkpoint cannot be written, so
+	// that a crash or a restart now loses what it keeps beyond the log (the
+	// marks of use, the progress of expiry, a reset no record has followed).
+	// Each is omitted when false or zero.
+
+	// CheckpointFailing: the last attempt to write the topic's checkpoint
+	// failed. A write that succeeds ends it.
+	CheckpointFailing bool `json:"checkpoint_failing,omitempty"`
+	// CheckpointAge is how long it is since the checkpoint file was last known
+	// to hold the topic's stream table, in seconds. It is sent only with
+	// CheckpointFailing: on a topic that writes, it is at most about a
+	// checkpoint_interval and says nothing.
+	CheckpointAge int64 `json:"checkpoint_age,omitempty"`
 }
 
 // TopicsResponse answers GET /v1/topics.

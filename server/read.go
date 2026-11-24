@@ -202,6 +202,9 @@ func (s *Server) handleStat(c *call) error {
 	if (st.FlushFailing || st.DiskFull) && !st.LastFlushOK.IsZero() {
 		out.LastFlushOK = st.LastFlushOK.Unix()
 	}
+	if age, failing := t.checkpointState(); failing {
+		out.CheckpointFailing, out.CheckpointAge = true, int64(age/time.Second)
+	}
 	out.DroppedSegments = st.Dropped
 	out.Evicted, out.Expired = t.forgotten()
 	for _, name := range st.StaleConsumers {

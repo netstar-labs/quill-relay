@@ -72,10 +72,12 @@ an edge log, and `envelope` to decode records read straight from a topic's log o
    ceiling, is refused when the relay starts.
 
 The relay writes its log to standard error. `SIGTERM` stops it cleanly: requests in flight finish, each
-topic's checkpoint is written and the logs are closed. A request still in flight after 30 seconds is cut, and
+topic's checkpoint is written, if it can be, and the logs are closed. A request still in flight after 30 seconds is cut, and
 the relay says so first, in one warning, `drain expired: the requests still in flight were cut`, with the
 `drain` period and the number `cut`; a client retries what it was not answered, and the stop ends as it
-would have, with exit status 0. A stop while the logs are still opening at start ends
+would have, with exit status 0. A checkpoint that cannot be written at the stop is one Warn,
+`checkpoint not written`, and the stop still exits 0: read the log of a stop that follows a failing checkpoint
+(see What the relay remembers about a stream). A stop while the logs are still opening at start ends
 the relay without waiting for them; one during a reload stops that reload after the topic it is opening.
 If standard error has stopped draining, the stop still happens; it waits at most 2 seconds for the queued
 lines, and the ones not written by then are lost.
@@ -457,7 +459,11 @@ same file.
   for a new stream, and `expired`, unused for `stream_ttl`; both count since the relay opened the topic's log, so a
   restart starts them at 0) and how many gaps appends have recorded in a stream (`gaps`, since the relay began serving the
   topic, so a restart starts it at 0: the number of times an append found a stream skipping sequences, over the whole topic and
-  not a count of records; a rebuild of the log does not add the gaps it meets). It is
+  not a count of records; a rebuild of the log does not add the gaps it meets) and whether its checkpoint is being
+  written (`checkpoint_failing`, true when the last attempt to write it failed, and `checkpoint_age`, how long it is
+  since the file was last known to hold the topic's stream table: at most about `checkpoint_interval` on a topic
+  that writes, growing without bound while the writes fail; since the relay began serving the topic if none has
+  been written). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -478,6 +484,10 @@ same file.
   The relay's log says when: a checkpoint that expires streams writes one Warn, `a checkpoint forgot streams unused
   for stream_ttl`, with `expired` (how many) and `oldest_idle` (how long the longest unused had been unused), and a
   rebuild at start that has to evict writes one, `the rebuild dropped streams to make room`, with `evicted`.
+  A topic whose checkpoint cannot be written adds a line `checkpoint failing: …`, with how old the checkpoint is
+  when the relay says, printed only while the last write has failed; a relay older than 2026-11-24 says nothing, so
+  read its log for the Warn `checkpoint not written`. The line does not change an exit status: neither `stat` nor
+  a stop of the relay fails because a checkpoint could not be written (decision 42).
 - **A gap in a stream is logged when an append records it.** A stream that skips sequences, because its edge
   deleted records before the shipper sent them (the shipper logs the lost range at the edge) or because a direct
   producer lost some, or because the relay forgot the stream and it resumed above sequence 1 (decision 14), is
@@ -562,12 +572,19 @@ same file.
 ### What the relay remembers about a stream
 
 For each stream the relay keeps a high-water mark, so that a retry is recognised. It keeps them in memory,
-checkpoints them every ten seconds, and after a crash rebuilds them from the checkpoint and the log.
+checkpoints them every ten seconds, and after a crash rebuilds them from the checkpoint and the log. What the
+checkpoint holds beyond the log (when a request last named each stream, the progress of expiry, a reset no
+record has followed) is kept only while checkpoint writes succeed: while they fail, a crash or a restart loses
+all of it since the last write, and the bounds below that speak of the checkpoint do not hold. The relay says
+so in three places: one Warn, `checkpoint not written`, with `topic` and `err`, at every interval and at a stop;
+`checkpoint_failing` and `checkpoint_age` on the topic's line of the `SIGUSR1` dump; and, only while it holds, a
+line of `quill-relay stat` (see Looking at it). Watch for the Warn or for `checkpoint_failing=true`; a stop whose
+final checkpoint could not be written exits 0 all the same.
 
 - A stream unused for `stream_ttl` (7 days) is forgotten. A retry that arrives later than that is stored again.
   A stream is used by any request that names it, including a retry of records the relay already holds, and
   the checkpoint keeps that, so a restart does not make a stream look idle (only the last few seconds before a
-  crash can be lost).
+  crash can be lost, while checkpoint writes succeed).
 - A principal's table holds `streams_per_principal` streams (1024) for each topic. When it is full, a new
   stream takes the place of the one unused longest, if that has been unused for `stream_idle` (1 hour); if
   none has, the new stream is refused with 503. A retry from the evicted stream is stored again, well
