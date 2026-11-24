@@ -49,7 +49,7 @@ func TestAReadStopsBeforeTheRecordThatWouldPassReadBytes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.append(t.Context(), "w", testTopic, &q); err != nil {
+				if _, err := s.append(t.Context(), "w", noAddr, testTopic, &q); err != nil {
 					t.Fatal(err)
 				}
 			}

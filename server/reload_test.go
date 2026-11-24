@@ -172,7 +172,7 @@ func TestATopicRemovedWhileItsLogReopensStaysClosed(t *testing.T) {
 	f.mu.Unlock()
 	mustAppend(t, s, "edge", sid(1), 1, 3)
 	f.arm(syncFailLose)
-	if _, err := s.append(context.Background(), "edge", testTopic, request(t, sid(1), 4, 1)); err == nil {
+	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 4, 1)); err == nil {
 		t.Fatal("the append whose flush failed was acknowledged")
 	}
 	waitFor(t, "the reopen to start", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.opens == 3 })

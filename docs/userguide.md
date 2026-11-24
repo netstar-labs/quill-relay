@@ -455,7 +455,9 @@ same file.
   `none` if there are none, and `dropped_segments`, the segments deleted while a consumer was below them since the
   relay opened the topic's log: 0 after a restart) and how many streams it has forgotten (`evicted`, dropped to make room
   for a new stream, and `expired`, unused for `stream_ttl`; both count since the relay opened the topic's log, so a
-  restart starts them at 0). It is
+  restart starts them at 0) and how many gaps appends have recorded in a stream (`gaps`, since the relay began serving the
+  topic, so a restart starts it at 0: the number of times an append found a stream skipping sequences, over the whole topic and
+  not a count of records; a rebuild of the log does not add the gaps it meets). It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -476,6 +478,17 @@ same file.
   The relay's log says when: a checkpoint that expires streams writes one Warn, `a checkpoint forgot streams unused
   for stream_ttl`, with `expired` (how many) and `oldest_idle` (how long the longest unused had been unused), and a
   rebuild at start that has to evict writes one, `the rebuild dropped streams to make room`, with `evicted`.
+- **A gap in a stream is logged when an append records it.** A stream that skips sequences, because its edge
+  deleted records before the shipper sent them (the shipper logs the lost range at the edge) or because a direct
+  producer lost some, or because the relay forgot the stream and it resumed above sequence 1 (decision 14), is
+  recorded in the stream's gaps, which only its own principal reads with `streams`. The relay's log says that one
+  was recorded, in one Warn, `stream gap recorded`, with `topic`, `principal`, `range` (the missing stream
+  sequences, as `from-to`) and `addr` (where the append came from), and the same budget as a refusal: one a minute
+  for each principal, with `held_back` the number it left out since the last. It does not name the stream, and
+  `gaps` in the `SIGUSR1` dump counts every gap of the topic, so the count is exact where the lines are
+  rationed. A shipper stopped because its edge log was rewound (`quill-ship run` exits 3) makes no request that
+  says so: the relay logs nothing for it, and only the edge says it. On the relay such a stream is an idle one,
+  whose `seen` time stops at its last acknowledgement.
 - A key that a rotation has retired, and that a client is still using, is logged once, as `retiring key in use`
   (see Rotating a client's key).
 - **Refusals** are logged once per principal, kind and bound per minute, with the number held back, so a client
@@ -560,7 +573,8 @@ checkpoints them every ten seconds, and after a crash rebuilds them from the che
   none has, the new stream is refused with 503. A retry from the evicted stream is stored again, well
   inside `stream_ttl`, and where the sequence falls the log holds the earlier copies too: order within a stream
   is the stream's own between such points. `Stat` counts both kinds of forgetting (`Evicted`, `Expired`), and so do the `SIGUSR1` dump and `quill-relay stat`
-  (see Looking at it); the counts are since the relay opened the log.
+  (see Looking at it); the counts are since the relay opened the log. A retry that resumes above sequence 1 is also
+  a gap, which the relay logs and counts (`Gaps`) when it records it.
 - A relay reads the checkpoints of the earlier relay versions. An older relay does not read the newer
   checkpoint (version 2): after going back to it, the topic is rebuilt from the whole log, which takes longer,
   and a stream whose records retention has deleted is forgotten. A reset that no record has yet followed lives

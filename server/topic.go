@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -63,7 +64,8 @@ type topic struct {
 	tail     uint64         // the last central sequence assigned
 	dirty    bool           // the table changed since the last checkpoint
 	reopens  uint64
-	closed   bool // close was called: a reopen in progress must not put a log back
+	gaps     uint64 // gaps recorded by appends, since the topic was started; under mu
+	closed   bool   // close was called: a reopen in progress must not put a log back
 
 	lmu    sync.Mutex // the lease table and every use of a lease's consumer
 	leases map[string]*lease
@@ -105,7 +107,7 @@ func failed(log topicLog, err error) bool {
 
 // append is the ingest path for one request (docs/protocol.md, "What the relay
 // does with it").
-func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRequest) (wire.Ack, error) {
+func (t *topic) append(ctx context.Context, principal string, src netip.Addr, req *wire.AppendRequest) (wire.Ack, error) {
 	now := t.s.streamNow()
 	last := req.First + uint64(req.Count) - 1
 
@@ -144,6 +146,9 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 		evictedBefore := t.table.Evicted
 		reopen, appendErr = t.store(log, principal, req, hwm, now, &ack)
 		evicted = t.table.Evicted != evictedBefore
+		if ack.Gap > 0 {
+			t.gaps++
+		}
 	}
 	// Every record of the request is at or below the stream's last central
 	// sequence now, whichever request stored it.
@@ -158,6 +163,15 @@ func (t *topic) append(ctx context.Context, principal string, req *wire.AppendRe
 		// stream at every restart (decision 14). The line is written outside t.mu:
 		// a stalled log sink must stop this request, not the topic (decision 79).
 		t.s.notice(principal, "stream_evicted", "a full stream table dropped its least recently used stream", "topic", t.name)
+	}
+	if ack.Gap > 0 {
+		// The records the stream skipped are the ones just below this request's
+		// first. The line does not name the stream: the relay's views of streams
+		// are the principal's own (decisions 3 and 14), and the topic's count is
+		// in Stat. It is written whatever became of the request, since the gap is
+		// in the table either way.
+		t.s.notice(principal, "stream_gap", "stream gap recorded",
+			"topic", t.name, "range", fmt.Sprintf("%d-%d", req.First-ack.Gap, req.First-1), "addr", src)
 	}
 	if appendErr != nil {
 		if reopen {
@@ -439,6 +453,7 @@ func (t *topic) stat() TopicStat {
 	st := TopicStat{Reopening: t.log == nil, Reopens: t.reopens}
 	st.DedupIncomplete = t.dedupIncompleteLocked()
 	st.Streams, st.Evicted, st.Expired = t.table.Len(), t.table.Evicted, t.table.Expired
+	st.Gaps = t.gaps
 	st.Resets = slices.Clone(t.resets)
 	if t.log != nil {
 		st.Log, _ = t.log.Stat()

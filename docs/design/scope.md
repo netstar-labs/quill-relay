@@ -73,7 +73,7 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 | `New(Config) (*Server, error)` | Open every declared topic's quill log (the relay becomes the writer), load and rebuild stream state, refuse a nil `Authenticator` or `Authorizer` |
 | `(*Server).Handler() http.Handler` | The HTTP API, for embedding; the daemon serves it over TLS |
 | `(*Server).Close()` | Stop accepting, drain in-flight requests, release leases, write stream checkpoints, close the logs |
-| `(*Server).Stat()` | Per-topic quill stats, stream count, eviction and expiry counts (also in the `SIGUSR1` dump and the stat answer), `dedup_incomplete`, reopen state, whether the log can store (`DiskFull`, `FlushFailing`, `BufferedRecords`, `LastFlushOK`, in the quill stats), whether retention is deleting what a consumer has not read (`StaleConsumers`, `Dropped`, in the quill stats) and the most recent resets, plus connections open and refusal counts by code. Per-stream marks, gaps and leases are not in it: a principal reads its own over the network |
+| `(*Server).Stat()` | Per-topic quill stats, stream count, eviction and expiry counts (also in the `SIGUSR1` dump and the stat answer), the count of gaps appends recorded (`Gaps`, also in the dump), `dedup_incomplete`, reopen state, whether the log can store (`DiskFull`, `FlushFailing`, `BufferedRecords`, `LastFlushOK`, in the quill stats), whether retention is deleting what a consumer has not read (`StaleConsumers`, `Dropped`, in the quill stats) and the most recent resets, plus connections open and refusal counts by code. Per-stream marks, gaps and leases are not in it (the topic's count of gaps is): a principal reads its own over the network |
 
 **Client (`github.com/netstar-labs/quill-relay/client`)**
 

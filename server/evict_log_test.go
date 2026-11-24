@@ -44,7 +44,7 @@ func TestAStalledLogSinkDoesNotStopTheTopic(t *testing.T) {
 	clock.Advance(60 * 60)
 	evicting := make(chan error, 1)
 	go func() {
-		_, err := s.append(context.Background(), "edge", testTopic, request(t, sid(2), 1, 1))
+		_, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(2), 1, 1))
 		evicting <- err
 	}()
 	select {
@@ -55,7 +55,7 @@ func TestAStalledLogSinkDoesNotStopTheTopic(t *testing.T) {
 
 	others := make(chan error, 1)
 	go func() {
-		_, err := s.append(context.Background(), "other", testTopic, request(t, sid(3), 1, 1))
+		_, err := s.append(context.Background(), "other", noAddr, testTopic, request(t, sid(3), 1, 1))
 		s.Stat()
 		others <- err
 	}()

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -441,7 +442,7 @@ func (s *Server) enter() bool {
 
 // append stores the records of req that the stream does not have yet and
 // returns once every record of req is durable.
-func (s *Server) append(ctx context.Context, principal, topic string, req *wire.AppendRequest) (wire.Ack, error) {
+func (s *Server) append(ctx context.Context, principal string, src netip.Addr, topic string, req *wire.AppendRequest) (wire.Ack, error) {
 	if !s.enter() {
 		return wire.Ack{}, errClosed
 	}
@@ -450,7 +451,7 @@ func (s *Server) append(ctx context.Context, principal, topic string, req *wire.
 	if t == nil {
 		return wire.Ack{}, errUnknownTopic
 	}
-	return t.append(ctx, principal, req)
+	return t.append(ctx, principal, src, req)
 }
 
 // checkpointer writes each changed topic's checkpoint once per interval, and
@@ -526,6 +527,7 @@ type TopicStat struct {
 	Streams         int         // streams remembered
 	Evicted         uint64      // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
 	Expired         uint64      // streams dropped as unused for StreamTTL, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
+	Gaps            uint64      // gaps appends recorded in a stream (one that skipped sequences, as when its edge deleted records before shipping them), since the relay began serving the topic, so a restart starts it at 0 and a reopening of the log does not; a rebuild does not count the gaps it meets; the SIGUSR1 dump carries it
 	Resets          []ResetStat // the most recent stream resets, oldest first, since New; at most 16
 }
 

@@ -658,7 +658,7 @@ func (s *Server) handleAppend(c *call) error {
 	if req.Count > lim.Records {
 		return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "%d records is over the limit of %d", req.Count, lim.Records)
 	}
-	ack, err := s.append(c.r.Context(), c.principal, c.topic, &req)
+	ack, err := s.append(c.r.Context(), c.principal, source(c.r.RemoteAddr), c.topic, &req)
 	if err != nil {
 		return err
 	}

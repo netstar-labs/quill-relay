@@ -63,7 +63,7 @@ func TestCrashHelper(t *testing.T) {
 				if back := uint64(rand.IntN(30)); rand.IntN(4) == 0 && back < from {
 					from -= back // resend some of what was already acknowledged
 				}
-				ack, err := s.append(context.Background(), "edge", testTopic, request(t, sid(byte(i)), from, n))
+				ack, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(byte(i)), from, n))
 				if err != nil {
 					fmt.Printf("fatal append: %v\n", err)
 					os.Exit(3)

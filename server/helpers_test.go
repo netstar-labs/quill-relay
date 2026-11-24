@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -77,9 +78,12 @@ func start(t testing.TB, cfg Config) *Server {
 	return s
 }
 
+// noAddr is the source of an append that did not come over a connection.
+var noAddr netip.Addr
+
 func mustAppend(t testing.TB, s *Server, principal string, id envelope.StreamID, first uint64, n int) wire.Ack {
 	t.Helper()
-	ack, err := s.append(context.Background(), principal, testTopic, request(t, id, first, n))
+	ack, err := s.append(context.Background(), principal, noAddr, testTopic, request(t, id, first, n))
 	if err != nil {
 		t.Fatalf("append %s %x %d+%d: %v", principal, id[:2], first, n, err)
 	}

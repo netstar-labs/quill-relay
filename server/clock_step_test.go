@@ -86,7 +86,7 @@ func TestABackwardStepOfTheWallClockDoesNotBlockNewStreams(t *testing.T) {
 	mustAppend(t, s, "edge", sid(2), 1, 1)
 	c.step(-3 * 3600)
 	c.pass(2 * 3600) // two hours of real time: both streams are idle for longer than StreamIdle
-	if _, err := s.append(t.Context(), "edge", testTopic, request(t, sid(3), 1, 1)); err != nil {
+	if _, err := s.append(t.Context(), "edge", noAddr, testTopic, request(t, sid(3), 1, 1)); err != nil {
 		t.Fatalf("a third stream after two real hours of idleness and a backward step: %v (streams_full: %v)", err, errors.Is(err, errStreamsFull))
 	}
 }
