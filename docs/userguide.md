@@ -385,6 +385,12 @@ topics and the limits are one part, not two: if a new topic cannot be opened or 
 topics nor the limits change until the file is fixed. A removed topic stops being served and its files stay on disk; declaring it again brings back its
 records, its consumers and what the relay knew of its streams.
 
+A reload that reads the configuration ends with one `reloaded` line: `complete=` says whether all three parts were applied, and `topics=` is
+the number of topics the relay serves after the reload, which is not the number the file declares when the topics
+and the limits could not be applied. If a topic does not answer within two seconds (a log call that is stuck),
+`topics=unknown` and a warning say so, and the reload still ends. A configuration that cannot be read or validated
+ends with an error and no `reloaded` line, and nothing changes.
+
 `limits.wait` must be shorter than `limits.write_timeout`, or a long read would be cut off with no answer. The relay
 refuses a configuration where it is not, at start, under `-check` and on a reload. A reload compares a new `wait` with
 the write timeout that is running, which a reload does not change: to raise `wait` past it, raise `write_timeout` and

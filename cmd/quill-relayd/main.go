@@ -48,6 +48,14 @@ var version = "dev"
 // newServer opens the topics; the tests replace it with one that waits.
 var newServer = server.New
 
+// statServer and statBound are how a reload counts the topics served: Stat waits
+// for each topic's lock, so a topic whose log call is stuck must not hold the
+// reload; the tests replace them.
+var (
+	statServer = (*server.Server).Stat
+	statBound  = 2 * time.Second
+)
+
 // reaping counts the openings run left behind on a stop, each closing what it
 // opens; the process is ending, so only a test waits for it.
 var reaping sync.WaitGroup
@@ -285,7 +293,7 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 	pinWas := auth.Pin()
 	rekeyed := auth.Rekey(cfg.Key, cfg.NextKey)
 	step("the relay's keys were", rekeyed)
-	summary := []any{"complete", nil, "topics", len(cfg.Topics), "key", auth.Pin()}
+	summary := []any{"complete", nil, "topics", 0, "key", auth.Pin()}
 	if rekeyed == nil {
 		if pin := auth.Pin(); pin != pinWas && pin != *announced {
 			// Not refused: a swap after a compromise is deliberate. But it is not the
@@ -297,8 +305,28 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 		*announced = nextPin(cfg.NextKey)
 	}
 	step("the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
-	summary[1] = !failed
+	// topics is what the relay serves now, which is not what the file declares
+	// when the topics and limits could not be applied. Stat waits for every
+	// topic's lock, which a stuck log call holds: the count is bounded, so that
+	// the line that summarises the reload is written either way.
+	summary[1], summary[3] = !failed, servedTopics(logger, s)
 	logger.Info("reloaded", summary...)
+}
+
+// servedTopics is the number of topics s serves, or "unknown" when a topic does
+// not answer within statBound.
+func servedTopics(logger *slog.Logger, s *server.Server) any {
+	count := make(chan int, 1) // buffered: the goroutine ends when Stat does, read or not
+	go func() { count <- len(statServer(s).Topics) }()
+	timer := time.NewTimer(statBound)
+	defer timer.Stop()
+	select {
+	case n := <-count:
+		return n
+	case <-timer.C:
+		logger.Warn("reload: the topics served could not be counted: a topic did not answer; topics is unknown", "waited", statBound.String())
+		return "unknown"
+	}
 }
 
 // nextPin returns the pin of the key in file, "" if file is empty or cannot be read.

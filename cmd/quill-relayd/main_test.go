@@ -17,6 +17,7 @@ import (
 	"github.com/netstar-labs/quill-relay/internal/config"
 	"github.com/netstar-labs/quill-relay/internal/keys"
 	"github.com/netstar-labs/quill-relay/internal/keystest"
+	"github.com/netstar-labs/quill-relay/server"
 )
 
 // site is a relay's files: its key, its access file, its configuration.
@@ -483,4 +484,58 @@ func TestTheStateIsLoggedAtTheLowestLevelTheLogKeeps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The reloaded line's topics= is the number of topics the relay serves after
+// the reload, not the number the file declares: when the topics and limits
+// cannot be applied, the old topics are still the ones served.
+func TestTheReloadedLineCountsTheTopicsServed(t *testing.T) {
+	s := newSite(t)
+	s.write(`"topics":{"events":{"retention":"-1s"}},"limits":{"write_timeout":"1m"}`)
+	d := s.start()
+	d.wait("serving")
+	d.log.Reset()
+	// Valid as a file, but a wait that is not shorter than the write timeout that
+	// is running is refused, so the two new topics are not opened.
+	s.write(`"topics":{"events":{"retention":"-1s"},"a":{},"b":{}},"limits":{"write_timeout":"2m","wait":"90s"}`)
+	d.signals <- syscall.SIGHUP
+	d.wait("reloaded complete=false")
+	log := d.log.String()
+	if !strings.Contains(log, "the topics and limits were not changed") {
+		t.Fatalf("the reload was expected to refuse the topics and limits:\n%s", log)
+	}
+	if !strings.Contains(log, "reloaded complete=false topics=1 ") {
+		t.Fatalf("the reloaded line does not say the one topic served:\n%s", log)
+	}
+}
+
+// A topic whose log call is stuck holds the lock Stat waits for. The reload
+// still writes its line, with topics unknown, and ends: a later reload is read.
+func TestTheReloadedLineIsWrittenWhileATopicIsStuck(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	oldStat, oldBound := statServer, statBound
+	statServer = func(s *server.Server) server.Stat {
+		close(held)
+		<-release
+		return s.Stat()
+	}
+	statBound = 50 * time.Millisecond
+	t.Cleanup(func() { statServer, statBound = oldStat, oldBound })
+
+	s := newSite(t)
+	d := s.start()
+	t.Cleanup(func() { close(release) }) // runs before the daemon closes: lets the stuck count end
+	d.wait("serving")
+	d.log.Reset()
+	d.signals <- syscall.SIGHUP
+	<-held
+	d.wait("reloaded complete=true topics=unknown ")
+	if !strings.Contains(d.log.String(), "the topics served could not be counted") {
+		t.Fatalf("no warning that the topics could not be counted:\n%s", d.log.String())
+	}
+	// The reload goroutine returned: the loop reads the next signal.
+	d.log.Reset()
+	statServer = func(s *server.Server) server.Stat { return s.Stat() }
+	d.signals <- syscall.SIGHUP
+	d.wait("reloaded complete=true topics=1 ")
 }
