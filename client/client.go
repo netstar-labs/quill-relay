@@ -46,7 +46,9 @@ type Options struct {
 	Endpoint string
 	// Logger is told when the relay's keys change, and, at Error and at most
 	// once a minute for each Producer, when an acknowledgement reports a gap
-	// (see Producer.Gaps, which counts every one). Nil discards.
+	// (see Producer.Gaps, which counts every one), and, at Warn and at most
+	// once a minute for each Consumer, when a renewal of its lease fails for a
+	// reason other than the lease being lost. Nil discards.
 	Logger *slog.Logger
 	// MaxBufferBytes bounds the records a Producer holds that the relay has
 	// not acknowledged (16 MiB). They are in memory only: a process that dies

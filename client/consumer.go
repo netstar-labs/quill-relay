@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/logbudget"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -31,6 +35,8 @@ type Consumer struct {
 	ctx    context.Context // the renewing goroutine's; cancelled by Close, to end a renewal in flight
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the renewing goroutine has ended
+
+	renewLog logbudget.Budget // a failed renewal is logged once a minute; used by the renewing goroutine only
 
 	cmu sync.Mutex // held across a commit's round trip, so the relay applies commits in the order their answers are taken
 
@@ -112,18 +118,46 @@ func (c *Consumer) renew(ctx context.Context, req wire.LeaseRequest) (wire.Lease
 }
 
 // keep renews the lease three times in its length until Close, or until the
-// relay says it is gone.
+// relay says it is gone. A renewal is bounded by the interval between renewals,
+// not by RequestTimeout (which is as long as the lease by default): one that
+// went into a dead connection ends in time for the next to be made inside the
+// lease. A renewal that fails for any reason but a lost lease is logged, once a
+// minute, and the loop goes on.
 func (c *Consumer) keep() {
 	defer close(c.done)
-	tick := time.NewTicker(max(c.ttl/3, minRenew))
+	every := max(c.ttl/3, minRenew)
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
 		case <-tick.C:
-			if _, err := c.renew(c.ctx, wire.LeaseRequest{}); errors.Is(err, ErrLeaseLost) {
+			ctx, cancel := context.WithTimeout(c.ctx, every)
+			var used atomic.Pointer[net.Conn] // the connection the request went on
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				GotConn: func(i httptrace.GotConnInfo) { used.Store(&i.Conn) },
+			})
+			_, err := c.renew(ctx, wire.LeaseRequest{})
+			cancel()
+			if err == nil {
+				continue
+			}
+			if errors.Is(err, ErrLeaseLost) {
 				return
+			}
+			if c.ctx.Err() != nil {
+				return // Close ended the renewal
+			}
+			if conn := used.Load(); conn != nil && timedOut(err) {
+				// The connection may be dead without having said so, and the next renewal would
+				// go into it as well: the transport keeps a connection whose request was
+				// cancelled. Closing it makes the next renewal dial.
+				(*conn).Close()
+			}
+			if ok, held := c.renewLog.Allow("", time.Now()); ok {
+				c.r.c.opt.Logger.Warn("a lease renewal failed: the lease is lost if the relay is not reached within its length",
+					"topic", c.r.topic, "consumer", c.name, "err", err, "held_back", held)
 			}
 		}
 	}

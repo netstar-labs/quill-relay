@@ -327,6 +327,11 @@ for rec, err := range cons.Follow(ctx) {
   the lease when it runs out.
   The client renews three times in the length the relay states (`ttl_ms`), but no oftener than every 100 ms,
   and it takes a length of 10 minutes at most and, if the relay gives none, 30 seconds.
+  Each renewal is given a third of the length too (at least 100 ms), not the client's `RequestTimeout`, and one
+  that timed out closes the connection it used, so that the next one is made on a new connection inside the
+  lease. A renewal that fails for any reason but a lost lease is logged at `Warn` through the client's `Logger`
+  (`topic`, `consumer`, `err`, and in `held_back` how many it left out since the last), at most one line a minute
+  for each consumer, and the client goes on renewing.
 - **Register and delete have no client method or verb.** The relay also serves `POST` and `DELETE` on
   `/v1/topics/{topic}/consumers/{name}` (create a consumer, optionally protected, without a lease; remove one),
   and the Go client and `quill-relay` do not call them: use plain HTTPS with the client certificate, as
