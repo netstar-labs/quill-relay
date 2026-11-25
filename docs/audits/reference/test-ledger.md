@@ -58,6 +58,23 @@ no test can show is in [untestable-without-x.md](untestable-without-x.md).*
 | The daemon and its configuration | `TestUsageCheckAndStartupErrors` [quill-relayd]; `TestEveryFieldOfTheFileIsUsed`, `TestEveryFieldIsDocumented`, `TestTheFileIsStrict`, `TestTheLoggerGivenToQuillNeverBlocks` [config] |
 | The commands | `TestUsageAndErrors`, `TestAppendingAndReadingThroughTheCommand`, `TestTheDataVerbsRefuseWrongArguments`, `TestTheReferenceIsCurrent` [quill-relay]; `TestUsageAndStartupErrors` [quill-ship] |
 | Strict JSON request bodies (decision 78) | `TestControlBodiesAreStrict`, `TestAStreamIDOfTheWrongLengthIsMalformed` [server]; `TestControlBodies` [wire] |
+| What runs after something has gone wrong: key-file creation where the directory cannot hold a hard link, a rotation that cannot write the key file, the adopted tail with no segment file, the reload statistic over several listeners (wave W4, L1-4) | `TestCreateWhereTheDirectoryCannotHoldALink` [keys]; `TestARotationThatCannotWriteTheKeyFileKeepsTheBoundKey`, `TestSyncNewestSegmentWithNoSegmentIsAnError`, `TestReloadsGivesTheShortestTimeoutOfSeveralListeners` [server] |
+| Boundaries of the read, reload and shipper guards (W4, L1-51 to L1-53): records per read cut where bytes do not bind; `Reload` refusing a wait equal to the running write timeout; `Run` refusing a consumer one record past the edge log's next sequence and shipping from one at it | `TestReadBounds` [server]; `TestAReloadCannotRaiseWaitPastTheRunningWriteTimeout` [server]; `TestAConsumerOneRecordPastTheEdgeLogsNextSequenceIsNotShippedFrom`, `TestAConsumerAtTheEdgeLogsNextSequenceIsShippedFrom` [ship] |
+| Requests that begin together on one client share the first one's connection (W4, L1-19) | `TestRequestsThatBeginTogetherShareOneConnection`, `TestRequestsThatBeginTogetherDoNotDialOneAfterAnother`, `TestAWaitingRequestDoesNotHoldTheOnesThatBeginAfterIt`, `TestAWaitingRequestEndsWithItsContext` [client] |
+| A read answer is the records' frames whatever the sizes, and its buffer never exceeds `read_bytes` (W4, L1-16) | `TestScanFramesAreTheRecordsFramesWhateverTheSizes`, `TestScanAnswerCapacityStaysWithinReadBytes` [server] |
+| An error body's message and code are cut between characters (W4, L1-47) | `TestEncodeErrorCutsTheMessageOnARuneBoundary` [wire] |
+| The stream table's remembered least-recently-used stream agrees with a plain scan (W4, L1-14) | `TestVictimCacheAgreesWithAScan` [streams] |
+
+## The tests known to be timing-sensitive
+
+Three tests predate the stage 2 audit as known to fail under contention. Wave W4's L1 examined each, ran it alone 50 times per condition, and changed it where the cause was found; no timeout was lengthened. The rates are macOS, `02d957f`, in the L1 record ([passes/verification-optimization.md](../passes/verification-optimization.md), section 3.4).
+
+| Test | What L1 found | State |
+|---|---|---|
+| `TestReadBounds` [server] | Read the waiting count once straight after `Close` on a handler that `Close` does not drain: 35 of 50 failures at `GOMAXPROCS=1` (plain), 9 of 50 under `-race`; 0 of 50 alone at 10 CPUs. A defect of the test, not the relay. Its records-per-read assertion could not fail either (the byte bound bound first) | waits with the repository's `waitFor`, 0 of 50 after (L1-1); records cut pinned (L1-51) |
+| `TestStreamAppend` [client] | Did not fail in 300 runs per commit under six conditions; its last case gives a cold TLS connection an absolute 60 ms, and fails only under an injected first-handshake stall | the deadline starts after the connection is set up (L1-3) |
+| `TestAKilledRelayOverTheNetworkStoresEveryAcknowledgedRecordOnce` [client] | `bind: address already in use` in 1 of 21 iterations of `go test ./...`, 0 of 50 alone; the relay port was chosen by bind-close-rebind in the ephemeral range; the cause is inferred, not observed | port chosen below the ephemeral range (L1-2); the rate after is not measured |
+
 
 ## How the tests were themselves tested
 
@@ -71,6 +88,7 @@ shown to change nothing or was closed with a new test.
 | 5 | 17 | none |
 | 6 | 61 | three: two changed nothing (redundant code, one of them then removed); one is the state directory's owner check, which only differs when run as root ([untestable-without-x.md](untestable-without-x.md)) |
 | 7 | 37 | none. One was not noticed at first: `quill-relay commit` taking a consumer that is ahead of its log (the `Rewind` option). `TestCommitSetsBackAConsumerAheadOfItsLog` [quill-relay] now fails without it |
+| Stage 2, W4 L1 (a sample, not a mutation run) | 12 one-line changes of limit and guard code, chosen by one lens | three: the records-per-read cut (only a test in another package, `quill-relayd`'s, noticed it; `TestReadBounds` could not fail on it, because its byte bound bound first); `Reload`'s wait check at equality; `Run`'s ahead-of-log guard at one record ahead. All three are now pinned (`TestReadBounds`, `TestAReloadCannotRaiseWaitPastTheRunningWriteTimeout`, `TestAConsumerOneRecordPastTheEdgeLogsNextSequenceIsNotShippedFrom` and its control). Not closed: deleting the byte clamp of a client's `max_bytes` (`server/read.go:76`) is still not noticed. The full mutation run is L2's |
 
 ## The self-review before the audit
 
