@@ -33,7 +33,8 @@ type LeaseRequest struct {
 	Release bool   `json:"release,omitempty"` // give the lease up
 }
 
-// LeaseResponse answers a lease that was taken or renewed.
+// LeaseResponse answers a lease that was taken or renewed, or released, in
+// which case every member is empty.
 type LeaseResponse struct {
 	Token     string `json:"token"`
 	TTLMillis int64  `json:"ttl_ms"` // the lease ends this long after the last request made under it
@@ -256,9 +257,11 @@ type StreamsResponse struct {
 	Streams []StreamInfo `json:"streams"`
 }
 
-// NextPinHeader is on every answer to an authenticated request while the
-// relay has a next key: that key, as 64 hex digits. A client then accepts the
-// key the relay just proved and this one, and no other.
+// NextPinHeader is on an answer to an authenticated request when the relay has
+// a key to announce: its next key while it has one or, on a connection made
+// before the relay moved to its present key, the present key. Either is 64 hex
+// digits. A client then accepts the key the relay just proved and this one, and
+// no other.
 const NextPinHeader = "Relay-Next-Pin"
 
 // EnrolRequest is the body of POST /v1/enrol. The key that is bound is the
@@ -287,7 +290,7 @@ func EncodeControl(v any) []byte {
 }
 
 // DecodeControl decodes a JSON body strictly: one object of the known fields
-// and nothing after it.
+// (or the JSON value null, which reads as an empty one) and nothing after it.
 func DecodeControl[T any](b []byte) (T, error) {
 	var v T
 	// The strict decoder: an unknown field, a name given twice, a name in

@@ -4,9 +4,10 @@
 // docs/protocol.md and frozen by golden-byte tests.
 //
 // Every binary format here is canonical: a decoder accepts exactly the bytes its
-// encoder writes, so it refuses a non-minimal varint and any trailing byte. No
-// decoder allocates from a count or a length it read; a declared size is only
-// ever compared with the bytes that are there.
+// encoder writes (except that DecodeCheckpoint also reads a version 1 file,
+// which is never written again), so it refuses a non-minimal varint and any
+// trailing byte. No decoder allocates from a count or a length it read; a
+// declared size is only ever compared with the bytes that are there.
 package wire
 
 import (

@@ -49,8 +49,9 @@ func AppendRequestRecord(dst []byte, sourceAt int64, payload []byte) []byte {
 
 // DecodeAppendRequest validates a whole request body before anything is done
 // with any of it. It refuses a request with no records, a first sequence of 0,
-// and a range that would pass MaxStreamSeq. It allocates nothing: the request
-// aliases b, and Records walks it again.
+// and a range that would pass MaxStreamSeq; the three share one message, which
+// for a first sequence of 0 is looser than the reason (sequences start at 1).
+// It allocates nothing: the request aliases b, and Records walks it again.
 func DecodeAppendRequest(b []byte) (AppendRequest, error) {
 	if len(b) == 0 {
 		return AppendRequest{}, fmt.Errorf("%w: empty append request", ErrMalformed)
