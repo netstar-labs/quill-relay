@@ -140,14 +140,41 @@ func relayProcess(t *testing.T, k *keyedRelay) (*exec.Cmd, chan struct{}) {
 	return cmd, ready
 }
 
-// freeAddr returns a loopback address nothing is listening on.
+// The ports freeAddr chooses from: below every default ephemeral range (Linux
+// starts at 32768, the BSDs and IANA at 49152), so that no outgoing connection
+// or port-0 listener of any process takes one between the probe and the bind of
+// the relay process.
+const (
+	freePortLo = 10000
+	freePortHi = 30000
+)
+
+var (
+	freeAddrMu    sync.Mutex
+	freeAddrGiven = make(map[int]bool) // ports this process handed out
+)
+
+// freeAddr returns a loopback address nothing is listening on, outside the
+// ephemeral range, and one no other call in this process has returned.
 func freeAddr(t *testing.T) string {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	freeAddrMu.Lock()
+	defer freeAddrMu.Unlock()
+	for range 1000 {
+		port := freePortLo + rand.IntN(freePortHi-freePortLo)
+		if freeAddrGiven[port] {
+			continue
+		}
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue // in use by someone else
+		}
+		ln.Close()
+		freeAddrGiven[port] = true
+		return addr
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no free port below the ephemeral range")
+	return ""
 }
 
 func netCrash(t *testing.T, kills int, rng *rand.Rand) {
@@ -243,5 +270,36 @@ func netCrash(t *testing.T, kills int, rng *rand.Rand) {
 	t.Logf("%d kills; %d records acknowledged over the network, each stored once", kills, total)
 	if kills >= 20 && total < 3*uint64(kills) {
 		t.Fatalf("only %d records in %d kills: the test is not exercising the relay", total, kills)
+	}
+}
+
+// A port that freeAddr hands out is given back to the operating system before
+// the relay process binds it. In the system's ephemeral range (from 32768 on
+// Linux, from 49152 on the BSDs and by default) other test processes running
+// at the same time take ports from the same allocator with every listener and
+// dial, so the bind of the helper could meet a port someone else holds. The
+// address is therefore taken from below that range, and no two callers in this
+// process get the same one.
+func TestFreeAddrStaysOutOfTheEphemeralRange(t *testing.T) {
+	const ephemeralFloor = 32768
+	seen := make(map[string]bool)
+	for range 200 {
+		addr := freeAddr(t)
+		_, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if port, _ := strconv.Atoi(p); port >= ephemeralFloor {
+			t.Fatalf("freeAddr gave %s: in the range the operating system hands out for outgoing connections and for port 0", addr)
+		}
+		if seen[addr] {
+			t.Fatalf("freeAddr gave %s twice", addr)
+		}
+		seen[addr] = true
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatalf("freeAddr gave %s, which cannot be bound: %v", addr, err)
+		}
+		ln.Close()
 	}
 }
