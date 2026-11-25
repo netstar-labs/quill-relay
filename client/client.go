@@ -157,6 +157,7 @@ type Client struct {
 	id   *identity
 	base string
 	http *http.Client
+	conn connGate
 
 	mu        sync.Mutex
 	producers map[string]*Producer
@@ -338,7 +339,9 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 // read from at most wire.MaxErrorBody bytes of its body. The relay's identity
 // is learned from every answer.
 func (c *Client) do(req *http.Request, okLimit int64) ([]byte, error) {
+	req, connected := c.conn.enter(req)
 	resp, err := c.http.Do(req)
+	connected()
 	if err != nil {
 		return nil, shortened(err)
 	}
@@ -356,6 +359,56 @@ func (c *Client) do(req *http.Request, okLimit int64) ([]byte, error) {
 		return nil, c.statusError(resp, answer)
 	}
 	return answer, nil
+}
+
+// connGate lets requests that begin together share the connection that the
+// first of them makes. The transport dials once for each request that finds no
+// connection, so K goroutines that start or reconnect together made K full TLS
+// handshakes (a session cannot be resumed) and, from one address, could reach
+// the relay's bound on connections per address. The gate holds the others
+// until the first has its connection, which is the one HTTP/2 shares among
+// them, and then lets every one of them go at once. It waits for the connection
+// and not for the answer, so a long poll holds nobody. If that request fails to
+// connect, the others go on to try for themselves, all together, so that a
+// relay that cannot be reached costs them one more attempt and no more, not one
+// attempt after another. Over HTTP/1.1, which cannot share, they dial as they
+// always did.
+type connGate struct {
+	mu   sync.Mutex
+	busy chan struct{} // open while a request is making its connection
+}
+
+// enter returns req and a function that the caller calls once the request has
+// been answered or has failed. A request that finds none ahead of it is the one
+// whose connection the others wait for; it traces the request so that they are
+// let go when the transport has a connection for it, and the returned function
+// lets them go if it never has one. Any other request returns when the first
+// has its connection, or when its own context ends, and then goes to the
+// transport, which gives it the shared connection or the error of its context.
+func (g *connGate) enter(req *http.Request) (*http.Request, func()) {
+	g.mu.Lock()
+	if wait := g.busy; wait != nil {
+		g.mu.Unlock()
+		select {
+		case <-wait:
+		case <-req.Context().Done():
+		}
+		return req, func() {}
+	}
+	ch := make(chan struct{})
+	g.busy = ch
+	g.mu.Unlock()
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			g.mu.Lock()
+			g.busy = nil
+			g.mu.Unlock()
+			close(ch)
+		})
+	}
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { release() }}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace)), release
 }
 
 // maxTransportText is the longest message kept of a transport's error. They are
