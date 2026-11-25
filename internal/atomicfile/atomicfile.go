@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 )
 
-// WriteFile replaces the file at path with data, readable by its owner only.
+// WriteFile replaces the file at path with data. The temporary file is created
+// with mode 0600, so the result is readable by its owner only, with one
+// exception: with tmp set, a file of that name that already exists keeps its
+// mode, and the rename carries that mode to path.
 // With tmp empty it writes through a uniquely named temporary file in the same
 // directory, which suits writers in several processes. With tmp set it writes
 // through the file of that name, which the caller must keep to one writer at a
