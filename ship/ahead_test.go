@@ -7,15 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/envelope"
 )
 
 // aheadCopy makes what a non-atomic copy of a live edge directory leaves: the log
-// as it was at 30 records, and the consumer file as it was at 98, copied after the
-// segments. The relay's mark for the stream is 98, and the copy's head is 30.
-func aheadCopy(t *testing.T, r *relay) (copyDir string, id envelope.StreamID) {
+// as it was at 30 records, and the consumer file as it was after more records, copied
+// after the segments. The relay's mark for the stream is 30+later, the copy's head
+// is 30, and its consumer is at 31+later: later is 68 for the copy that is far ahead,
+// 1 for the copy that is one record past the first sequence the log has not written,
+// and 0 for the consumer that is exactly caught up.
+func aheadCopy(t *testing.T, r *relay, more int) (copyDir string, id envelope.StreamID) {
 	t.Helper()
 	dir := edgeDir(t)
 	edge := openEdge(t, dir, quill.Config{})
@@ -30,9 +34,9 @@ func aheadCopy(t *testing.T, r *relay) (copyDir string, id envelope.StreamID) {
 		t.Fatal(err)
 	}
 	edge = openEdge(t, dir, quill.Config{})
-	write(t, edge, "a", 68)
+	write(t, edge, "a", more)
 	run = start(t, r, dir, nil)
-	shippedTo(t, run, 98)
+	shippedTo(t, run, uint64(30+more))
 	run.end()
 	edge.Close()
 	later, err := os.ReadFile(filepath.Join(dir, "consumers", DefaultConsumer))
@@ -52,7 +56,7 @@ func aheadCopy(t *testing.T, r *relay) (copyDir string, id envelope.StreamID) {
 // sequences, and a mark above the head would skip them as duplicates.
 func TestResetRecoversAConsumerAheadOfTheEdgeLog(t *testing.T) {
 	r := startRelay(t)
-	copyDir, id := aheadCopy(t, r)
+	copyDir, id := aheadCopy(t, r, 68)
 
 	_, err := Open(Config{Dir: copyDir, Client: dial(t, r.ts.URL), Topic: testTopic})
 	if !errors.Is(err, quill.ErrAhead) || !strings.Contains(err.Error(), "quill-ship reset") {
@@ -99,7 +103,7 @@ func TestResetRecoversAConsumerAheadOfTheEdgeLog(t *testing.T) {
 // word. The relay not being above the head leaves Reset nothing to reset, and it says
 // why that is not the end of the matter.
 func TestAConsumerAheadOfTheEdgeLogIsNotShippedFrom(t *testing.T) {
-	copyDir, _ := aheadCopy(t, startRelay(t))
+	copyDir, _ := aheadCopy(t, startRelay(t), 68)
 	r := startRelay(t) // one that has never heard of the stream
 	s, err := Open(Config{Dir: copyDir, Client: dial(t, r.ts.URL), Topic: testTopic, Rewind: true})
 	if err != nil {
@@ -114,5 +118,56 @@ func TestAConsumerAheadOfTheEdgeLogIsNotShippedFrom(t *testing.T) {
 	}
 	if off := s.consumer.Offset(); off != 99 {
 		t.Fatalf("the consumer moved to %d", off)
+	}
+}
+
+// The guard stops a consumer at head+2, the first offset that is past the sequence
+// the log writes next, and lets one at head+1, which is caught up, through. A
+// consumer one record further ahead than caught up would skip the record the log
+// writes next, with no word, when Run went on: the relay here has never heard of the
+// stream, so only the guard stands between that and the skip.
+func TestAConsumerOneRecordPastTheEdgeLogsNextSequenceIsNotShippedFrom(t *testing.T) {
+	copyDir, _ := aheadCopy(t, startRelay(t), 1) // the head is 30, the consumer is at 32
+	r := startRelay(t)
+	s, err := Open(Config{Dir: copyDir, Client: dial(t, r.ts.URL), Topic: testTopic, Rewind: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if off := s.consumer.Offset(); off != 32 {
+		t.Fatalf("the copy's consumer is at %d, want 32: one past the log's next sequence, 31", off)
+	}
+	// Run returns at once with the guard; without it Run ships until its context
+	// ends, so the bound turns a missing refusal into a failure and not a hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Run(ctx); !errors.Is(err, quill.ErrAhead) {
+		t.Fatalf("Run = %v, want quill.ErrAhead", err)
+	}
+	if off := s.consumer.Offset(); off != 32 {
+		t.Fatalf("the consumer moved to %d", off)
+	}
+}
+
+// The other side of the boundary: a consumer at head+1 has shipped everything the
+// log holds, so Run is not refused, and the record the log writes next, at 31, is
+// shipped and not skipped. The relay that does not know the stream is left alone
+// (rewound), so what the consumer shipped before is not sent again, and the one
+// record it holds is that at 31.
+func TestAConsumerAtTheEdgeLogsNextSequenceIsShippedFrom(t *testing.T) {
+	copyDir, _ := aheadCopy(t, startRelay(t), 0) // the head is 30, the consumer is at 31
+	r := startRelay(t)                           // one that has never heard of the stream
+	run := start(t, r, copyDir, func(c *Config) { c.Rewind = true })
+	shippedTo(t, run, 30)
+	id := run.s.Stat().StreamID
+	edge := openEdge(t, copyDir, quill.Config{})
+	write(t, edge, "a", 1)
+	shippedTo(t, run, 31)
+	if err := run.end(); err != nil {
+		t.Fatalf("Run = %v, want nil: a consumer at the log's head+1 is caught up", err)
+	}
+	seqs, _ := central(t, r, id)
+	if len(seqs) != 1 || seqs[0] != 31 {
+		t.Fatalf("the relay stored sequences %v of the stream, want just 31", clip(seqs))
 	}
 }
