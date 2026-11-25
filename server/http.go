@@ -285,7 +285,7 @@ func refuse(status int, code, format string, args ...any) *refusal {
 	return &refusal{status: status, body: wire.ErrorBody{Code: code, Message: fmt.Sprintf(format, args...)}}
 }
 
-// classify turns an error of the ingest path into its row. An error it does
+// classify turns an error of any route into its row. An error it does
 // not know is the relay's own failure, a 500: a storage error is never 4xx.
 func classify(err error) *refusal {
 	var (
@@ -540,8 +540,9 @@ func (c *call) json(v any) error {
 	return nil
 }
 
-// readBody reads the request body, bounded by limit: 413 when it is over, 400
-// when it cannot be read.
+// readBody reads the request body, bounded by limit: 413 when it is over, 408
+// when the read timeout fires on a slow upload, 400 when it cannot otherwise be
+// read.
 func (c *call) readBody(limit int64) ([]byte, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, limit))
 	if err != nil {

@@ -36,8 +36,10 @@ func checkpointPath(cfg Config) string {
 }
 
 // T7 (decision 6): whatever the checkpoint is (older than the head, missing,
-// damaged, another log's, or ahead of the log), the table after a restart is the
-// one the log gives. A checkpoint is never trusted beyond the log.
+// damaged, another log's, or ahead of the log), the stored marks and sequences
+// after a restart are the ones the log gives. A checkpoint is never trusted
+// beyond the log. What only a checkpoint keeps (the marks of use, the progress
+// of expiry, a reset no record has followed) is not in question here.
 func TestTheTableIsRebuiltFromTheLogWhateverTheCheckpointSays(t *testing.T) {
 	cfg := testConfig(t)
 	s := start(t, cfg)
@@ -232,8 +234,10 @@ func TestALogThatIsNotTheRelaysIsRefused(t *testing.T) {
 	}
 }
 
-// The checkpoint is written by rename, and a failure to write it costs nothing
-// but a longer rebuild.
+// The checkpoint is written by rename, and a failure to write it costs a longer
+// rebuild and, until the next write that succeeds, what only a checkpoint keeps
+// (the marks of use, the progress of expiry, a reset no record has followed). It
+// is a warning that Stat reports (decision 42), and it does not stop the relay.
 func TestACheckpointThatCannotBeWrittenIsOnlyAWarning(t *testing.T) {
 	var logged bytes.Buffer
 	cfg := testConfig(t)

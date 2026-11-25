@@ -477,8 +477,10 @@ are written even when a topic's log call is stuck and the lines that follow, whi
 
 `limits.wait` must be shorter than `limits.write_timeout`, or a long read would be cut off with no answer. The relay
 refuses a configuration where it is not, at start, under `-check` and on a reload. A reload compares a new `wait` with
-the write timeout that is running, which a reload does not change: to raise `wait` past it, raise `write_timeout` and
-restart.
+the shorter of the listeners' write timeout, which a reload does not change, and the `write_timeout` the relay
+last accepted, which a listener started later would take. A reload that lowered `write_timeout` therefore holds a later
+`wait` to the lowered value, and the refusal names it; a reload that raises `write_timeout` clears that, and one that
+raises `wait` past the listeners' own write timeout needs a restart.
 
 Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.
 
@@ -689,7 +691,7 @@ so in three places: one Warn, `checkpoint not written`, with `topic` and `err`, 
 line of `quill-relay stat` (see Looking at it). Watch for the Warn or for `checkpoint_failing=true`; a stop whose
 final checkpoint could not be written exits 0 all the same.
 
-- A stream unused for `stream_ttl` (7 days) is forgotten. A retry that arrives later than that is stored again.
+- A stream unused for `stream_ttl` (7 days) is forgotten at the next checkpoint of a topic that is changing, and at a restart or a reopen of the log. A retry that arrives after that is stored again. On a topic with no other change a stream can be remembered longer, and a retry for it is deduplicated.
   A stream is used by any request that names it, including a retry of records the relay already holds, and
   the checkpoint keeps that, so a restart does not make a stream look idle (only the last few seconds before a
   crash can be lost, while checkpoint writes succeed).

@@ -636,8 +636,9 @@ proved:
 
 ## Checkpoint file (version 2)
 
-One per topic, in `<root>/.relay/`, written by the relay to a temporary file, synced and renamed. It is a cache of
-what the log says: a **lower bound**. The relay loads it and folds the log from `central_seq + 1` to the head
+One per topic, in `<root>/.relay/`, written by the relay to a temporary file, synced and renamed. It is a
+**lower bound** on what the log says, and also keeps what the log cannot give back (the marks of use, the progress of
+expiry, a reset no record has followed). The relay loads it and folds the log from `central_seq + 1` to the head
 over it, and it ignores a file that fails any check below, or whose `log_id` is not the topic log's, and folds
 the whole log instead.
 

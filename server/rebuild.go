@@ -20,9 +20,11 @@ const foldBatch = 4096
 
 // load opens the topic's log and rebuilds its stream table: the checkpoint, if
 // it is this log's and not ahead of it, then every record after it (decision 6).
-// The log is the source of truth and the checkpoint only a lower bound, so the
-// table that results holds exactly what is durable. On success the topic is in
-// service with the new log.
+// The log is the source of truth for what was stored and the checkpoint only a
+// lower bound on it, so the table that results holds exactly what is durable,
+// plus what only the checkpoint keeps: the marks of use, the progress of expiry
+// and a reset no record has followed (decisions 42, 44). On success the topic
+// is in service with the new log.
 func (t *topic) load() error {
 	log, err := t.s.cfg.open(t.cfg)
 	if err != nil {

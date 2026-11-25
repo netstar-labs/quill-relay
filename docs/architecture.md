@@ -57,7 +57,9 @@ its principal, stream and stream sequence. After any start, and after any storag
 the table: it loads the checkpoint, which says "every central record up to N is reflected here", and folds
 every record after N into it. A record that is durable is therefore always in the table, and a record that
 was never durable is never in it, as far as the disk's error reporting can be believed (see "When storage
-fails"). The checkpoint is only a shorter fold: it is written after a sync, through
+fails"). The checkpoint is a lower bound on what the log says, so a missing or failed one costs a longer fold
+and, until the next write, what only a checkpoint keeps (the marks of use, the progress of expiry, a reset no
+record has followed; decisions 42 and 44). It is written after a sync, through
 a temporary file and a rename, and one that is damaged, another log's, or ahead of the log is ignored and the
 whole log is folded instead.
 

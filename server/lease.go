@@ -82,7 +82,7 @@ func (t *topic) expire(name string, l *lease) {
 	t.endLocked(name, l)
 }
 
-// held returns the live lease on name that token and principal hold, renewed,
+// heldLocked returns the live lease on name that token and principal hold, renewed,
 // or errLeaseLost. The caller holds t.lmu.
 func (t *topic) heldLocked(c *call, name string) (*lease, error) {
 	l := t.leases[name]

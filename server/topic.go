@@ -34,7 +34,8 @@ const envelopeOverhead = 1 + 2 + 16 + 10 + 10
 const syncLinger = time.Millisecond
 
 // relayFlushBytes is the topic logs' FlushBytes unless the topic sets one, and
-// never above a MaxBufferBytes the topic sets.
+// never above a MaxBufferBytes the topic sets. When the topic sets neither,
+// MaxBufferBytes is set to the same value (quill's default would be 16 times it).
 // quill flushes inline, fsync included, when its buffer reaches FlushBytes,
 // and the relay would be holding the topic's lock: every request flushes by
 // asking (Sync), so the inline flush is set out of the way of a request of
@@ -322,7 +323,9 @@ func (t *topic) fail(log topicLog, cause error) {
 }
 
 // checkpoint writes the topic's checkpoint if its table changed, and logs a
-// failure: a checkpoint is only a shorter rebuild.
+// failure. The log alone decides what was stored; the checkpoint also keeps
+// the marks of use, the progress of expiry and a reset no record has followed,
+// so a failed write is a cost the topic reports (CheckpointFailing, decision 42).
 func (t *topic) checkpoint() {
 	if err := t.checkpointNow(); err != nil {
 		t.s.log.Warn("checkpoint not written", "topic", t.name, "err", err)

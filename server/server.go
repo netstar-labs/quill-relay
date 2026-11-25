@@ -6,8 +6,9 @@
 // Identity and access come through two seams, an Authenticator and an Authorizer.
 // The ones this package ships are Keys, which knows each client by the key its
 // TLS handshake proved, and Rules, the operator's access file. New refuses a nil
-// value for either seam and any Authenticator but Keys, and the package exports
-// nothing that trusts a header, an address or nothing at all.
+// value for either seam and, outside a test binary, any Authenticator but Keys,
+// and the package exports nothing that trusts a header, an address or nothing
+// at all.
 package server
 
 import (
@@ -78,17 +79,20 @@ type Config struct {
 	// StreamIdle is how long a stream must be unused before a new stream of the
 	// same principal may take its place in a full table (1 h).
 	StreamIdle time.Duration
-	// StreamTTL is how long an unused stream is remembered (7 days). A retry
-	// that arrives later is stored again.
+	// StreamTTL is how long an unused stream is remembered (7 days). A stream
+	// unused for that long is dropped at the next checkpoint of a topic that is
+	// changing, and at a restart or a reopen; a retry that arrives after that is
+	// stored again. On a topic with no other change a stream can be remembered
+	// longer, and a retry for it is deduplicated.
 	StreamTTL time.Duration
 	// CheckpointInterval is the longest a topic's stream table goes without
 	// being checkpointed while it changes (10 s). A value above zero and under
 	// one millisecond is refused.
 	CheckpointInterval time.Duration
 	// Authenticator names the principal of each request and Authorizer says
-	// what it may do. New refuses a nil value for either, and an Authenticator
-	// that is not this module's own: a *Keys. The Authorizer this module
-	// ships is a *Rules.
+	// what it may do. New refuses a nil value for either, and, outside a test
+	// binary, an Authenticator that is not this module's own: a *Keys. The
+	// Authorizer this module ships is a *Rules.
 	Authenticator Authenticator
 	Authorizer    Authorizer
 	// Limits bounds what clients can make the relay hold.
@@ -112,8 +116,10 @@ var underTest = testing.Testing
 // ErrConfig reports a Config that cannot be used.
 var ErrConfig = errors.New("relay: invalid config")
 
-// The refusals of the ingest path. Each is one row of the status table in
-// docs/protocol.md; errStorage is the only one that is the relay's own fault.
+// The refusals of the routes. Each is one row of the status table in
+// docs/protocol.md (not every row is here: classify maps the errors of quill
+// and the refusals built where they arise as well); errStorage is the only one
+// that is the relay's own fault.
 var (
 	errClosed       = errors.New("relay: closed")
 	errUnknownTopic = errors.New("relay: unknown topic")
@@ -266,13 +272,19 @@ func (s *Server) allTopics() []*topic {
 // Reload changes the declared topics and the limits to those given, without a
 // restart (decision 26). A topic that is new is opened as New opens one. A
 // topic that is no longer declared stops being served: its leases end, its
-// checkpoint is written and its log is closed, and its files stay on disk. A
+// checkpoint is written if its log is in service and its log is closed, and its
+// files stay on disk. A topic whose log is being reopened has no log in
+// service, and no checkpoint is written for it. A
 // topic that is still declared keeps its log as it was opened: a change to
 // its quill configuration is logged, and takes effect at the next start.
 //
 // The limits apply to requests and connections that arrive from then on. The
 // four timeouts are the exception: a listener keeps the ones it started with,
-// and a Wait that is not shorter than the write timeout that is running is refused.
+// and a Wait that is not shorter than the shorter of the stored limits' write
+// timeout and the serving listeners' is refused. The stored value is part of
+// that minimum because a listener started after a reload takes its timeouts
+// from the stored limits, so a reload that raises the write timeout first
+// clears a refusal that rests on a lowered stored one.
 //
 // If anything given cannot be used, or a new topic cannot be opened, Reload
 // returns the error and nothing has changed. Once the change is made Reload
@@ -283,7 +295,10 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 		return err
 	}
 	// The timeouts of a listener that is serving do not change, so a raised wait
-	// is held against the write timeout that is running, not the one in limits.
+	// is held against the shorter of the stored limits' write timeout and the
+	// serving listeners', not against the one in limits. The message below names
+	// that value as the one that is running, and a lowered stored value can be
+	// the one it names.
 	if running := s.runningWriteTimeout(); limits.Wait >= running {
 		return badConfig("limits.wait (%v) must be shorter than limits.write_timeout (%v), which is running and changes only at a restart", limits.Wait, running)
 	}
@@ -359,8 +374,11 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	return nil
 }
 
-// runningWriteTimeout is the shortest write timeout of the listeners that are
-// serving, or the stored limits' own when none is.
+// runningWriteTimeout is the shorter of the stored limits' write timeout and the
+// write timeout of every listener that is serving. The stored value is always a
+// term: a listener started later is built from it. Reloads reports only the
+// listeners' value once one serves, so after a reload that lowered the write
+// timeout the two can differ.
 func (s *Server) runningWriteTimeout() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -474,9 +492,11 @@ func (s *Server) checkpointer() {
 	}
 }
 
-// Close stops accepting requests and connections, waits for the requests in
-// flight, writes every topic's checkpoint and closes the logs. It returns the first error a log's
-// final flush met. A second Close does nothing.
+// Close stops accepting requests and connections, waits up to the drain period
+// (30 s) for the requests in flight and then cuts their connections, writes the
+// checkpoint of each topic whose log closes cleanly and closes the logs. It
+// returns every error a log's final flush met, joined (errors.Join), each naming
+// its topic. A second Close does nothing.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -519,7 +539,10 @@ func (s *Server) Close() error {
 	return errors.Join(errs...)
 }
 
-// TopicStat describes one topic.
+// TopicStat describes one topic. Gaps counts the appends that recorded a gap in
+// a stream. Resets, like Reopens and Gaps, runs from the time the relay began
+// serving the topic and not from New: a topic added by a reload, or declared
+// again after being removed, starts with none.
 type TopicStat struct {
 	Log               quill.Stats   // the topic log's own statistics; zero while Reopening. Its DiskFull, FlushFailing, BufferedRecords and LastFlushOK say whether the log can store what it is sent, and its StaleConsumers and Dropped say that retention is deleting what a consumer has not read: the stat answer and the SIGUSR1 dump carry them
 	Reopening         bool          // the log failed and is being reopened; appends get 503
@@ -528,11 +551,11 @@ type TopicStat struct {
 	Streams           int           // streams remembered
 	Evicted           uint64        // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
 	Expired           uint64        // streams dropped as unused for StreamTTL, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
-	Gaps              uint64        // gaps appends recorded in a stream (one that skipped sequences, as when its edge deleted records before shipping them), since the relay began serving the topic, so a restart starts it at 0 and a reopening of the log does not; a rebuild does not count the gaps it meets; the SIGUSR1 dump carries it
+	Gaps              uint64        // appends that recorded a gap in a stream (one that skipped sequences, as when its edge deleted records before shipping them), since the relay began serving the topic, so a restart starts it at 0 and a reopening of the log does not; a rebuild does not count the gaps it meets; the SIGUSR1 dump carries it
 	CheckpointAge     time.Duration // how long since the topic's checkpoint file was last known to hold its stream table, to the second: written, or found with nothing to write at a pass (so at most about checkpoint_interval on a topic that writes); since the relay began serving the topic if none has. It grows without bound while CheckpointFailing; the SIGUSR1 dump carries it, and the stat answer only with CheckpointFailing
 	CheckpointFailing bool          // the last attempt to write the topic's checkpoint failed (the `checkpoint not written` Warn says why), so a crash or a restart now loses what the checkpoint keeps beyond the log: the marks of use, the progress of expiry, a reset no record has followed. A write that succeeds ends it; a stop that cannot write the final checkpoint still exits 0 (decision 42)
 	HolesUnknown      bool          // a read met a gap that the log's own list of holes (Log.Holes) does not hold, since the log was opened: a segment vanished or was damaged under the running relay, quill lists holes when it opens a log, and so Log.Holes and Log.Records are out of date until the relay restarts (or the log is reopened). The first such read sets it (a read wholly below First is retention and does not); the SIGUSR1 dump carries it, and the stat answer as the optional member holes_unknown when it is set
-	Resets            []ResetStat   // the most recent stream resets, oldest first, since New; at most 16
+	Resets            []ResetStat   // the most recent stream resets, oldest first, since the relay began serving the topic (a topic added or declared again by a reload starts with none); at most 16
 }
 
 // ResetStat is one stream reset: an operator's decision that an edge log was
@@ -545,7 +568,8 @@ type ResetStat struct {
 	Reason    string
 }
 
-// Stat describes a Server.
+// Stat describes a Server. Refusals is by error code; the key client_gone holds
+// the requests whose client gave up and is not an error code.
 type Stat struct {
 	Topics       map[string]TopicStat
 	Refusals     map[string]uint64 // requests refused, by error code, since New
@@ -554,7 +578,7 @@ type Stat struct {
 	// Reload says, for each part a reload changes, when it was last applied, when a reload last tried and why the last try
 	// failed, the topics served and the limits the relay runs on (the timeouts being the listeners' own, which a reload does
 	// not change): a failed reload keeps what was in force and logs it once, and this is how a relay that has run since then
-	// is asked what it is running on. It holds only what NoteReload was told; the SIGUSR1 dump carries it. Stat waits for
+	// is asked what it is running on. Parts holds what NoteReload was told; Topics and Limits are the server's own; the SIGUSR1 dump carries it. Stat waits for
 	// every topic's lock; Reloads returns the same value without any.
 	Reload ReloadStat
 }

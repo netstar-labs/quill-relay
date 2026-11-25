@@ -497,8 +497,9 @@ func TestCheckReportsWhatNewDoes(t *testing.T) {
 }
 
 // A checkpoint interval under a millisecond makes the checkpointer tick without
-// pause and spin a core on an idle relay: Check, New and a reload (all one
-// validation) refuse it, and take the floor itself and the default (zero).
+// pause and spin a core on an idle relay: Check and New (one validation) refuse
+// it, and take the floor itself and the default (zero). A reload does not take
+// the setting, which changes only at a restart.
 func TestCheckpointIntervalHasAFloor(t *testing.T) {
 	root := t.TempDir()
 	for _, d := range []time.Duration{time.Nanosecond, 10 * time.Nanosecond, 999 * time.Microsecond, time.Millisecond - 1} {
@@ -540,7 +541,7 @@ func (c *fakeClock) Advance(seconds int64) {
 // A log that quill fails with no request in flight (its retention pass finds
 // the lock gone) is taken out of service by the relay's own timer, not by the
 // next append: until then Stat and head would report a failed topic as healthy
-// (G3, decision 53).
+// (G3, decision 41; its text does not describe this timer path).
 func TestAnIdleLogThatFailsIsReopenedWithoutARequest(t *testing.T) {
 	f := &faults{}
 	cfg := testConfig(t)

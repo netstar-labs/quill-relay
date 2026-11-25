@@ -21,7 +21,9 @@ type accessFile struct {
 }
 
 // accessEntry is what one principal may do. A topic is a name, or "*" for
-// every topic. A consumer is a name, a prefix followed by "*", or "*".
+// every topic. A consumer is a name, a prefix followed by "*", or "*". A grant
+// in Consume counts only on a topic the principal may also read: consuming does
+// not imply reading, and the read is required as well (docs/protocol.md).
 type accessEntry struct {
 	Append  []string            `json:"append"`  // topics it may append to, and list its own streams in
 	Read    []string            `json:"read"`    // topics it may read
@@ -37,7 +39,9 @@ type Rules struct {
 	cur  atomic.Pointer[map[string]accessEntry]
 }
 
-// LoadRules reads the access file at path.
+// LoadRules reads the access file at path. On error it still returns a non-nil
+// *Rules, with no rules loaded, and Authorize on that value panics: a caller
+// must check the error and discard the value.
 func LoadRules(path string) (*Rules, error) {
 	r := &Rules{path: path}
 	return r, r.Reload()

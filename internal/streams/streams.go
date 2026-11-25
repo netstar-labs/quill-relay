@@ -1,7 +1,9 @@
 // Package streams is the relay's stream table for one topic: a high-water mark
 // and the recorded gaps per (principal, stream ID), bounded per principal, with
-// idle eviction. It is checkpointed to a file that is only a lower bound, and is
-// rebuilt by folding the topic's log forward from that checkpoint.
+// idle eviction. It is checkpointed to a file that is only a lower bound on what
+// the log says (it also keeps the marks of use, the progress of expiry and a reset
+// no record has followed), and is rebuilt by folding the topic's log forward from
+// that checkpoint.
 //
 // A Table is not safe for concurrent use: the topic's lock covers it.
 package streams
@@ -33,7 +35,8 @@ type Table struct {
 	// that streams may be missing from the table; 0 if never.
 	IncompleteAt int64
 	// Evicted counts streams dropped to make room, and Expired those dropped as
-	// idle past the TTL. A retry for such a stream is stored again.
+	// idle past the TTL, which Snapshot does and Get does not. A retry for such a
+	// stream is stored again once it has been dropped.
 	Evicted, Expired uint64
 }
 
