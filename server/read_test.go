@@ -273,9 +273,9 @@ func TestReadBounds(t *testing.T) {
 	if took := time.Since(begun); took > 5*time.Second {
 		t.Fatalf("Close waited %v for reads that were waiting", took)
 	}
-	if waitingNow(s) != 0 {
-		t.Fatalf("%d reads still waiting after Close", waitingNow(s))
-	}
+	// Close wakes the reads, but each gives its place back on its own handler
+	// goroutine, which the test's server does not drain: wait for that.
+	waitFor(t, "the answered reads to give their places back", func() bool { return waitingNow(s) == 0 })
 }
 
 // scanHold is a log whose Scan, once armed, announces itself and then waits to
