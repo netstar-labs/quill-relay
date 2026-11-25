@@ -240,3 +240,50 @@ func TestLoadTakesMarksFromTheFutureAsNow(t *testing.T) {
 		t.Errorf("after a week and a day, %d streams are still remembered", len(got.Streams))
 	}
 }
+
+// BenchmarkFullTable: a principal at the default limit of 1,024 streams that a
+// request names a new stream of. A refusal is Room alone; an eviction is Room
+// and then Advance, as the topic's append path does under its lock.
+func BenchmarkFullTable(b *testing.B) {
+	const limit = 1024
+	newID := func(i int) envelope.StreamID {
+		var s envelope.StreamID
+		s[0], s[1], s[2] = byte(i), byte(i>>8), byte(i>>16)
+		return s
+	}
+	fill := func() *Table {
+		tb := New(limit, 3600)
+		for i := range limit {
+			tb.Advance("p", newID(i), 1, 1, uint64(i+1), 1000+int64(i%50))
+		}
+		return tb
+	}
+	b.Run("hit", func(b *testing.B) {
+		tb := fill()
+		for i := range b.N {
+			tb.Get("p", newID(i%limit)).Touch(2000)
+		}
+	})
+	b.Run("refused", func(b *testing.B) {
+		tb := fill()
+		for i := range b.N {
+			if tb.Room("p", 1100) {
+				b.Fatal("room")
+			}
+			_ = i
+		}
+	})
+	b.Run("evict", func(b *testing.B) {
+		tb := fill()
+		now := int64(10_000)
+		for i := range b.N {
+			now++
+			if !tb.Room("p", now) {
+				b.Fatal("no room")
+			}
+			tb.Advance("p", newID(limit+i), 1, 1, uint64(limit+i+1), now)
+			// Age the table so the next stream may again replace one.
+			now += 3600
+		}
+	})
+}

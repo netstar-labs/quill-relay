@@ -31,6 +31,15 @@ type Table struct {
 	byPrincipal map[string]map[envelope.StreamID]*Stream
 	n           int
 
+	// victims caches, per principal, the least recently used stream and its
+	// LastUsed when it was found, so that a request for a new stream at the limit
+	// does not scan the principal's table each time. An entry is trusted while
+	// the stream is still in the table and its LastUsed is the one cached: no
+	// other stream's LastUsed falls (Touch only raises it and Load drops the
+	// cache), and Advance drops the entry whenever it creates a stream, so
+	// nothing else can have become older.
+	victims map[string]victim
+
 	// IncompleteAt is when a rebuild last met a gap in the log, Unix seconds, so
 	// that streams may be missing from the table; 0 if never.
 	IncompleteAt int64
@@ -64,23 +73,57 @@ func (s *Stream) Touch(now int64) bool {
 	return true
 }
 
-// oldest returns the principal's least recently used stream.
+// victim is a cached least recently used stream and the LastUsed it had.
+type victim struct {
+	s    *Stream
+	used int64
+}
+
+// before reports whether a is used less recently than b: the order oldest takes.
+func before(a, b *Stream) bool {
+	return a.LastUsed < b.LastUsed || (a.LastUsed == b.LastUsed && bytes.Compare(a.ID[:], b.ID[:]) < 0)
+}
+
+// oldest returns the least recently used stream of one principal's table by a
+// scan; the table's own oldest is the one to call.
 func oldest(of map[envelope.StreamID]*Stream) *Stream {
-	var victim *Stream
+	var v *Stream
 	for _, s := range of {
-		if victim == nil || s.LastUsed < victim.LastUsed || (s.LastUsed == victim.LastUsed && bytes.Compare(s.ID[:], victim.ID[:]) < 0) {
-			victim = s
+		if v == nil || before(s, v) {
+			v = s
 		}
 	}
-	return victim
+	return v
+}
+
+// cached returns the principal's cached victim if it can still be trusted.
+func (t *Table) cached(principal string, of map[envelope.StreamID]*Stream) (victim, bool) {
+	c, ok := t.victims[principal]
+	return c, ok && of[c.s.ID] == c.s && c.s.LastUsed == c.used
+}
+
+// oldest returns the principal's least recently used stream, or nil if it has
+// none, scanning only when the cache cannot be trusted.
+func (t *Table) oldest(principal string, of map[envelope.StreamID]*Stream) *Stream {
+	if c, ok := t.cached(principal, of); ok {
+		return c.s
+	}
+	v := oldest(of)
+	if v != nil {
+		if t.victims == nil {
+			t.victims = map[string]victim{}
+		}
+		t.victims[principal] = victim{v, v.LastUsed}
+	}
+	return v
 }
 
 // Room reports whether a new stream of principal can be admitted at now: the
 // principal is under its limit, or its least recently used stream has been
-// unused for the idle period. It changes nothing.
+// unused for the idle period. It changes nothing the table reports.
 func (t *Table) Room(principal string, now int64) bool {
 	of := t.byPrincipal[principal]
-	return len(of) < t.limit || now-oldest(of).LastUsed >= t.idle
+	return len(of) < t.limit || now-t.oldest(principal, of).LastUsed >= t.idle
 }
 
 // Advance folds n consecutive records of a stream into the table: stream
@@ -105,10 +148,13 @@ func (t *Table) Advance(principal string, id envelope.StreamID, first uint64, n 
 			of = map[envelope.StreamID]*Stream{}
 			t.byPrincipal[principal] = of
 		} else if len(of) >= t.limit {
-			delete(of, oldest(of).ID)
+			delete(of, t.oldest(principal, of).ID)
 			t.n--
 			t.Evicted++
 		}
+		// The principal's set of streams changes, and the new one may be the
+		// oldest of them, as a rebuild folds in records of any time.
+		delete(t.victims, principal)
 		s = &Stream{Stream: wire.Stream{Principal: principal, ID: id}}
 		of[id] = s
 		t.n++
@@ -171,6 +217,7 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 		}
 		if len(of) == 0 {
 			delete(t.byPrincipal, principal)
+			delete(t.victims, principal)
 		}
 	}
 	return c, expiry
@@ -181,6 +228,7 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 // count falls only when streams expire (Snapshot).
 func (t *Table) Load(c *wire.Checkpoint, now int64) {
 	t.byPrincipal = map[string]map[envelope.StreamID]*Stream{}
+	t.victims = nil
 	t.n = len(c.Streams)
 	t.IncompleteAt = c.IncompleteAt
 	for i := range c.Streams {
