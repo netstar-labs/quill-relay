@@ -55,10 +55,11 @@ first measurement, a single run of one second at the commit before `7262962`, sa
 
 quill starts a flush when the first `Sync` asks, and holds its lock until the fsync has returned, so a request
 that appended a moment later missed that flush; and a batch that filled quill's 64 KiB buffer did an fsync of
-its own inside the relay's topic lock. Decision 75 has a request wait up to a millisecond for those queued
-behind it, and moves quill's inline flush out of the way. One sender alone is unchanged (75 records a second,
-13 ms, before and after), because nothing is queued behind it. The "before" column is one short run and is
-there for its order of magnitude only.
+its own inside the relay's topic lock. Decision 75 has a request wait for those queued behind it, up to ten
+sleeps of a tenth of a millisecond (a millisecond nominal; about 1.3 ms in a bare loop on the build machine, and
+about 11 ms on the Linux hosts), and moves quill's inline flush out of the way. One sender alone is unchanged
+(75 records a second, 13 ms, before and after), because nothing is queued behind it. The "before" column is one
+short run and is there for its order of magnitude only.
 
 ## Reading
 
@@ -76,7 +77,7 @@ network's.
 
 *Measured 2026-11-15 on the tag `v0.1.0` (`9a4b4e8`): two Linodes in one data centre, each 2 vCPU (AMD EPYC), 3.9 GB, Ubuntu 24.04, kernel 6.8, ext4 on a virtual disk, go1.27.4, the host class the owner runs in production. One is the relay host; the other is the driver, on the same private VLAN and, for the public-path runs, over its public address. The relay was `quill-relayd` on port 443 (`setcap cap_net_bind_service`), each sender its own enrolled key (by `quill-relay enrol bind`; one by token, to check that path), one topic with retention off. Records are 256 bytes. The loopback benchmarks are the same command as above, medians of 5 runs of 3 seconds, with the lowest and highest beside them; every network run is one run.*
 
-**The disk.** A probe of 3,000 `fsync`s of a small file on the relay host (3 runs): median 0.46 to 0.50 ms, 99th percentile 1.7 to 2.4 ms, maximum 12 to 16 ms. That is the unit the figures below are made of, against about 13 ms for `F_FULLFSYNC` on the build machine. It is a virtual disk: `fsync` returning is not proof that the data reached a medium behind the hypervisor, and nothing here tests a power loss.
+**The disk.** A probe of 3,000 `fsync`s of a small file on the relay host (3 runs; the program and the write pattern of that probe were not kept, and the pattern changes the figure, so [`fsyncprobe.go.txt`](linux-run/fsyncprobe.go.txt) is a reconstruction: an append of 256 bytes to a fresh file, then `Sync`, only the `Sync` timed, which is inferred to be the pattern recorded because the figure is of the order an append gives and an overwrite in place is faster): median 0.46 to 0.50 ms, 99th percentile 1.7 to 2.4 ms, maximum 12 to 16 ms. That is the unit the figures below are made of, against about 13 ms for `F_FULLFSYNC` on the build machine. It is a virtual disk: `fsync` returning is not proof that the data reached a medium behind the hypervisor, and nothing here tests a power loss.
 
 **Tests.** `go test -race -count=1 ./...` on the tag: every package ok, exit 0 (the live tier needs containers and is not run on Linux, so `live` passes in about one second by skipping).
 
@@ -227,7 +228,7 @@ Every ratio is within 6% of 1 and the spread inside each cell is far wider (Read
 | current | 64, with the 250 ms wait | 236 / 215 / 205 | 446 / 597 / 482 | 1,824 / 1,450 / 1,508 | 0 / 0 / 0 | 18 / 26 / 27 |
 | current | 256 (the default) | **29 / 15 / 19** | 83 / 52 / 60 | 116 / 92 / 106 | 0 / 0 / 0 | 0 / 0 / 0 |
 
-Read: at the old limit the bounded wait trades the old relay's one-second refusals (a tail of 1 to 4 s, and requests over 2 s in two of three runs) for waits of up to 250 ms, which is what a p99 of 200 to 240 ms is. At the default limit nothing waits or is refused and p99 was 15 to 29 ms. **That is not what the same default gave earlier the same day: 205 to 258 ms in six runs** (D1's S1 and the S1 rerun). The relay code and configuration were the same, so the difference is the host, not the software (inferred): the relay host had been powered off and booted between the two sets, and a fsync probe on this boot gave p50 0.56 ms, p99 3.1 ms, p99.9 13 ms, max 39 ms. There is no probe from the earlier boot to compare. The practical reading: the relay's p99 at this load follows the disk's occasional stalls (a stall of 200 ms shows as a p99 of 200 ms when nothing is refused), not the version or the limit, and both stay far under the 2 s threshold.
+Read: at the old limit the bounded wait trades the old relay's one-second refusals (a tail of 1 to 4 s, and requests over 2 s in two of three runs) for waits of up to 250 ms, which is what a p99 of 200 to 240 ms is. At the default limit nothing waits or is refused and p99 was 15 to 29 ms. **That is not what the same default gave earlier the same day: 205 to 258 ms in six runs** (D1's S1 and the S1 rerun). The relay code and configuration were the same, so the difference is the host, not the software (inferred): the relay host had been powered off and booted between the two sets, and a fsync probe (the program is not kept; see "The disk" above) on this boot gave p50 0.56 ms, p99 3.1 ms, p99.9 13 ms, max 39 ms. There is no probe from the earlier boot to compare. The practical reading: the relay's p99 at this load follows the disk's occasional stalls (a stall of 200 ms shows as a p99 of 200 ms when nothing is refused), not the version or the limit, and both stay far under the 2 s threshold.
 
 ### What these runs do and do not show
 

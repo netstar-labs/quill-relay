@@ -1,0 +1,72 @@
+// fsyncprobe is a disk probe of the kind the Linux runs in docs/audits/reference/benchmark-baselines.md use ("The
+// disk"). The program that produced the recorded figures was not kept; this is a reconstruction that fixes the
+// parameters the record left open, so that the figure can be measured again. It is kept here as text so that the
+// repository's gate does not build it: to use it, copy it to a directory of its own as main.go and run it with
+// go1.27 (standard library only).
+//
+//	go run . [-dir DIRECTORY] [-n SYNCS] [-runs RUNS] [-size BYTES] [-pattern append|overwrite]
+//
+// Each run creates a fresh file in DIRECTORY (default: the current directory; use the volume the relay's data is
+// on), writes SIZE bytes, calls Sync, and times only the Sync, SYNCS times; it prints the median, 99th percentile
+// and maximum in milliseconds, and removes the file. The record gives 3,000 syncs and 3 runs, which are the
+// defaults; the 256-byte size and the append pattern are the reconstruction's choice (the size is that of the
+// records the benchmarks send, and an append is what a log does).
+//
+// The pattern matters. An append changes the file's size, so on ext4 its fsync commits the journal; an overwrite in
+// place does not need to, and is faster (the L1 audit reported about 2.5 times on an ext4 virtual disk: reported,
+// not re-measured here). A probe of one pattern is not comparable with a figure of the other.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+func main() {
+	dir := flag.String("dir", ".", "directory to probe")
+	n := flag.Int("n", 3000, "syncs per run")
+	runs := flag.Int("runs", 3, "runs")
+	size := flag.Int("size", 256, "bytes written before each sync")
+	pattern := flag.String("pattern", "append", "append (the file grows) or overwrite (the same bytes again)")
+	flag.Parse()
+	if *pattern != "append" && *pattern != "overwrite" {
+		fmt.Fprintln(os.Stderr, "fsyncprobe: -pattern is append or overwrite")
+		os.Exit(2)
+	}
+	buf := make([]byte, *size)
+	for run := 1; run <= *runs; run++ {
+		path := filepath.Join(*dir, fmt.Sprintf("fsyncprobe-%d.tmp", os.Getpid()))
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fsyncprobe:", err)
+			os.Exit(1)
+		}
+		d := make([]time.Duration, 0, *n)
+		for i := 0; i < *n; i++ {
+			off := int64(0)
+			if *pattern == "append" {
+				off = int64(i) * int64(*size)
+			}
+			if _, err := f.WriteAt(buf, off); err != nil {
+				fmt.Fprintln(os.Stderr, "fsyncprobe:", err)
+				os.Exit(1)
+			}
+			t := time.Now()
+			if err := f.Sync(); err != nil {
+				fmt.Fprintln(os.Stderr, "fsyncprobe:", err)
+				os.Exit(1)
+			}
+			d = append(d, time.Since(t))
+		}
+		f.Close()
+		os.Remove(path)
+		slices.Sort(d)
+		ms := func(x time.Duration) float64 { return float64(x) / float64(time.Millisecond) }
+		fmt.Printf("run %d (%s, %d bytes): median %.2f ms, p99 %.2f ms, max %.2f ms\n",
+			run, *pattern, *size, ms(d[len(d)/2]), ms(d[len(d)*99/100]), ms(d[len(d)-1]))
+	}
+}
