@@ -113,6 +113,10 @@ func (f File) encode() []byte {
 // name and before it is given its own.
 var beforePublish = func() {}
 
+// link makes the hard link that Create publishes a key file with. It is os.Link,
+// except in tests, which use it to stand for a directory that cannot hold a link.
+var link = os.Link
+
 // Create makes a new key and writes its file, readable by its owner only and
 // synced before it returns. It fails if anything is already at path: a key is
 // never overwritten.
@@ -146,7 +150,7 @@ func Create(path, relay string, pins []ID) (File, error) {
 		return File{}, fmt.Errorf("key file: %w", err)
 	}
 	beforePublish()
-	err = os.Link(tmp.Name(), path)
+	err = link(tmp.Name(), path)
 	os.Remove(tmp.Name())
 	switch {
 	case errors.Is(err, fs.ErrExist):
