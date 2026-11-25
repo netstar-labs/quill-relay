@@ -1,8 +1,10 @@
 // Package keystest sets up real keys for this module's tests: a relay's key,
-// client key files that pin it, bindings and an access file. It weakens
-// nothing: a test relay made with it is authenticated exactly as a real one.
-// Its key functions panic on failure, so that TestMain and helper processes can
-// use them.
+// client key files that pin it, bindings and an access file. A test relay made
+// with it requires and checks a client certificate as a real one does, with
+// two differences, named on Relay.TLS: it does not turn session tickets off,
+// and it presents one fixed certificate. A test of resumption belongs on the
+// real configuration, server.Keys.TLSConfig. Its key functions panic on
+// failure, so that TestMain and helper processes can use them.
 //
 // It also holds the two things several packages' tests need and that are not
 // about keys: Buffer, a log sink or output a test reads while the code under
@@ -57,7 +59,12 @@ func NewRelay(dir string) *Relay {
 
 // TLS returns the configuration of a test server that stands in for a relay
 // and decides for itself who its callers are: the relay's key, and a client
-// certificate required and checked as the real relay checks it.
+// certificate required and judged by its shape alone, as the real relay does.
+// It differs from the real configuration in two ways. It leaves session
+// tickets on, where the real one turns them off because a resumed session
+// skips the certificate exchange, so a client that keeps a session cache can
+// resume against it. And it presents one fixed certificate, where the real one
+// looks up the current key at each handshake.
 func (r *Relay) TLS() *tls.Config {
 	cert, err := keys.Certificate(r.key.Key)
 	must(err)
