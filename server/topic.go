@@ -451,9 +451,6 @@ func (t *topic) dedupIncomplete() bool {
 
 // dedupIncompleteLocked is dedupIncomplete for a caller holding t.mu.
 func (t *topic) dedupIncompleteLocked() bool {
-	if t.table == nil {
-		return false
-	}
 	at := t.table.IncompleteAt
 	return at != 0 && t.s.streamNow()-at < int64(t.s.cfg.StreamTTL/time.Second)
 }
@@ -463,9 +460,6 @@ func (t *topic) dedupIncompleteLocked() bool {
 func (t *topic) forgotten() (evicted, expired uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.table == nil {
-		return 0, 0
-	}
 	return t.table.Evicted, t.table.Expired
 }
 
