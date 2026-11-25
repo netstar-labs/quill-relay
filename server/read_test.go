@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -883,6 +885,87 @@ func (l scanStub) Scan(offset uint64, limit int, fn func(quill.Record) bool) err
 		}
 	}
 	return l.err
+}
+
+// sizedStub is a log whose Scan delivers records with the given payloads, in order.
+type sizedStub struct {
+	topicLog
+	payloads [][]byte
+}
+
+func (l sizedStub) Scan(offset uint64, limit int, fn func(quill.Record) bool) error {
+	for i, p := range l.payloads {
+		if i >= limit || !fn(quill.Record{Seq: offset + uint64(i), At: int64(i) * 1000, Payload: p}) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// scan's answer is the frames of the records it took, byte for byte, whatever
+// the sizes of the records and however the buffer it grows is sized: payloads
+// from empty to larger than the answer limit, and limits from one byte up.
+func TestScanFramesAreTheRecordsFramesWhateverTheSizes(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 200 {
+		payloads := make([][]byte, rng.IntN(300))
+		for i := range payloads {
+			payloads[i] = bytes.Repeat([]byte{byte(i)}, []int{0, 1, 20, 290, 5000}[rng.IntN(5)]+rng.IntN(3))
+		}
+		limit, maxBytes := 1+rng.IntN(400), 1+rng.IntN(1<<17)
+		frames, n, stopped, err := scan(sizedStub{payloads: payloads}, 7, limit, maxBytes)
+		if stopped != nil || err != nil {
+			t.Fatalf("stopped=%v err=%v", stopped, err)
+		}
+		var want []byte
+		wantN := 0
+		for i, p := range payloads {
+			if wantN == limit || wantN > 0 && len(want)+len(p)+3*binary.MaxVarintLen64 > maxBytes {
+				break
+			}
+			want = wire.AppendFrame(want, 7+uint64(i), int64(i)*1000, p)
+			wantN++
+			if len(want) >= maxBytes {
+				break
+			}
+		}
+		if n != wantN || !bytes.Equal(frames, want) {
+			t.Fatalf("%d records, limit %d, maxBytes %d: got n=%d, %d bytes; want n=%d, %d bytes", len(payloads), limit, maxBytes, n, len(frames), wantN, len(want))
+		}
+		if bound := answerCapBound(payloads, maxBytes); cap(frames) > bound {
+			t.Fatalf("%d records, limit %d, maxBytes %d: the answer's buffer has capacity %d, over the bound %d", len(payloads), limit, maxBytes, cap(frames), bound)
+		}
+	}
+}
+
+// answerCapBound is the most memory scan's answer may hold: maxBytes, or the
+// first record's frame when that is larger, which is taken whatever its size.
+func answerCapBound(payloads [][]byte, maxBytes int) int {
+	if len(payloads) > 0 {
+		return max(maxBytes, len(payloads[0])+3*binary.MaxVarintLen64)
+	}
+	return maxBytes
+}
+
+// The buffer of a read's answer is held while it is written to a slow client,
+// and the 256 answer slots are sized for limits.read_bytes each: growing the
+// buffer by doubling must not carry its capacity past that, however the sizes
+// of the records fall against it.
+func TestScanAnswerCapacityStaysWithinReadBytes(t *testing.T) {
+	const maxBytes = 1 << 20
+	for _, size := range []int{1, 290, 1000, 8000, 100000, maxBytes - 100, 2 * maxBytes} {
+		payloads := make([][]byte, 2*maxBytes/size+2)
+		for i := range payloads {
+			payloads[i] = make([]byte, size)
+		}
+		frames, n, _, err := scan(sizedStub{payloads: payloads}, 0, len(payloads), maxBytes)
+		if err != nil || n == 0 {
+			t.Fatalf("%d-byte records: n=%d err=%v", size, n, err)
+		}
+		if bound := answerCapBound(payloads, maxBytes); cap(frames) > bound {
+			t.Errorf("%d-byte records, %d taken, %d bytes: capacity %d is over the bound %d", size, n, len(frames), cap(frames), bound)
+		}
+	}
 }
 
 // scan forgives a gap and a storage error after records, and nothing before

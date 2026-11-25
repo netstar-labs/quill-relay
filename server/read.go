@@ -135,6 +135,20 @@ func (s *Server) handleRecords(c *call) error {
 	return nil
 }
 
+// roomFor returns frames with room for need more bytes. A full buffer is
+// reallocated at twice its capacity, not at append's 1.25x, which copies an
+// answer of a few hundred records some five times over; but never to more than
+// the answer can need, so its capacity stays within maxBytes (or within the first
+// record, which is taken whatever its size) and the memory the answer slots are
+// sized for is not exceeded.
+func roomFor(frames []byte, need, maxBytes int) []byte {
+	if cap(frames)-len(frames) >= need {
+		return frames
+	}
+	want := len(frames) + need
+	return append(make([]byte, 0, max(want, min(2*cap(frames), maxBytes))), frames...)
+}
+
 // scan reads up to limit records from the log into frames, stopping before the
 // record that would take them past maxBytes: the first record is always taken,
 // whatever its size, so the answer is never larger than the larger of maxBytes
@@ -150,6 +164,7 @@ func scan(log topicLog, from uint64, limit, maxBytes int) (frames []byte, n int,
 		if n > 0 && len(frames)+len(r.Payload)+3*binary.MaxVarintLen64 > maxBytes {
 			return false // this record would take the answer past maxBytes: the next read starts with it
 		}
+		frames = roomFor(frames, len(r.Payload)+3*binary.MaxVarintLen64, maxBytes)
 		frames = wire.AppendFrame(frames, r.Seq, r.At, r.Payload)
 		n++
 		return len(frames) < maxBytes
