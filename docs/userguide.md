@@ -211,7 +211,7 @@ What to know:
   appended, each once. `Client.Topic` returns the same `Producer` for a topic until it stops for good (below).
 - **An acknowledgement that reports a gap is an error to look at.** A producer sends a record only after every
   one before it was acknowledged, so a gap in an acknowledgement (sequences the relay says it never received)
-  means the relay lost records it had acknowledged as durable, for instance a log restored from a backup. The
+  means the relay's mark for the stream is below the first sequence sent: either it lost records it had acknowledged as durable, for instance a log restored from a backup, or it forgot an idle or evicted stream (decision 14) and lost nothing. The relay's `evicted` and `expired` counts may tell which, but they count only since it opened the topic's log, so a restart resets them. The
   producer logs the first at `Error` through the client's `Logger` and then at most one line a minute, which
   says in `held_back` how many it left out since the last, and `Producer.Gaps()` counts every one. Delivery
   goes on as before.

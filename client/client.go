@@ -46,12 +46,14 @@ type Options struct {
 	Endpoint string
 	// Logger is told when the relay's keys change, and, at Error and at most
 	// once a minute for each Producer, when an acknowledgement reports a gap
-	// (see Producer.Gaps, which counts every one), and, at Warn and at most
+	// (see Producer.Gaps, which counts every one, and for what a gap does and
+	// does not show), and, at Warn and at most
 	// once a minute for each Consumer, when a renewal of its lease fails for a
 	// reason other than the lease being lost. Nil discards.
 	Logger *slog.Logger
 	// MaxBufferBytes bounds the records a Producer holds that the relay has
-	// not acknowledged (16 MiB). They are in memory only: a process that dies
+	// not acknowledged (16 MiB); each record counts its payload and 16 bytes
+	// more. They are in memory only: a process that dies
 	// loses them. A producer that must not lose records writes a local quill
 	// log and ships it.
 	MaxBufferBytes int
@@ -61,8 +63,9 @@ type Options struct {
 	// FlushInterval is the longest a buffered record waits to be sent (250 ms).
 	FlushInterval time.Duration
 	// MaxBatchBytes bounds one request's records (1 MiB), well under a relay's
-	// default body limit of 4 MiB. A relay that answers 413 makes the Producer
-	// halve its batches, whatever this says.
+	// default body limit of 4 MiB, except that a request always carries at least
+	// one record, however large: a record over this goes alone. A relay that
+	// answers 413 makes the Producer halve its batches, whatever this says.
 	MaxBatchBytes int
 	// RequestTimeout bounds one request, from sending it to reading the answer (30 s).
 	RequestTimeout time.Duration
@@ -99,27 +102,35 @@ var (
 	// ErrBackpressure reports a full buffer while the relay is not taking
 	// records. Nothing was buffered; the caller decides what to drop or when to try again.
 	ErrBackpressure = errors.New("relay client: buffer full and the relay is not acknowledging")
-	// ErrTooLarge reports a record or batch that can never fit the buffer.
+	// ErrTooLarge reports a record or batch that can never fit the buffer. Each
+	// record counts its payload and 16 bytes more.
 	ErrTooLarge = errors.New("relay client: larger than MaxBufferBytes")
-	// ErrClosed reports a call on a closed Producer or Client.
+	// ErrClosed reports a call on a closed Producer or Consumer, and a second
+	// Consumer.Close. A Producer taken from a closed Client returns it from Append;
+	// no method of the Client itself does.
 	ErrClosed = errors.New("relay client: closed")
 	// ErrNotAppended reports a Sync of a sequence Append has not returned.
 	ErrNotAppended = errors.New("relay client: sequence not appended")
 	// ErrUndelivered reports records still unacknowledged when Close gave up.
 	// They may or may not have been stored.
 	ErrUndelivered = errors.New("relay client: records not acknowledged")
-	// ErrLeaseHeld reports a consumer another client holds. The *StatusError
-	// that matches it says when the lease ends.
+	// ErrLeaseHeld reports a consumer another client holds, or a process on the
+	// relay host. The *StatusError that matches it says when the lease ends in
+	// its Expires, which is 0 when the holder is a process on the relay host: its
+	// lock has no end time, so 0 is not a time and the caller backs off.
 	ErrLeaseHeld = errors.New("relay client: the consumer is leased to another client")
 	// ErrLeaseLost reports a Consumer whose lease ended under it: it was not
 	// renewed in time, or the relay restarted. Take the consumer again.
 	ErrLeaseLost = errors.New("relay client: the lease was lost")
-	// ErrConfig reports Options that cannot be used.
+	// ErrConfig reports Options, a key file, or a topic name that cannot be
+	// used.
 	ErrConfig = errors.New("relay client: invalid options")
 )
 
 // StatusError is a relay's refusal. Permanent says whether sending the same
-// request again could ever succeed.
+// request again could ever succeed. Expires, with a 409 lease_held, is 0 when the
+// holder is a process on the relay host, whose lock has no end time: 0 is not a
+// time, and the caller backs off.
 type StatusError struct {
 	Status     int           // the HTTP status
 	Code       string        // the error code, "" if the body was not the relay's
@@ -136,6 +147,8 @@ func (e *StatusError) Is(target error) bool {
 		(target == ErrLeaseHeld && e.Code == wire.CodeLeaseHeld || target == ErrLeaseLost && e.Code == wire.CodeLeaseLost)
 }
 
+// Error formats the status, and the relay's code and message when the body was
+// the relay's.
 func (e *StatusError) Error() string {
 	if e.Code == "" {
 		return fmt.Sprintf("relay: status %d", e.Status)
@@ -464,9 +477,11 @@ func unusable(err error) error {
 
 // stopped is what a call that retries returns when its context ends. Where the
 // attempts before had been answered with a version of the ack or of the record
-// frames this client does not know, or with a refusal that is retried (a 5xx, a
-// 429), the answer is the cause worth naming, and it is joined to the context's
-// error; errors.Is finds the context's error and errors.As the *StatusError.
+// frames this client does not know, the answer is the cause worth naming, and it
+// is joined to the context's error; errors.Is finds the context's error. Only
+// Producer also keeps a refusal that is retried (a 5xx, a 429), so that
+// errors.As finds its *StatusError; Reader and Stream keep only the unknown
+// version.
 func stopped(ctx context.Context, answer error) error {
 	if answer == nil {
 		return ctx.Err()

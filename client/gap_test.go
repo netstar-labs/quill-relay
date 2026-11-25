@@ -34,8 +34,9 @@ func (l *logged) all() []slog.Record {
 }
 
 // A Producer sends from the sequence after the last one acknowledged, so an
-// acknowledgement with a gap says the relay lost sequences it had acknowledged
-// before. The records in hand are acknowledged all the same; the Producer says
+// acknowledgement with a gap says the relay's mark for the stream is below the
+// first sequence sent: it lost sequences it had acknowledged before, or forgot
+// the stream. The records in hand are acknowledged all the same; the Producer says
 // so, loudly, and counts it.
 func TestAProducerReportsAGapInAnAcknowledgement(t *testing.T) {
 	var mu sync.Mutex

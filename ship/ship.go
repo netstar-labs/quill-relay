@@ -88,6 +88,8 @@ type RewoundError struct {
 	Differs bool
 }
 
+// Error says what showed the log to be rewound: the relay's mark above the log's
+// head, or a record at the mark that is not the one the relay stored.
 func (e *RewoundError) Error() string {
 	if e.Differs {
 		return fmt.Sprintf("%v: the record at the relay's mark %d is not the one the relay stored", ErrRewound, e.RelayHWM)
@@ -95,14 +97,17 @@ func (e *RewoundError) Error() string {
 	return fmt.Sprintf("%v: the relay's mark is %d and the log's head is %d", ErrRewound, e.RelayHWM, e.EdgeHead)
 }
 
+// Is reports whether target is ErrRewound.
 func (e *RewoundError) Is(target error) bool { return target == ErrRewound }
 
-// Stat describes a Shipper.
+// Stat describes a Shipper. Duplicates counts records the relay already had when
+// they were sent again: after a crash between an ack and a commit, or when a
+// send whose answer was lost was retried.
 type Stat struct {
 	StreamID   envelope.StreamID // the edge log's ID
 	Offset     uint64            // the next edge sequence to ship: everything below is durable on the relay or was deleted on the edge
 	Shipped    uint64            // records the relay stored, since Open
-	Duplicates uint64            // records sent that the relay already had: resends after a crash between an ack and a commit
+	Duplicates uint64            // records sent that the relay already had: resends after a crash between an ack and a commit, and retries of a send whose answer was lost
 	Gaps       uint64            // runs of records lost, since Open: those the edge deleted before they were shipped, and those the relay lost after (it holds less than this shipper shipped, and the edge may still hold them)
 	Retries    uint64            // waits to send again, since Open
 }
@@ -533,7 +538,8 @@ func (s *Shipper) Run(ctx context.Context) error {
 // so that everything the log holds after it is shipped as new. Records between
 // that offset and the point the log was restored to were shipped before the
 // restore and are shipped again: a reset can duplicate, and never skips. The
-// reason goes into the relay's log. It refuses a log that is not rewound.
+// reason goes into the relay's log. It refuses a log that is not rewound. It
+// returns the relay's new mark, to, and the mark it had, was.
 func (s *Shipper) Reset(ctx context.Context, reason string) (to, was uint64, err error) {
 	if err := s.rewound(ctx); err == nil {
 		if head, err := s.reader.Head(); err == nil && s.consumer.Offset() > head+1 {

@@ -179,7 +179,10 @@ func (r *Reader) Read(offset uint64, limit int) ([]Record, error) {
 // ReadWait is Read, waiting until there is a record at offset. It asks the
 // relay in long polls and retries while the relay cannot be reached, until the
 // context ends; its error is then joined with the relay's last answer when that
-// was of a version this client does not know.
+// was of a version this client does not know. A gap, a refusal that no retry
+// can change, and a record in an envelope this client cannot decode (an unknown
+// version, or one that is invalid) end it at once with that error: asking again
+// would meet the same record.
 func (r *Reader) ReadWait(ctx context.Context, offset uint64, limit int) ([]Record, error) {
 	return r.readWait(ctx, offset, limit, nil)
 }
@@ -289,8 +292,10 @@ func (r *Reader) Records(ctx context.Context, offset uint64) iter.Seq2[Record, e
 }
 
 // Follow yields the records from offset and then waits for more, until the
-// context ends. It keeps trying while the relay cannot be reached. A gap, or a
-// refusal that no retry can change, ends the sequence with that error.
+// context ends. It keeps trying while the relay cannot be reached. A gap, a
+// refusal that no retry can change, or a record in an envelope this client cannot
+// decode (an unknown version, or one that is invalid) ends the sequence with that
+// error.
 func (r *Reader) Follow(ctx context.Context, offset uint64) iter.Seq2[Record, error] {
 	return r.follow(ctx, &offset, true, nil)
 }
@@ -319,7 +324,9 @@ func (r *Reader) Stat() (Stats, error) {
 	return st, err
 }
 
-// OffsetForTime returns the smallest central sequence stored at or after t.
+// OffsetForTime returns the smallest central sequence stored at or after t, taken
+// to whole seconds and rounded down: the answer may be a record stored in the
+// second before t.
 func (r *Reader) OffsetForTime(t time.Time) (uint64, error) {
 	q := url.Values{"time": {strconv.FormatInt(t.Unix(), 10)}}
 	resp, err := control[wire.OffsetResponse](r.c, context.Background(), http.MethodGet, r.path("/offset"), q, "", nil)

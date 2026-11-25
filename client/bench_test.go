@@ -21,7 +21,7 @@ import (
 // relay served over TLS on loopback, authenticated by key, each principal its
 // own client and connection, and quill's fsync under every acknowledgement.
 //
-//	GOWORK=off go test -run '^$' -bench . -benchtime 5s -count 5 ./client/
+//	GOWORK=off go test -run '^$' -bench . -benchtime 3s -count 5 ./client/
 
 // benchRelay is a relay with n enrolled principals, edge-0 … edge-(n−1), each
 // allowed everything on the test topic.

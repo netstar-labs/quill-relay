@@ -173,8 +173,10 @@ func (c *Consumer) Offset() uint64 {
 	return c.offset
 }
 
-// Protected reports whether the relay's retention keeps this consumer's
-// unread segments.
+// Protected reports the flag the relay has stored for this consumer: that its
+// retention is to keep the consumer's unread segments. It is true of a stale
+// consumer too, which the relay's consumer_ttl has found stale and no longer holds
+// segments back for; ConsumerInfo.Stale says so.
 func (c *Consumer) Protected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -209,13 +211,17 @@ func (c *Consumer) commit(req wire.CommitRequest) error {
 // offset may or may not have been stored.
 func (c *Consumer) Commit(next uint64) error { return c.commit(wire.CommitRequest{Next: &next}) }
 
-// SeekToTime commits the first central sequence stored at or after t.
+// SeekToTime commits the first central sequence stored at or after t, taken to
+// whole seconds and rounded down: the offset may be that of a record stored in
+// the second before t.
 func (c *Consumer) SeekToTime(t time.Time) error {
 	at := t.Unix()
 	return c.commit(wire.CommitRequest{Time: &at})
 }
 
-// Lag returns Head + 1 − Offset: the records not yet read.
+// Lag returns Head + 1 − Offset: the records not yet read, and 0 when the offset
+// is above Head + 1. It is a renewal of the lease, which it extends, and it
+// returns what the relay answers.
 func (c *Consumer) Lag() (uint64, error) {
 	if err := c.usable(); err != nil {
 		return 0, err

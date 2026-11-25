@@ -122,7 +122,12 @@ type Producer struct {
 // stops with an error no retry can change (the relay refused it for good): Topic
 // then returns a new Producer, on a new stream, and the old one stays as it was,
 // unusable, with the error that stopped it. Close of the Client reports that error
-// too.
+// too. Topic has no error: on a closed Client, or with an invalid topic name, it
+// returns a Producer that is already stopped. On a closed Client its Append
+// returns ErrClosed and its Close returns nil; with an invalid name its Append
+// returns an error wrapping ErrConfig and its Close returns that error. Neither
+// ever has records to be ErrUndelivered, and a Sync of either returns
+// ErrNotAppended, since no sequence was returned.
 func (c *Client) Topic(name string) *Producer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -176,7 +181,13 @@ func (c *Client) retire(p *Producer) {
 // Gaps returns how many acknowledgements have reported a gap: stream sequences the
 // relay never received before the first record it stored from a request. A Producer
 // sends each record only after every one before it was acknowledged, so a gap says
-// the relay lost records it had acknowledged as durable. Every one is counted
+// the relay's mark for this stream is below the first sequence sent. Either it
+// lost records it had acknowledged as durable (for instance a log restored from a
+// backup), or it forgot the stream, idle past its stream_ttl or evicted from a
+// full table (decision 14), and nothing was lost: the records are in its log, and
+// the gap is the trace of the forgetting. A gap does not tell which; the relay's
+// stat counts of evicted and expired streams may, but they count only since the
+// relay opened the topic's log, so a restart resets them. Every one is counted
 // here. The Producer logs at Error through the client's Logger the first, and
 // then at most one a minute, with the number held back since the last line in
 // its held_back attribute, so a relay that reports a gap with every
@@ -214,7 +225,11 @@ func (p *Producer) Append(payload []byte) (uint64, error) {
 }
 
 // AppendBatch buffers records with consecutive sequences and returns the
-// first. Either all of them are buffered or none.
+// first. Either all of them are buffered or none. With SyncAppends the records
+// are buffered before the wait for their acknowledgement, so it can return first
+// together with an error, which is Sync's: the records are then buffered, and
+// may yet be delivered. Each record counts its payload and 16 bytes more against
+// MaxBufferBytes.
 func (p *Producer) AppendBatch(payloads [][]byte) (uint64, error) {
 	size := 0
 	for _, pl := range payloads {
@@ -290,7 +305,11 @@ func (p *Producer) Flush() error {
 // may be stored, and the Producer keeps retrying after a cancelled context. The
 // context's error is joined with the relay's last answer when that was a retried
 // refusal (a 5xx or a 429, as a *StatusError) or of a version this client does not
-// know, and no acknowledgement has come since.
+// know, and no acknowledgement has come since. A seq that Append has not returned
+// is a caller's mistake, not an unknown: Sync returns ErrNotAppended. A Producer
+// that the relay refused for good returns that refusal's *StatusError, which does
+// not match ErrClosed. A Producer that was closed with seq unacknowledged returns
+// an error that wraps ErrClosed.
 func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 	p.kick()
 	for {
@@ -508,7 +527,9 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 	}
 	if ack.Gap > 0 {
 		// The records are stored, but the relay never received the sequences just before
-		// them, which this Producer had been told were durable. Said before the
+		// them, which this Producer had been told were durable. Either the relay lost
+		// them or it forgot the stream (decision 14), when nothing was lost; the text
+		// below names only the first, and is left as it is. Said before the
 		// acknowledgement is applied, so that a Sync that returns has it in the log.
 		// Once a minute: a relay that says it with every acknowledgement does not set
 		// the size of the log.
