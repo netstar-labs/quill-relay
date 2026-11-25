@@ -220,6 +220,14 @@ func TestReadBounds(t *testing.T) {
 	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=1000&max_bytes=100000000", "reader", ""); len(seqs) < 2 || len(seqs) > 5 {
 		t.Fatalf("a read asking for everything got %d records against limits of 5 records and 150 bytes", len(seqs))
 	}
+	// The byte bound above cuts that read before the record bound can: each
+	// bound needs a read it alone binds. With bytes made ample, a read asking
+	// for more than the relay's 5 records gets exactly 5 of the 20.
+	s.limits().ReadBytes = 1 << 20
+	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=1000&max_bytes=100000000", "reader", ""); len(seqs) != 5 {
+		t.Fatalf("a read asking for everything got %d records against a limit of 5 records and ample bytes: %v", len(seqs), seqs)
+	}
+	s.limits().ReadBytes = 150
 	// limit=0 is the same as an absent limit: the relay's limit, not one record.
 	absent, _ := frames(t, ts, base+"/records?from=1", "reader", "")
 	if zero, _ := frames(t, ts, base+"/records?from=1&limit=0", "reader", ""); len(zero) < 2 || len(zero) != len(absent) {
