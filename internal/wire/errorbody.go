@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 )
 
 // MaxErrorBody is the largest error body a client reads.
@@ -55,17 +56,27 @@ type ErrorBody struct {
 }
 
 // EncodeError returns the body for e, with Version set and the message cut to
-// a length that keeps the body under MaxErrorBody.
+// a length that keeps the body under MaxErrorBody. The cut is on a rune
+// boundary: a rune cut in two would be written as U+FFFD, three bytes, and the
+// message would be longer than its bound.
 func EncodeError(e ErrorBody) []byte {
 	e.Version = Version
 	if len(e.Message) > maxErrorMessage {
-		e.Message = e.Message[:maxErrorMessage]
+		e.Message = cutRunes(e.Message, maxErrorMessage)
 	}
 	if len(e.Code) > maxErrorCode {
-		e.Code = e.Code[:maxErrorCode]
+		e.Code = cutRunes(e.Code, maxErrorCode)
 	}
 	b, _ := json.Marshal(e) // a struct of strings and integers always marshals
 	return b
+}
+
+// cutRunes returns the first n bytes of s, less any part of a rune; s is longer than n.
+func cutRunes(s string, n int) string {
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // DecodeError decodes an error body strictly: one JSON object of the known

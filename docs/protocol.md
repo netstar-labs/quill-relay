@@ -546,7 +546,7 @@ The relay's own answers look like this:
 |---|---|
 | `version` | 1 |
 | `code` | Which row of the table below produced the answer. At most 64 bytes; a longer one is not a code and the body is refused |
-| `message` | For a person. At most 512 bytes; never parsed |
+| `message` | For a person. At most 512 bytes, cut between characters; never parsed |
 | `from`, `to` | With `gap`: the first and last unavailable central sequence. Absent otherwise |
 | `expires` | With `lease_held`: when the lease ends, Unix seconds. Absent otherwise |
 

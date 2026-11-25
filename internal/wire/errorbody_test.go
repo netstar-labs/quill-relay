@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A code is a short token. The fuzz test found a body of 738 bytes whose code was
@@ -89,6 +90,43 @@ func TestErrorCodeSpellingsAreFrozen(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("docs/protocol.md has no status-table row for %s %q", c.status, c.want)
+		}
+	}
+}
+
+// The message is cut on a rune boundary: a cut in the middle of a rune would be
+// written by encoding/json as U+FFFD, three bytes for the one or two it replaced,
+// and the message a client decodes would be over the 512 bytes protocol.md gives.
+func TestEncodeErrorCutsTheMessageOnARuneBoundary(t *testing.T) {
+	for _, c := range []struct{ name, prefix, rune string }{
+		{"two-byte rune, odd offset", "x", "\u00e9"},
+		{"three-byte rune, even offset", "", "\u20ac"},
+		{"three-byte rune, odd offset", "x", "\u20ac"},
+		{"four-byte rune, offset of two", "xx", "\U0001F600"},
+		{"four-byte rune, offset of three", "xxx", "\U0001F600"},
+	} {
+		for _, code := range []string{CodeMalformed, strings.Repeat("x", maxErrorCode-1) + "\u00e9" + "\u20ac"} {
+			msg := c.prefix + strings.Repeat(c.rune, 600)
+			body := EncodeError(ErrorBody{Code: code, Message: msg})
+			if len(body) > MaxErrorBody {
+				t.Fatalf("%s: a body of %d bytes is over MaxErrorBody", c.name, len(body))
+			}
+			got, err := DecodeError(body)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if !utf8.ValidString(got.Message) || strings.ContainsRune(got.Message, utf8.RuneError) {
+				t.Errorf("%s: the decoded message has a replacement character: %q", c.name, got.Message[len(got.Message)-8:])
+			}
+			if len(got.Message) > maxErrorMessage {
+				t.Errorf("%s: the decoded message is %d bytes, over %d", c.name, len(got.Message), maxErrorMessage)
+			}
+			if !strings.HasPrefix(msg, got.Message) || len(got.Message) <= maxErrorMessage-utf8.UTFMax {
+				t.Errorf("%s: the message was cut by more than a rune: %d bytes kept", c.name, len(got.Message))
+			}
+			if !utf8.ValidString(got.Code) || strings.ContainsRune(got.Code, utf8.RuneError) || len(got.Code) > maxErrorCode {
+				t.Errorf("%s: the decoded code is not whole: %q", c.name, got.Code)
+			}
 		}
 	}
 }
