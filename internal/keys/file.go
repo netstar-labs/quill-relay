@@ -121,6 +121,12 @@ var link = os.Link
 // synced before it returns. It fails if anything is already at path: a key is
 // never overwritten.
 //
+// Create does not check pins: they must be what Load accepts (at most MaxPins,
+// none null or of small order). Otherwise Create writes a file that Load
+// refuses and that a second Create at path cannot replace, since a key is never
+// overwritten. The keygen command and the client take their pins from ParseID,
+// ParseToken or Load, which refuse them.
+//
 // The file is written and synced under a temporary name beside path and then linked
 // to path, which fails if anything is there, so that a crash leaves nothing at path
 // or the whole file, never an empty or short one that Create would refuse as existing

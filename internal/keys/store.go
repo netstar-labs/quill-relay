@@ -307,6 +307,9 @@ func expired(at int64, now time.Time) bool { return at != 0 && now.Unix() >= at 
 // List returns the bindings and the unredeemed tokens that have not expired.
 // What has expired is refused already and leaves the file with its next
 // change; it is not listed, so that nobody is tempted to revoke it by hand.
+// With a non-nil error (ErrUnavailable) the slices are not meaningful: they
+// can hold what was decoded before the file was refused, so read the error
+// first.
 func (s *Store) List() ([]Binding, []Pending, error) {
 	sn, now := s.current(), s.now()
 	bindings := slices.DeleteFunc(slices.Clone(sn.data.Bindings), func(b Binding) bool { return expired(b.Expires, now) })
@@ -415,7 +418,10 @@ func checkBy(by string) error {
 // any rotation token that key already has; a sibling key's is left alone, and
 // counts with the principal's keys against MaxKeysPerPrincipal. Only a key that is bound and
 // has no end can start a rotation: one that is already retiring, or has
-// retired, is ErrRefused and nothing is written.
+// retired, is ErrRefused and nothing is written. Issue does not check that
+// retires is a key of principal, only that it is bound and has no end: the
+// caller must pass a key of principal, as the one that proved itself on the
+// request does, or redeeming the token retires another principal's key.
 func (s *Store) Issue(principal, by string, ttl time.Duration, retires *ID) (Secret, error) {
 	if !codec.ValidName(principal) {
 		return Secret{}, fmt.Errorf("principal %q: %s", principal, codec.NameRule())
@@ -490,9 +496,13 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 			return ErrRefused
 		}
 		// A rotation retires a key that is bound and not already retiring (the
-		// test Issue applies), and never the key that redeems it: otherwise a
-		// key that has run out would bind itself again, and a key in its grace
-		// would have a successor with no end.
+		// test Issue applies), and never the key that redeems it. The redeeming
+		// key is already refused above if it is bound and has not run out (live
+		// or in its grace), and by the Expires == 0 test if it has run out or
+		// is not bound, so that a key that has run out cannot bind itself again
+		// and a key in its grace cannot have a successor with no end. The
+		// key == *r clause repeats that refusal as defence in depth; it decides
+		// nothing the other clauses do not.
 		if r := d.Tokens[at].Retires; r != nil && (key == *r || !slices.ContainsFunc(d.Bindings, func(b Binding) bool { return b.Key == *r && b.Expires == 0 })) {
 			return ErrRefused
 		}
