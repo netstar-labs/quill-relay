@@ -138,7 +138,7 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 	if expiry != (Expiry{N: 1, OldestIdle: 1000}) {
 		t.Fatalf("the snapshot says it dropped %+v, want one stream idle for 1000 s", expiry)
 	}
-	// Loading more streams than the limit keeps them, and the next new stream pushes one out.
+	// Loading more streams than the limit keeps them, and the next new stream replaces one: the count stays.
 	small := New(1, 3600)
 	small.Load(&dec, 1<<40)
 	small.Advance("edge", id(5), 1, 1, 6, 400)

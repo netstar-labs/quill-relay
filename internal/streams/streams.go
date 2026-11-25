@@ -177,7 +177,8 @@ func (t *Table) Snapshot(logID [16]byte, centralSeq uint64, now, ttlSeconds int6
 }
 
 // Load replaces the table's content with a checkpoint's. A principal with more
-// streams than the limit keeps them all until new streams push the oldest out.
+// streams than the limit keeps them all; each new stream replaces one, so its
+// count falls only when streams expire (Snapshot).
 func (t *Table) Load(c *wire.Checkpoint, now int64) {
 	t.byPrincipal = map[string]map[envelope.StreamID]*Stream{}
 	t.n = len(c.Streams)
@@ -229,7 +230,8 @@ func (t *Table) Reset(principal string, id envelope.StreamID, to uint64, at int6
 }
 
 // Undo reverses the Reset to to made at at, which could not be made durable,
-// unless the stream has changed since.
+// unless the stream has changed since. It restores the mark, the reset count
+// and the time of the last reset, not LastUsed, which the Reset may have raised.
 func (t *Table) Undo(principal string, id envelope.StreamID, to uint64, at int64, was uint64, lastResetAt int64) {
 	if s := t.Get(principal, id); s != nil && s.HWM == to && s.LastResetAt == at && s.Resets > 0 {
 		s.HWM = was
