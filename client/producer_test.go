@@ -726,11 +726,23 @@ func TestStreamAppend(t *testing.T) {
 			t.Errorf("%s: %v after %d requests", name, err, len(s.seen()))
 		}
 	}
-	down := &script{answer: func(int, *wire.AppendRequest) (int, map[string]string) { return 503, nil }}
+	// A relay that is down: it takes one request, so that the connection is set
+	// up (the TLS handshake of a loaded host can take longer than the deadline
+	// below), then answers 503 to every request after it.
+	down := &script{answer: func(n int, _ *wire.AppendRequest) (int, map[string]string) {
+		if n == 1 {
+			return http.StatusOK, nil
+		}
+		return http.StatusServiceUnavailable, nil
+	}}
 	st = dial(t, serveTLS(t, down), nil).Stream(testTopic, id)
+	if _, err := st.Append(context.Background(), 1, recs[:1]); err != nil {
+		t.Fatalf("the first request, which sets the connection up: %v", err)
+	}
+	// The deadline bounds the retries, so it starts when the connection is warm.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancel()
-	if _, err := st.Append(ctx, 1, recs[:1]); !errors.Is(err, context.DeadlineExceeded) || len(down.seen()) < 2 {
-		t.Errorf("against a relay that is down: %v after %d requests", err, len(down.seen()))
+	if _, err := st.Append(ctx, 2, recs[1:2]); !errors.Is(err, context.DeadlineExceeded) || len(down.seen()) < 3 {
+		t.Errorf("against a relay that is down: %v after %d requests, want the deadline and at least 2 after the first", err, len(down.seen()))
 	}
 }

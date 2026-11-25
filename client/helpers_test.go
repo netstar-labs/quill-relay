@@ -204,6 +204,9 @@ func (s *script) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	req, err := wire.DecodeAppendRequest(body)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return // the client gave up while sending: the body is cut short
+		}
 		panic(fmt.Sprintf("the client sent a malformed request: %v", err))
 	}
 	s.mu.Lock()
