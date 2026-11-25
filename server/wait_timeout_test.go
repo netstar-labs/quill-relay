@@ -70,6 +70,18 @@ func TestAReloadCannotRaiseWaitPastTheRunningWriteTimeout(t *testing.T) {
 	if got := s.limits().Wait; got != time.Second {
 		t.Errorf("a refused reload changed the wait to %v", got)
 	}
+	// A wait equal to the running timeout is refused too: the wait must be shorter.
+	err = s.Reload(topics, Limits{Wait: 2 * time.Second, WriteTimeout: time.Minute})
+	if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), "limits.write_timeout") {
+		t.Fatalf("a wait equal to the running write timeout: %v", err)
+	}
+	if got := s.limits().Wait; got != time.Second {
+		t.Errorf("a refused reload changed the wait to %v", got)
+	}
+	// A wait just under it is accepted, which is the other side of the boundary.
+	if err := s.Reload(topics, Limits{Wait: 2*time.Second - time.Nanosecond, WriteTimeout: time.Minute}); err != nil {
+		t.Fatalf("a wait just under the running write timeout: %v", err)
+	}
 	// A wait inside the running timeout is applied, whatever the file says of the timeout.
 	if err := s.Reload(topics, Limits{Wait: 1500 * time.Millisecond, WriteTimeout: time.Minute}); err != nil {
 		t.Fatalf("a wait inside the running write timeout: %v", err)
