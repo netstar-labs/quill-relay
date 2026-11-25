@@ -282,8 +282,14 @@ that is not sure which shipper it runs can say so without a toolchain.
   than the relay's retention gets it at its next start. The exit status is unchanged, and a stream that has
   been reset gets no Warn, because a reset also leaves no record to compare.
 - **A gap over records this shipper shipped is a Warn and is counted.** When the relay records a gap before a
-  batch that follows the last one it acknowledged, the edge deleted nothing, so the relay lost the range, for
-  instance a relay restored from a backup while the shipper was sending. The shipper logs `the relay holds less
+  batch that follows the last one it acknowledged, the edge deleted nothing, and the relay recorded a gap over
+  records this shipper had already shipped. Either the relay lost the range, for instance a relay restored from
+  a backup while the shipper was sending, or it forgot the stream (idle past `stream_ttl`, or evicted) and still
+  holds the records under the stream it forgot. The shipper cannot tell the two apart, and the Warn and
+  `Stat.Gaps` count both. The relay's `evicted` and `expired` counts may tell which, but they are for the whole
+  topic and count only since the relay opened the topic's log, so a restart resets them, and its `stream gap
+  recorded` line does not name the stream: nothing distinguishes a returning stream from a first contact
+  (decision 14). The shipper logs `the relay holds less
   than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold
   them`, with `from` and `to` (the stream sequences), `sequences` and `held_back`, at most one line a minute, and
   counts every one in `gaps` of its progress line and in `Stat.Gaps`. A restart does not ship the range again,

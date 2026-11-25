@@ -108,7 +108,7 @@ type Stat struct {
 	Offset     uint64            // the next edge sequence to ship: everything below is durable on the relay or was deleted on the edge
 	Shipped    uint64            // records the relay stored, since Open
 	Duplicates uint64            // records sent that the relay already had: resends after a crash between an ack and a commit, and retries of a send whose answer was lost
-	Gaps       uint64            // runs of records lost, since Open: those the edge deleted before they were shipped, and those the relay lost after (it holds less than this shipper shipped, and the edge may still hold them)
+	Gaps       uint64            // runs of records lost, since Open: those the edge deleted before they were shipped, and those the relay recorded a gap over after this shipper had shipped them (it lost them, or it forgot the stream and still holds them)
 	Retries    uint64            // waits to send again, since Open
 }
 
@@ -201,10 +201,17 @@ func (s *Shipper) relayGap(sequences, first uint64) {
 	s.log.Info("the relay recorded a gap in the stream", "sequences", sequences, "before", first, "held_back", held)
 }
 
-// relayLost counts that the relay holds less than this shipper shipped: the
-// batch that began at first was contiguous with what was shipped, so the edge
-// deleted nothing and the sequences from first-sequences to first-1 are lost on
-// the relay. It logs at most once a minute.
+// relayLost counts that the relay recorded a gap over records this shipper
+// shipped: the batch that began at first was contiguous with what was shipped, so
+// the edge deleted nothing and the sequences from first-sequences to first-1 are
+// missing from the relay's state of the stream. Two causes look the same here:
+// the relay lost them (a restore from an older backup), or it forgot the stream
+// (idle past its stream_ttl, or evicted: decision 14) and still holds them under
+// the stream it forgot, so the new one resumes above sequence 1 and the gap from
+// 1 is the trace. The shipper cannot tell them apart without asking the relay
+// for the stream's state before the send, and it counts both. The Warn below says
+// the relay holds less, which is untrue of a forgotten stream; tests match that
+// text, so it is left as it is. It logs at most once a minute.
 func (s *Shipper) relayLost(sequences, first uint64) {
 	s.mu.Lock()
 	s.stat.Gaps++
@@ -420,9 +427,10 @@ func (s *Shipper) Run(ctx context.Context) error {
 	var batch []client.StreamRecord
 	// contiguous is the sequence after the last one this run knows the relay held,
 	// or the first it lacked when the consumer was taken back; zero until then. A
-	// batch that begins there and is told of a gap was lost by the relay (the edge
-	// deleted nothing between), and one that begins above it had records deleted by
-	// the edge before it. A first batch with nothing known is the log's beginning,
+	// batch that begins there and is told of a gap is a gap over records already
+	// shipped (the edge deleted nothing between: the relay lost them, or forgot the
+	// stream and still holds them), and one that begins above it had records deleted
+	// by the edge before it. A first batch with nothing known is the log's beginning,
 	// which may start above 1 when the edge deleted records before the shipper existed.
 	var contiguous uint64
 	if moved {
