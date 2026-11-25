@@ -260,16 +260,10 @@ func (s *Store) current() *snapshot {
 	return s.load()
 }
 
-// Lookup returns the principal a key is bound to, if it is bound and has not
-// expired. An error means the bindings could not be read (ErrUnavailable).
-func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
-	b, ok, err := s.Find(key)
-	return b.Principal, ok, err
-}
-
-// Find is Lookup that returns the whole binding, so that a caller can see
-// whether the key is retiring: its Expires is not zero. The binding is the zero
-// Binding unless ok.
+// Find returns the binding of a key, if it is bound and has not expired, so that
+// a caller can see the principal and whether the key is retiring: its Expires is
+// not zero. The binding is the zero Binding unless ok. An error means the
+// bindings could not be read (ErrUnavailable).
 func (s *Store) Find(key ID) (b Binding, ok bool, err error) {
 	sn := s.current()
 	if sn.err != nil {
@@ -284,7 +278,7 @@ func (s *Store) Find(key ID) (b Binding, ok bool, err error) {
 
 // Ended returns the principal a key was bound to if the file still holds the
 // binding and it has expired: a key retired by a rotation whose grace is over,
-// while a later key of the chain still links to it. Lookup refuses it as it
+// while a later key of the chain still links to it. Find refuses it as it
 // refuses a key never enrolled; Ended lets the refusal be logged as the former
 // client's. A key the file no longer holds is not known to have been enrolled.
 func (s *Store) Ended(key ID) (principal string, ok bool) {
@@ -375,7 +369,7 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	// What has expired goes first, so that it neither matches nor takes room,
 	// except an expired key that another binding was rotated from: it stays
 	// as a link, so that revoking any key of a chain still reaches the rest.
-	// Lookup and List already ignore it. Each pass can free the key before it.
+	// Find and List already ignore it. Each pass can free the key before it.
 	for pruned := true; pruned; {
 		parent := map[ID]bool{}
 		for _, b := range d.Bindings {

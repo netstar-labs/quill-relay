@@ -253,10 +253,10 @@ func TestTheBoundKeyIsTheHandshakeKey(t *testing.T) {
 		t.Fatalf("the enrolment: %d %s", status, answer)
 	}
 	store := k.operator()
-	if p, ok, _ := store.Lookup(mine); !ok || p != "edge-07" {
+	if b, ok, _ := store.Find(mine); !ok || b.Principal != "edge-07" {
 		t.Fatal("the key of the handshake was not bound")
 	}
-	if _, ok, _ := store.Lookup(other); ok {
+	if _, ok, _ := store.Find(other); ok {
 		t.Fatal("a key named in a body was bound")
 	}
 	// An oversized body is refused before it is read whole.

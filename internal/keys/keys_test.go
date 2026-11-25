@@ -18,6 +18,19 @@ import (
 	"time"
 )
 
+// lockFile takes the lock file beside path and waits for it, as a holder that
+// is not the code under test.
+func lockFile(path string) (*os.File, error) {
+	return lockFileWithin(context.Background(), path)
+}
+
+// Lookup returns the principal a key is bound to, if it is bound and has not
+// expired: Find without the rest of the binding.
+func (s *Store) Lookup(key ID) (principal string, ok bool, err error) {
+	b, ok, err := s.Find(key)
+	return b.Principal, ok, err
+}
+
 func newKey(t testing.TB) (ed25519.PrivateKey, ID) {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)

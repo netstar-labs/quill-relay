@@ -236,7 +236,7 @@ func TestAForgedCertificateDoesNotRevealEnrolment(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, ok, _ := k.auth.store.Lookup(key); !ok {
+		if _, ok, _ := k.auth.store.Find(key); !ok {
 			return errors.New("not enrolled")
 		}
 		return nil

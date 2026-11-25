@@ -189,21 +189,16 @@ func createInPlace(path string, data []byte, f File) (File, error) {
 	return f, nil
 }
 
-// lockFile takes an exclusive flock on the lock file beside path, creating it
-// if need be, and waits for it. Closing the returned file releases the lock.
-func lockFile(path string) (*os.File, error) {
-	return lockFileWithin(context.Background(), path)
-}
-
 // lockPoll is how often lockFileWithin retries a lock that is held.
 const lockPoll = 5 * time.Millisecond
 
-// lockFileWithin is lockFile that gives up when ctx is done, with ctx's error,
-// so that a holder that never lets go cannot hold the caller with it. With a
-// ctx that can end it tries the lock without blocking, and again every
-// lockPoll; it tries once before it looks at ctx, so a free lock is taken even
-// by a caller whose ctx is done. A ctx that cannot end waits as long as it
-// takes.
+// lockFileWithin takes an exclusive flock on the lock file beside path,
+// creating it if need be; closing the returned file releases the lock. It gives
+// up when ctx is done, with ctx's error, so that a holder that never lets go
+// cannot hold the caller with it. With a ctx that can end it tries the lock
+// without blocking, and again every lockPoll; it tries once before it looks at
+// ctx, so a free lock is taken even by a caller whose ctx is done. A ctx that
+// cannot end waits as long as it takes.
 func lockFileWithin(ctx context.Context, path string) (*os.File, error) {
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
