@@ -3,7 +3,9 @@
 # Used by hack/gate.sh and CI. A crash is never retried; the fuzz engine's own
 # "context deadline exceeded" with no failing input is retried once. Fail-closed: a package
 # whose targets cannot be listed (it does not compile) and a run in which no target ran at
-# all are both red, never a silent skip.
+# all are both red, never a silent skip. A passing target's last engine progress line (executions
+# and new interesting inputs) is printed under its "==>" line, so a green run records how much
+# it did; it is information, not a threshold: the exit status does not depend on it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export GOWORK=off
@@ -26,6 +28,8 @@ for pkg in $pkgs; do
 		for attempt in 1 2; do
 			printf '==> fuzz %s %s (%s)\n' "$pkg" "$target" "$FUZZTIME"
 			if go test -run '^$' -fuzz "^${target}\$" -fuzztime "$FUZZTIME" "$pkg" >"$log" 2>&1; then
+				# The last progress line that carries a count; the baseline-coverage lines do not.
+				grep 'execs:' "$log" | tail -n 1 || echo "fuzz: no execution count reported by the engine"
 				ok=1; break
 			fi
 			cat "$log"
