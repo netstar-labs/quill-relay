@@ -15,7 +15,7 @@ import (
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
-// foldBatch is how many records one read of a rebuild asks for.
+// foldBatch is how many records one scan of a rebuild asks for.
 const foldBatch = 4096
 
 // load opens the topic's log and rebuilds its stream table: the checkpoint, if
@@ -93,7 +93,24 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 		from = ck.CentralSeq + 1
 	}
 	for from <= head {
-		recs, err := log.Read(from, foldBatch)
+		// The fold keeps of a record only its envelope's principal, stream and
+		// sequence, and Decode copies the principal, so the scan's payload, valid
+		// during the callback only, is never kept and need not be copied.
+		next, n := from, 0
+		var decodeErr error
+		err := log.Scan(from, foldBatch, func(r quill.Record) bool {
+			e, err := envelope.Decode(r.Payload)
+			if err != nil {
+				decodeErr = fmt.Errorf("rebuild: record %d is not an envelope this relay can read: %w", r.Seq, err)
+				return false
+			}
+			table.Advance(e.Principal, e.StreamID, e.StreamSeq, 1, r.Seq, r.At)
+			next, n = r.Seq+1, n+1
+			return true
+		})
+		if decodeErr != nil {
+			return nil, id, 0, decodeErr
+		}
 		var gap *quill.GapError
 		if errors.As(err, &gap) {
 			// Records the table never saw are gone: a stream whose last record
@@ -104,20 +121,15 @@ func (t *topic) rebuild(log topicLog) (table *streams.Table, id [16]byte, head u
 			from = gap.To + 1
 			continue
 		}
-		if err != nil {
+		if err != nil && n == 0 {
 			return nil, id, 0, fmt.Errorf("rebuild: read at %d: %w", from, err)
 		}
-		if len(recs) == 0 {
+		// An error met after records is met again by the scan that starts where
+		// they end, as Read leaves it, unless it was a fault of the moment.
+		if n == 0 {
 			return nil, id, 0, fmt.Errorf("rebuild: no record at %d, below the head %d", from, head)
 		}
-		for _, r := range recs {
-			e, err := envelope.Decode(r.Payload)
-			if err != nil {
-				return nil, id, 0, fmt.Errorf("rebuild: record %d is not an envelope this relay can read: %w", r.Seq, err)
-			}
-			table.Advance(e.Principal, e.StreamID, e.StreamSeq, 1, r.Seq, r.At)
-		}
-		from = recs[len(recs)-1].Seq + 1
+		from = next
 	}
 	if table.Evicted > 0 {
 		// One line for the whole fold, written before the table is in service, so

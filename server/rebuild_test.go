@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -199,6 +201,72 @@ func TestARebuildAcrossARetentionGapIsMarkedIncomplete(t *testing.T) {
 	clock.Advance(1)
 	if s.Stat().Topics[testTopic].DedupIncomplete {
 		t.Fatal("the mark outlived StreamTTL")
+	}
+}
+
+// A rebuild that meets a hole after it has folded records, inside one batch,
+// keeps what it folded, resumes after the hole and says that the state is
+// incomplete: a stream whose last record is in the hole is forgotten, and every
+// other stream is known (decision 6). The hole is a sealed segment that is not
+// the first, so the records before it are delivered by the same scan that
+// meets it, and no checkpoint is there to cover them.
+func TestARebuildThatMeetsAHoleAfterProgressKeepsWhatItFolded(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Topics[0].Log = quill.Config{Retention: -1, SegmentBytes: 4096}
+	s := start(t, cfg)
+	const streams, per = 6, 60
+	for i := range streams {
+		mustAppend(t, s, "edge", sid(byte(i+1)), 1, per) // stream i+1 holds records per*i+1 to per*(i+1)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	names, _ := filepath.Glob(filepath.Join(cfg.Root, testTopic, "*.log"))
+	slices.Sort(names)
+	if len(names) < 4 {
+		t.Fatalf("the log has %d segments, want at least 4", len(names))
+	}
+	if err := os.Remove(names[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(checkpointPath(cfg)); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged bytes.Buffer
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	s = start(t, cfg)
+	st := s.Stat().Topics[testTopic]
+	if len(st.Log.Holes) != 1 {
+		t.Fatalf("holes %+v, want one", st.Log.Holes)
+	}
+	hole := st.Log.Holes[0]
+	if hole.From <= per || hole.To >= streams*per {
+		t.Fatalf("the hole %+v does not leave records of the first stream before it and of the last after it", hole)
+	}
+	if !st.DedupIncomplete {
+		t.Fatalf("a rebuild across a hole is not marked incomplete: %+v", st)
+	}
+	if want := fmt.Sprintf("from=%d to=%d", hole.From, hole.To); !strings.Contains(logged.String(), "deduplication state is incomplete") || !strings.Contains(logged.String(), want) {
+		t.Fatalf("no warning naming the hole, want %q in:\n%s", want, logged.String())
+	}
+	known := 0
+	for i := range streams {
+		last := uint64(per * (i + 1))
+		kept := last < hole.From || last > hole.To
+		ack := mustAppend(t, s, "edge", sid(byte(i+1)), 1, per)
+		switch {
+		case kept && ack.Duplicates != per:
+			t.Errorf("stream %d, last record %d outside the hole %+v: %+v", i+1, last, hole, ack)
+		case !kept && ack.Accepted != per:
+			t.Errorf("stream %d, last record %d inside the hole %+v: %+v", i+1, last, hole, ack)
+		}
+		if kept {
+			known++
+		}
+	}
+	if known == 0 || known == streams {
+		t.Fatalf("the hole %+v hid %d of %d streams: the test would prove nothing", hole, streams-known, streams)
 	}
 }
 
