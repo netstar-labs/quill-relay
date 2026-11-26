@@ -88,6 +88,11 @@ func DecodeAppendRequest(b []byte) (AppendRequest, error) {
 	return q, nil
 }
 
+// RecordBytes is the size of the request's record region: the bytes of its
+// records as sent, which bounds what the records weigh once enveloped, to within
+// a fixed overhead per record.
+func (q *AppendRequest) RecordBytes() int { return len(q.records) }
+
 // Records yields each record with its stream sequence: First, First+1, ….
 func (q *AppendRequest) Records() iter.Seq2[uint64, Record] {
 	return func(yield func(uint64, Record) bool) {

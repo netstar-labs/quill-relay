@@ -271,6 +271,12 @@ func (t *topic) store(log topicLog, principal string, req *wire.AppendRequest, h
 		if len(ends) == 0 {
 			first = seq
 		}
+		if buf == nil {
+			// One allocation for the envelopes of a batch, rather than append's
+			// doubling and copying for every record: what the request's records
+			// weigh enveloped, never more than a batch the log takes.
+			buf = make([]byte, 0, min(req.RecordBytes()+req.Count*(len(principal)+envelopeOverhead), t.maxBatch))
+		}
 		buf, err = envelope.Append(buf, &envelope.Envelope{
 			Principal: principal, StreamID: req.StreamID, StreamSeq: seq, SourceAt: rec.SourceAt, Payload: rec.Payload,
 		})
