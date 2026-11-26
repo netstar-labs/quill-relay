@@ -2004,8 +2004,8 @@ Severity notes. All six are low or info. L1-12 is the only one that corrects a n
 | Id | Title | State | What is needed |
 |---|---|---|---|
 | L1-10 | The Linux recipe leaves Go telemetry counters outside the run directory | the fix was rejected by its fix-skeptic | `STATICCHECK_CACHE` or `XDG_CACHE_HOME` in the recipe; a sentence on what the `XDG_CONFIG_HOME` redirect hides; `~/.cache` in the before and after comparison |
-| L1-11 | Size `store`'s envelope buffer once (+67% at 100 senders x 100 records on the Mac's flush) | written, not committed | the quiet-machine A/B, vet, `-race`, the gate, the commit |
-| L1-17 | The start-up rebuild copies every payload it only reads the header of (about 22% faster fold, 98% fewer bytes) | written, not committed | the rebuild tests, `-race`, the client benchmarks, the gate, the commit; remove the temporary benchmark file |
+| L1-11 | Size `store`'s envelope buffer once (+67% at 100 senders x 100 records on the Mac's flush) | landed (`39707ed`), FIXED-VERIFIED | none; see the record's section 7.4 |
+| L1-17 | The start-up rebuild copies every payload it only reads the header of (about 22% faster fold, 98% fewer bytes) | landed (`6c9d085`), FIXED-VERIFIED | none; see the record's section 7.4 |
 | L1-54 | Small test helpers copied across packages | the fix was rejected by its fix-skeptic | reword two descriptions of `keystest`, or leave the duplicates |
 
 ---
