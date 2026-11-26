@@ -127,6 +127,11 @@ func Certificate(priv ed25519.PrivateKey) (tls.Certificate, error) {
 // Ed25519 key that is not of small order. It runs inside the handshake, before
 // the peer has proved it holds the key, so its answer must never depend on
 // whether the key is known (see WellFormed).
+//
+// It does not judge the certificate's encoding: whatever crypto/x509 parses is
+// accepted, including bytes after the key inside SubjectPublicKeyInfo. That is
+// harmless because the identity is the key and nothing reads the certificate's
+// bytes: no pin, hash or binding is made from them.
 func PeerKey(rawCerts [][]byte) (ID, error) {
 	// Exactly one: a chain means nothing here, and accepting one would leave a
 	// second certificate for some later reader to look at by mistake.
