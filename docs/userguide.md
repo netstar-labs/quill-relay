@@ -638,6 +638,11 @@ same file.
   `limits.auth_timeout` is `connection closed`; each is a Warn with `addr` (the source of the one it was written for),
   `bound` (`limits.conns`, `limits.conns_per_address` or `limits.auth_timeout`) and `held_back`, one line a minute for
   each bound. A client that sees such a connection end with no answer at all finds the reason there.
+  `limits.conns_per_address` is counted per source address (an IPv4 address, or an IPv6 /64) when the connection arrives, before
+  any principal is known, and an authenticated connection counts for as long as it is open. Principals, and strangers, behind
+  one address (a shared host, a NAT, a /64) share its 128: one that holds them all has the others' new connections
+  closed on arrival, so a `connection refused` line with this bound for a client that is enrolled and well-behaved means
+  that something else behind its address holds the connections.
 - The relay's own log lines and quill's pass through one queue of 1024 that never blocks an append, a stop or the
   answer to a refusal. If the log's output stalls and the queue fills, a Warn or Error line is kept and the oldest queued Debug or Info line is dropped for it; a Warn
   or Error is dropped only when the queue holds nothing lower. When the output moves again one Warn line says what
@@ -678,6 +683,10 @@ same file.
   request over 2 s in the same runs.
 - **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
   them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
+- **Connections per address**: `limits.conns_per_address` (128) is shared by everything behind one source address, an IPv4
+  address or an IPv6 /64, whatever principal it is: the count is taken before the handshake tells the relay who is
+  calling. Where the clients behind one address (a NAT, a shared host, a /64) may together hold more than 128
+  connections, raise it, or give a service that must not be crowded out its own address.
 - **File descriptors**: the connection limit defaults to 1024, or half the process's limit if that is lower. Each live
   consumer lease also holds one descriptor (the relay holds the consumer's lock file open while the lease lives),
   and `limits.leases` bounds the leases in all: 1024, or a quarter of the process's limit if that is lower. A take

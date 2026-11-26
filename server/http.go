@@ -41,7 +41,9 @@ type Limits struct {
 	Conns    int // connections Serve keeps open (1024, or half the file descriptor limit if lower); over it the connection is closed
 	// ConnsPerAddress is how many of those one source address may hold (128,
 	// or Conns if lower); over it the connection is closed. An address is an
-	// IPv4 address or an IPv6 /64.
+	// IPv4 address or an IPv6 /64. It is counted when the connection arrives,
+	// before any principal is known, and a connection counts until it closes,
+	// so principals and strangers behind one address share it.
 	ConnsPerAddress int
 	// AuthTimeout is how long a connection may live without one authenticated
 	// request (20 s); then it is closed. It bounds what a peer with no
