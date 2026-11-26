@@ -544,7 +544,7 @@ func (c *call) json(v any) error {
 // when the read timeout fires on a slow upload, 400 when it cannot otherwise be
 // read.
 func (c *call) readBody(limit int64) ([]byte, error) {
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, limit))
+	body, err := readSized(http.MaxBytesReader(c.w, c.r.Body, limit), min(c.r.ContentLength, limit))
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -560,6 +560,50 @@ func (c *call) readBody(limit int64) ([]byte, error) {
 		return nil, refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
 	}
 	return body, nil
+}
+
+// firstChunk is how much of a body is read before its buffer is sized from the
+// length it declares.
+const firstChunk = 64 << 10
+
+// maxSized is the largest declared length readSized makes a buffer for at once. A
+// body_bytes raised far above its default does not let a declared length reserve
+// that much before the bytes arrive: above this the body grows as it arrives.
+const maxSized = 64 << 20
+
+// readSized reads r to its end, as io.ReadAll does, with the same errors, but holds
+// a body of the declared size once. io.ReadAll keeps every chunk it grew until the end
+// and then copies them into a slice of the final size, so a body of 4 MiB costs about
+// 9.5 MiB at the peak, and the 256 bodies that decision 48 sizes memory against were
+// 2.2 GiB, not 1 GiB. The first firstChunk bytes are read into a small buffer, so a
+// declared length alone pins at most that much; once more has arrived, the buffer is made
+// once at the declared size (plus one byte, so that the read that finds the end has
+// room). A declared size of zero or less (none declared), or over maxSized, reads as
+// io.ReadAll does; a body that is longer or shorter than it declared still reads to its end.
+func readSized(r io.Reader, declared int64) ([]byte, error) {
+	if declared <= 0 || declared > maxSized {
+		return io.ReadAll(r)
+	}
+	buf := make([]byte, 0, min(declared+1, firstChunk))
+	for {
+		if len(buf) == cap(buf) {
+			if int64(cap(buf)) < declared+1 {
+				grown := make([]byte, len(buf), declared+1)
+				copy(grown, buf)
+				buf = grown
+			} else {
+				buf = append(buf, 0)[:len(buf)] // longer than declared: grow as append does
+			}
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return buf, err
+		}
+	}
 }
 
 // control reads a JSON request body, bounded and strict.
@@ -653,7 +697,8 @@ func (s *Server) handleAppend(c *call) error {
 	if c.r.ContentLength > lim.BodyBytes {
 		return refuse(http.StatusRequestEntityTooLarge, wire.CodeTooLarge, "a body of %d bytes is over the limit of %d", c.r.ContentLength, lim.BodyBytes)
 	}
-	// The buffer grows with what arrives, never from Content-Length.
+	// The buffer is made from Content-Length only after 64 KiB has arrived, and
+	// the declared length is at most body_bytes, so what a slot can hold is bounded.
 	body, err := c.readBody(lim.BodyBytes)
 	if err != nil {
 		return err
