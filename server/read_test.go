@@ -219,8 +219,8 @@ func TestReadBounds(t *testing.T) {
 	ts := serveHandler(t, s)
 	mustAppend(t, s, "edge", sid(1), 1, 20)
 
-	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=1000&max_bytes=100000000", "reader", ""); len(seqs) < 2 || len(seqs) > 5 {
-		t.Fatalf("a read asking for everything got %d records against limits of 5 records and 150 bytes", len(seqs))
+	if seqs, _ := frames(t, ts, base+"/records?from=1&limit=1000&max_bytes=100000000", "reader", ""); len(seqs) < 2 || len(seqs) >= 5 {
+		t.Fatalf("a read asking for everything got %d records against limits of 5 records and 150 bytes: the bytes cut it to fewer than the 5 the records allow, and at least two", len(seqs))
 	}
 	// The byte bound above cuts that read before the record bound can: each
 	// bound needs a read it alone binds. With bytes made ample, a read asking

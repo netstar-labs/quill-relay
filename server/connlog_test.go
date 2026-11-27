@@ -41,7 +41,7 @@ func TestAConnectionRefusedForALimitIsLoggedOncePerMinute(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := startKeyed(t, `{}`, func(c *Config, _ *KeysConfig) { c.Limits = tc.limit })
-			dialRaw(t, k.addr)
+			kept := dialRaw(t, k.addr)
 			dialRaw(t, k.addr)
 			waitFor(t, "two connections to be kept", func() bool { return k.s.Stat().Conns == 2 })
 			k.log.Reset()
@@ -51,6 +51,15 @@ func TestAConnectionRefusedForALimitIsLoggedOncePerMinute(t *testing.T) {
 				}
 			}
 			waitFor(t, "the refusals to be counted", func() bool { return k.s.Stat().ConnsRefused == 3 })
+			// The count is bumped before the connection is closed and the notice
+			// is written, so it says the third refusal began, not that its notice
+			// is accounted: a clock moved now could put it in the next minute. The
+			// listener takes connections one at a time, so a connection that it
+			// accepts is one whose predecessors' notices are all written.
+			kept.Close()
+			waitFor(t, "a place to be given back", func() bool { return k.s.Stat().Conns == 1 })
+			dialRaw(t, k.addr)
+			waitFor(t, "the listener to take the place", func() bool { return k.s.Stat().Conns == 2 })
 			out := k.log.String()
 			if n := strings.Count(out, `msg="connection refused"`); n != 1 {
 				t.Fatalf("three refusals logged as %d lines:\n%s", n, out)

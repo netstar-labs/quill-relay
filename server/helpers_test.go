@@ -305,3 +305,61 @@ func (l *faultLog) Close() error {
 	}
 	return errors.Join(err, l.topicLog.Close())
 }
+
+// logHooks scripts a topic's log where faults cannot: the next AppendBatch can
+// be answered by a function of the test's own (given the real log, so it can
+// store what it likes and return any sequence and error), the next Sync can be
+// failed, and every Sync that is asked for is recorded with its sequence. The
+// scripts are taken once. Every log a topic opens through it (a reopen opens
+// another) shares them.
+type logHooks struct {
+	mu          sync.Mutex
+	appendOnce  func(inner topicLog, payloads [][]byte) (uint64, error)
+	syncErrOnce error
+	syncs       []uint64
+}
+
+func (h *logHooks) open(cfg quill.Config) (topicLog, error) {
+	l, err := openQuill(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &hookLog{topicLog: l, h: h}, nil
+}
+
+// takeSyncs returns the sequences Sync was asked for since the last call.
+func (h *logHooks) takeSyncs() []uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.syncs
+	h.syncs = nil
+	return s
+}
+
+type hookLog struct {
+	topicLog
+	h *logHooks
+}
+
+func (l *hookLog) AppendBatch(payloads [][]byte) (uint64, error) {
+	l.h.mu.Lock()
+	f := l.h.appendOnce
+	l.h.appendOnce = nil
+	l.h.mu.Unlock()
+	if f != nil {
+		return f(l.topicLog, payloads)
+	}
+	return l.topicLog.AppendBatch(payloads)
+}
+
+func (l *hookLog) Sync(ctx context.Context, seq uint64) error {
+	l.h.mu.Lock()
+	l.h.syncs = append(l.h.syncs, seq)
+	err := l.h.syncErrOnce
+	l.h.syncErrOnce = nil
+	l.h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return l.topicLog.Sync(ctx, seq)
+}
