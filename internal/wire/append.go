@@ -48,9 +48,11 @@ func AppendRequestRecord(dst []byte, sourceAt int64, payload []byte) []byte {
 }
 
 // DecodeAppendRequest validates a whole request body before anything is done
-// with any of it. It refuses a request with no records, a first sequence of 0,
-// and a range that would pass MaxStreamSeq; the three share one message, which
-// for a first sequence of 0 is looser than the reason (sequences start at 1).
+// with any of it. It refuses a request with no records (its own message), a
+// first sequence of 0, and a range that would pass MaxStreamSeq; the last two
+// share one message, which for a first sequence of 0 is looser than the reason
+// (sequences start at 1). The no-records check is kept for its message: a count
+// of 0 would also be refused by the range check, as count-1 wraps.
 // It allocates nothing: the request aliases b, and Records walks it again.
 func DecodeAppendRequest(b []byte) (AppendRequest, error) {
 	if len(b) == 0 {
