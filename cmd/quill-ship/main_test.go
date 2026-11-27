@@ -7,10 +7,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/internal/keystest"
 )
+
+// bounded is a context for a run that is expected to return on its own: a run
+// that does not ends with the context, which is a failed expectation of the exit
+// status, where it would otherwise hold the test until go test's alarm.
+func bounded(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
 
 func TestUsageAndStartupErrors(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "edge")
@@ -42,7 +53,7 @@ func TestUsageAndStartupErrors(t *testing.T) {
 		"no identity": {[]string{"run", "-dir", dir, "-topic", "events"}, exitUsage, "usage:"},
 	} {
 		var stderr bytes.Buffer
-		if got := run(context.Background(), c.args, nil, &stderr); got != c.exit || !strings.Contains(stderr.String(), c.says) {
+		if got := run(bounded(t), c.args, nil, &stderr); got != c.exit || !strings.Contains(stderr.String(), c.says) {
 			t.Errorf("%s: exit %d, stderr %q; want exit %d and %q", name, got, stderr.String(), c.exit, c.says)
 		}
 	}
@@ -103,12 +114,12 @@ func TestResetOpensAConsumerAheadOfTheLog(t *testing.T) {
 	base := []string{"-dir", dir, "-identity", identity, "-topic", "events"}
 
 	var stderr bytes.Buffer
-	if got := run(context.Background(), append([]string{"run"}, base...), nil, &stderr); got != exitError ||
+	if got := run(bounded(t), append([]string{"run"}, base...), nil, &stderr); got != exitError ||
 		!strings.Contains(stderr.String(), "ahead of the log") || !strings.Contains(stderr.String(), "quill-ship reset") {
 		t.Errorf("run: exit %d, stderr %q; want exit %d, the consumer ahead of the log, and reset as the way out", got, stderr.String(), exitError)
 	}
 	stderr.Reset()
-	if got := run(context.Background(), append([]string{"reset", "-reason", "test"}, base...), nil, &stderr); got != exitError ||
+	if got := run(bounded(t), append([]string{"reset", "-reason", "test"}, base...), nil, &stderr); got != exitError ||
 		strings.Contains(stderr.String(), "ahead of the log") || !strings.Contains(stderr.String(), "reset failed") {
 		t.Errorf("reset: exit %d, stderr %q; want it past Open, failing at the relay", got, stderr.String())
 	}

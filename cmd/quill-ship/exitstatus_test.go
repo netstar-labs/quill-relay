@@ -117,7 +117,7 @@ func TestRunExitsWithThreeForARestoredEdgeLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
-	got := run(context.Background(), []string{"run", "-dir", dir, "-identity", identity, "-topic", "events"}, nil, &stderr)
+	got := run(bounded(t), []string{"run", "-dir", dir, "-identity", identity, "-topic", "events"}, nil, &stderr)
 	if got != 3 || !strings.Contains(stderr.String(), "rewound") {
 		t.Errorf("run on a restored edge log: exit %d, stderr %q; want exit 3 and the rewound error", got, stderr.String())
 	}

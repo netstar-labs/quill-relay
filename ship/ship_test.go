@@ -108,9 +108,12 @@ func TestOpenRefusesABadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	// A Run that does not stop on its own ends with the context, and returns nil.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	var se *client.StatusError
-	if err := s.Run(context.Background()); !errors.As(err, &se) || se.Status != 404 {
-		t.Errorf("Run against an unknown topic: %v", err)
+	if err := s.Run(ctx); !errors.As(err, &se) || se.Status != 404 {
+		t.Errorf("Run against an unknown topic: %v (the context's error: %v), want a 404 StatusError", err, ctx.Err())
 	}
 }
 
@@ -270,8 +273,7 @@ func TestRewind(t *testing.T) {
 	central0, _ := central(t, r, id)
 	for round := range 3 {
 		run = start(t, r, dir, nil)
-		err := <-run.done
-		run.done <- err
+		err := finished(t, run)
 		var rw *RewoundError
 		if !errors.Is(err, ErrRewound) || !errors.As(err, &rw) || rw.RelayHWM != 100 || rw.EdgeHead != 50 || rw.Differs {
 			t.Fatalf("round %d: Run on a restored log returned %v", round, err)
@@ -332,8 +334,7 @@ func TestRewind(t *testing.T) {
 	edge = restore()
 	write(t, edge, "d", 90) // head 120, above the mark of 60
 	run = start(t, r, dir, nil)
-	err = <-run.done
-	run.done <- err
+	err = finished(t, run)
 	var rw *RewoundError
 	if !errors.As(err, &rw) || !rw.Differs || rw.RelayHWM != 60 || rw.EdgeHead != 120 {
 		t.Fatalf("Run on a restored log that grew past the mark returned %v", err)
@@ -556,9 +557,35 @@ func TestAShipperKilledBetweenAckAndCommitResendsAndIsDeduplicated(t *testing.T)
 // is above the log's head has records this log does not. The shipper stops
 // there, and does not commit the batch that was "acknowledged".
 func TestARewindSeenInAnAckStopsTheShipperBeforeItCommits(t *testing.T) {
-	// A relay that knows nothing of the stream when asked, then acknowledges
-	// with a mark of 10,000: as a relay would if the log had been restored and
-	// the stream query had raced the restore.
+	ts := ackingRelay(t, 10_000)
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 20)
+	var log keystest.Buffer
+	s, err := Open(Config{Dir: dir, Client: dial(t, ts.URL), Topic: testTopic, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var rw *RewoundError
+	if err := s.Run(ctx); !errors.As(err, &rw) || rw.RelayHWM != 10_000 || rw.EdgeHead != 20 {
+		t.Fatalf("Run = %v", err)
+	}
+	if got := s.consumer.Offset(); got != 1 || s.Stat().Offset != 1 {
+		t.Fatalf("the shipper committed %d after an ack that showed a rewind", got)
+	}
+	if !strings.Contains(log.String(), "level=ERROR") {
+		t.Fatalf("not logged as an error:\n%s", log.String())
+	}
+}
+
+// ackingRelay is a relay that knows nothing of the stream when asked, then
+// acknowledges every batch as a duplicate with a mark of hwm: as a relay would if
+// the log had been restored and the stream query had raced the restore.
+func ackingRelay(t *testing.T, hwm uint64) *httptest.Server {
+	t.Helper()
 	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Write(wire.EncodeControl(wire.StreamsResponse{}))
@@ -569,29 +596,48 @@ func TestARewindSeenInAnAckStopsTheShipperBeforeItCommits(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
-		ack, _ := wire.AppendAck(nil, &wire.Ack{Duplicates: uint64(req.Count), HWM: 10_000})
+		ack, _ := wire.AppendAck(nil, &wire.Ack{Duplicates: uint64(req.Count), HWM: hwm})
 		w.Write(ack)
 	}))
 	ts.TLS = testRelay.TLS()
 	ts.StartTLS()
-	defer ts.Close()
-	dir := edgeDir(t)
-	edge := openEdge(t, dir, quill.Config{})
-	write(t, edge, "a", 20)
-	var log keystest.Buffer
-	s, err := Open(Config{Dir: dir, Client: dial(t, ts.URL), Topic: testTopic, Logger: slog.New(slog.NewTextHandler(&log, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	var rw *RewoundError
-	if err := s.Run(context.Background()); !errors.As(err, &rw) || rw.RelayHWM != 10_000 || rw.EdgeHead != 20 {
-		t.Fatalf("Run = %v", err)
-	}
-	if got := s.consumer.Offset(); got != 1 || s.Stat().Offset != 1 {
-		t.Fatalf("the shipper committed %d after an ack that showed a rewind", got)
-	}
-	if !strings.Contains(log.String(), "level=ERROR") {
-		t.Fatalf("not logged as an error:\n%s", log.String())
-	}
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// The edge of the rewind check on an ack: a mark one above the log's head is a
+// record the log does not have, and a rewind; a mark equal to the head is not. A
+// mark far above the head, as in the test above, passes any off-by-one.
+func TestAnAckOneAboveTheHeadIsARewindAndOneAtTheHeadIsNot(t *testing.T) {
+	t.Run("one above", func(t *testing.T) {
+		ts := ackingRelay(t, 21)
+		dir := edgeDir(t)
+		edge := openEdge(t, dir, quill.Config{})
+		write(t, edge, "a", 20)
+		s, err := Open(Config{Dir: dir, Client: dial(t, ts.URL), Topic: testTopic, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var rw *RewoundError
+		if err := s.Run(ctx); !errors.As(err, &rw) || rw.RelayHWM != 21 || rw.EdgeHead != 20 {
+			t.Fatalf("Run = %v (the context's error: %v), want a RewoundError with relay mark 21 and edge head 20", err, ctx.Err())
+		}
+		if got := s.consumer.Offset(); got != 1 || s.Stat().Offset != 1 {
+			t.Fatalf("the shipper committed %d after an ack that showed a rewind", got)
+		}
+	})
+	t.Run("at the head", func(t *testing.T) {
+		ts := ackingRelay(t, 20)
+		dir := edgeDir(t)
+		edge := openEdge(t, dir, quill.Config{})
+		write(t, edge, "a", 20)
+		run := start(t, &relay{ts: ts}, dir, nil)
+		shippedTo(t, run, 20) // the batches were acknowledged and committed
+		if err := run.end(); err != nil {
+			t.Fatalf("Run = %v, want it to end only when stopped", err)
+		}
+	})
 }

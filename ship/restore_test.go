@@ -103,6 +103,87 @@ func TestARelayRestoredFromABackupGetsWhatTheEdgeStillHolds(t *testing.T) {
 	}
 }
 
+// A relay restored from a backup taken one record ago holds one record less than
+// the shipper's consumer says was shipped. That record is shipped again, and only
+// that one: the edge's offset is two above the relay's mark, which is the least
+// gap the shipper acts on (decision 93).
+func TestARelayOneRecordBehindGetsThatRecordOnceAndNoDuplicate(t *testing.T) {
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 20)
+
+	a := relayOn(t, filepath.Join(t.TempDir(), "relay"))
+	run := start(t, a, dir, nil)
+	shippedTo(t, run, 20)
+	id := run.s.Stat().StreamID
+	run.end()
+	a.ts.Close()
+	a.srv.Close()
+	snap := filepath.Join(t.TempDir(), "snap")
+	if err := os.CopyFS(snap, os.DirFS(a.root)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first relay takes record 21 too, and is lost.
+	root := filepath.Join(t.TempDir(), "relay")
+	if err := os.CopyFS(root, os.DirFS(snap)); err != nil {
+		t.Fatal(err)
+	}
+	b := relayOn(t, root)
+	write(t, edge, "a", 1)
+	run = start(t, b, dir, nil)
+	shippedTo(t, run, 21)
+	run.end()
+	b.ts.Close()
+	b.srv.Close()
+
+	// The relay is the backup, at 20, and the edge's offset is 22.
+	root = filepath.Join(t.TempDir(), "relay")
+	if err := os.CopyFS(root, os.DirFS(snap)); err != nil {
+		t.Fatal(err)
+	}
+	c := relayOn(t, root)
+	write(t, edge, "a", 5)
+	run = start(t, c, dir, nil)
+	shippedTo(t, run, 26)
+	st := run.s.Stat()
+	if err := run.end(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	wantStored(t, c, id, "a", 1, 26)
+	if st.Shipped != 6 || st.Duplicates != 0 || st.Gaps != 0 {
+		t.Errorf("Stat = %+v, want 6 shipped (21 to 26), no duplicate and no gap\nshipper log:\n%s", st, run.log.String())
+	}
+	if !strings.Contains(run.log.String(), "shipping again from the relay's mark") || !strings.Contains(run.log.String(), "from=21 ") {
+		t.Errorf("the shipper did not say it was shipping again from 21:\n%s", run.log.String())
+	}
+}
+
+// A shipper that is caught up with its relay has an offset one above the relay's
+// mark. That is not a relay that lost records, and a restart says nothing of it.
+func TestARestartedShipperThatIsCaughtUpDoesNotSayTheRelayLostRecords(t *testing.T) {
+	r := startRelay(t)
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 20)
+	run := start(t, r, dir, nil)
+	shippedTo(t, run, 20)
+	run.end()
+	write(t, edge, "a", 2)
+	run = start(t, r, dir, nil)
+	shippedTo(t, run, 22)
+	st := run.s.Stat()
+	if err := run.end(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if st.Shipped != 2 || st.Duplicates != 0 {
+		t.Errorf("Stat = %+v, want 2 shipped and no duplicate", st)
+	}
+	if strings.Contains(run.log.String(), "the relay's mark is below") || strings.Contains(run.log.String(), "shipping again") {
+		t.Errorf("a shipper that was caught up said the relay lost records:\n%s", run.log.String())
+	}
+}
+
 // A relay restored from an older backup whose mark is below what the edge has
 // since deleted: the edge's size cap removed records the relay lacks, so the
 // shipper cannot take its consumer back to the relay's mark. It used to fail

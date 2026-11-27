@@ -187,6 +187,21 @@ func (r *running) end() error {
 	return err
 }
 
+// finished waits for Run to return on its own and returns what it returned,
+// leaving it for end to read as well. A Run that does not return fails the test
+// with the shipper's log, where it would otherwise hold it until go test's alarm.
+func finished(t testing.TB, run *running) error {
+	t.Helper()
+	select {
+	case err := <-run.done:
+		run.done <- err
+		return err
+	case <-time.After(20 * time.Second):
+		t.Fatalf("Run did not return within 20s\nshipper log:\n%s", run.log.String())
+		return nil
+	}
+}
+
 // central reads the relay's log from disk and returns, for one stream, the
 // stream sequences in central order and their payloads.
 func central(t testing.TB, r *relay, id envelope.StreamID) (seqs []uint64, payloads []string) {

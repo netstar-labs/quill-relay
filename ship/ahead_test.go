@@ -110,7 +110,9 @@ func TestAConsumerAheadOfTheEdgeLogIsNotShippedFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.Run(context.Background()); !errors.Is(err, quill.ErrAhead) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.Run(ctx); !errors.Is(err, quill.ErrAhead) {
 		t.Fatalf("Run = %v, want quill.ErrAhead", err)
 	}
 	if _, _, err := s.Reset(context.Background(), "nothing to reset"); !errors.Is(err, ErrNotRewound) || !strings.Contains(err.Error(), "ahead") {

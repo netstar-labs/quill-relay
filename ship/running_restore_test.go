@@ -1,6 +1,8 @@
 package ship
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/client"
 	"github.com/netstar-labs/quill-relay/envelope"
 	"github.com/netstar-labs/quill-relay/server"
 )
@@ -236,4 +239,79 @@ func TestAShipperLooksAtTheRelayAfterASendItRetried(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	wantWholeStream(t, w, run, id, 120)
+}
+
+// otherHistory appends to the relay, as the edge's stream, a record at seq that
+// is not the one the edge holds: what the relay has stored of another history
+// of the same log, as when the edge was restored from a backup (G6, decision 9).
+func otherHistory(t *testing.T, r *relay, id envelope.StreamID, seq uint64) {
+	t.Helper()
+	ack, err := dial(t, r.ts.URL).Stream(testTopic, id).Append(context.Background(), seq, []client.StreamRecord{{SourceAt: 1, Payload: payload("b", seq)}})
+	if err != nil || ack.Accepted != 1 || ack.HWM != seq {
+		t.Fatalf("the other history's record %d: %+v, %v", seq, ack, err)
+	}
+}
+
+// wantDivergedStop fails unless run ended with a RewoundError that says the
+// record at the relay's mark differs, for a relay at mark and an edge at head,
+// and the relay holds mark records of which the last is the other history's.
+func wantDivergedStop(t *testing.T, r *relay, run *running, id envelope.StreamID, mark, head uint64) {
+	t.Helper()
+	err := finished(t, run)
+	var rw *RewoundError
+	if !errors.As(err, &rw) || !rw.Differs || rw.RelayHWM != mark || rw.EdgeHead != head {
+		t.Fatalf("Run = %v, want a RewoundError with Differs, relay mark %d and edge head %d\nshipper log:\n%s", err, mark, head, run.log.String())
+	}
+	seqs, payloads := central(t, r, id)
+	if uint64(len(seqs)) != mark || payloads[mark-1] != string(payload("b", mark)) {
+		t.Fatalf("the relay holds %d records, want %d with the last from the other history\nshipper log:\n%s", len(seqs), mark, run.log.String())
+	}
+}
+
+// A shipper that is running looks at the relay's mark after it has been idle,
+// and stops if the edge log has a different record there than the relay holds: it
+// cannot see that from an ack, because the mark is not above the head. Without
+// the stop it ships on, and the edge's record at the mark is dropped as a
+// duplicate of the other history's (G6, decisions 9 and 93). The idle limit is
+// one nanosecond, so that every batch is preceded by the look.
+func TestARunningShipperThatFindsTheEdgeDivergedBeforeTheNextBatchStopsAndShipsNothing(t *testing.T) {
+	r := startRelay(t)
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 60)
+	run := start(t, r, dir, func(c *Config) { c.idle = time.Nanosecond })
+	shippedTo(t, run, 60)
+	id := run.s.Stat().StreamID
+	otherHistory(t, r, id, 61)
+	write(t, edge, "a", 1) // the edge's own 61
+	wantDivergedStop(t, r, run, id, 61, 61)
+	if st := run.s.Stat(); st.Shipped != 60 || st.Duplicates != 0 || st.Offset != 61 {
+		t.Errorf("Stat = %+v, want 60 shipped, no duplicate and the offset still at 61", st)
+	}
+}
+
+// The same stop for the other reason the shipper looks: the last send was
+// retried. The relay is back, restored to the other history, when the retried
+// batch lands, which the mark in its ack cannot tell; the look before the batch
+// that follows does.
+func TestARunningShipperThatFindsTheEdgeDivergedAfterARetriedSendStopsAndShipsNothing(t *testing.T) {
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 60)
+	w := startSwapped(t)
+	run := start(t, w.relay, dir, nil) // the default idle limit: this test is never idle for it
+	shippedTo(t, run, 60)
+	id := run.s.Stat().StreamID
+	otherHistory(t, w.relay, id, 61)
+	other := w.snapshot(t) // the relay as it will be restored: the other history, at 61
+	w.stop()
+	write(t, edge, "a", 1) // the edge's own 61
+	waitFor(t, "the shipper to retry", func() bool { return run.s.Stat().Retries > 0 })
+	w.restore(t, other)
+	shippedTo(t, run, 61) // the retried batch was taken as a duplicate
+	write(t, edge, "a", 1)
+	wantDivergedStop(t, w.relay, run, id, 61, 62)
+	if st := run.s.Stat(); st.Shipped != 60 || st.Duplicates != 1 || st.Offset != 62 {
+		t.Errorf("Stat = %+v, want 60 shipped, the retried 61 a duplicate and the offset at 62", st)
+	}
 }

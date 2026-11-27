@@ -127,6 +127,37 @@ func TestAMarkWithoutASumAndAnEdgeLogAtOrAboveItIsAWarnOnce(t *testing.T) {
 	}
 }
 
+// A mark of one with no sum is a mark like any other: the shipper cannot compare,
+// and says so, once. The edge log here is the intact one, grown past the mark.
+func TestAMarkOfOneWithoutASumIsAWarnOnce(t *testing.T) {
+	r := cappedRelay(t)
+	dir := edgeDir(t)
+	edge := openEdge(t, dir, quill.Config{})
+	write(t, edge, "a", 1)
+	run := start(t, r, dir, nil)
+	shippedTo(t, run, 1)
+	id := run.s.Stat().StreamID
+	run.end()
+	forget(t, r, id)
+	if info, ok := relayStream(t, r, id); !ok || info.HWM != 1 || info.LastSum != "" {
+		t.Fatalf("the relay's stream = %+v, %v, want a mark of 1 with no sum", info, ok)
+	}
+
+	write(t, edge, "a", 2) // head 3, above the mark of 1
+	run = start(t, r, dir, nil)
+	shippedTo(t, run, 3)
+	if err := run.end(); err != nil {
+		t.Fatalf("Run returned %v", err)
+	}
+	log := run.log.String()
+	if n := strings.Count(log, noSumWarn); n != 1 {
+		t.Fatalf("%d lines say the relay's record at the mark is not available, want 1:\n%s", n, log)
+	}
+	if !strings.Contains(log, "relay_hwm=1") || strings.Contains(log, "level=ERROR") {
+		t.Fatalf("want a Warn at relay_hwm=1 and no refusal:\n%s", log)
+	}
+}
+
 // A shipper looks at the relay's mark again after a retried send and on waking
 // from idle, and says the line once for the shipper, not at every look.
 func TestAMarkWithoutASumIsSaidOncePerShipperAtEveryLook(t *testing.T) {
