@@ -187,10 +187,18 @@ func (c *limitConn) timedOut() {
 // fileLimit is the process's limit on open file descriptors.
 func fileLimit() int {
 	var lim syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil || lim.Cur > 1<<30 {
+	err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim)
+	return limitFrom(uint64(lim.Cur), err)
+}
+
+// limitFrom is fileLimit's answer for what Getrlimit returned: a soft limit that is
+// unknown, or is infinite or larger than 1<<30 (RLIM_INFINITY is the largest uint64, which
+// as an int is -1), counts as 1<<30.
+func limitFrom(cur uint64, err error) int {
+	if err != nil || cur > 1<<30 {
 		return 1 << 30
 	}
-	return int(lim.Cur)
+	return int(cur)
 }
 
 // notice logs one warning about principal under the budget: one line per

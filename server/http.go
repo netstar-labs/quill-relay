@@ -108,6 +108,9 @@ const (
 // half of them, leases a quarter, and the rest is for the segments, checkpoints and marker of the logs.
 func defaultLeases(files int) int { return min(DefaultLeases, files/4) }
 
+// defaultConns is the default of Limits.Conns for a process allowed files open descriptors: half of them.
+func defaultConns(files int) int { return min(DefaultConns, files/2) }
+
 // What Retry-After says for each 503, in seconds.
 const (
 	retryBusy          = 1
@@ -128,7 +131,7 @@ func (l *Limits) withDefaults() error {
 	l.Concurrent = cmp.Or(l.Concurrent, DefaultConcurrent)
 	l.PerPrincipal = cmp.Or(l.PerPrincipal, DefaultPerPrincipal)
 	l.SlotWait = cmp.Or(l.SlotWait, DefaultSlotWait)
-	l.Conns = cmp.Or(l.Conns, min(DefaultConns, fileLimit()/2))
+	l.Conns = cmp.Or(l.Conns, defaultConns(fileLimit()))
 	l.ConnsPerAddress = cmp.Or(l.ConnsPerAddress, min(DefaultConnsPerAddress, l.Conns))
 	l.Leases = cmp.Or(l.Leases, defaultLeases(fileLimit()))
 	l.EnrolAttempts = cmp.Or(l.EnrolAttempts, DefaultEnrolAttempts)
