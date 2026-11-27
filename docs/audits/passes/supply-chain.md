@@ -379,7 +379,10 @@ The lens returned (candidates 7; no auditor missing). Cites are `9be05ef` unless
 - No CI workflow was run and the branch-protection ruleset was not read; "the required check is not skippable" rests on
   reading `ci.yml` and `setup-go`'s source.
 - Cross-host reproducibility: two builds on one macOS arm64 machine at two paths. The same tag was not built on the Linux
-  hosts or in a container, so a difference caused by the builder's OS is not excluded. A build without `.git` was not
+  hosts or in a container, so a difference caused by the builder's OS is not excluded. (The archive step was later found
+  to differ by builder: GNU tar and bsdtar end the numeric header fields differently, 97 of 10240 bytes, so an archive and
+  its `SHA256SUMS` line depended on which tar built it. L2-11: `build/mktar` now writes the archives, and
+  `build/release_test.go` pins the tar stream's hash of each target.) A build without `.git` was not
   compared (the binaries embed `vcs.revision`, `vcs.time`, `vcs.modified`, so a verifier must build in a checkout of the tag).
 - `hack/gate.sh`, the test suites and the live tier were not run by the lens. The Linux binaries were not executed; only
   darwin/arm64 ones were.

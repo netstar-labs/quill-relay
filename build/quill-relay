@@ -32,7 +32,9 @@ for setting in GOFLAGS GOEXPERIMENT; do
 	fi
 done
 # Nothing in the output depends on the clock or the builder: every time stamp is the commit's,
-# archive entries are sorted and owned by root with no names, and gzip writes no time.
+# and the archives are written by build/mktar (archive/tar and compress/gzip of the pinned
+# toolchain), not by the builder's tar and gzip, whose bytes differ: sorted entries, owner 0:0
+# with no names, fixed modes, no gzip name or time.
 umask 022
 export TZ=UTC
 
@@ -70,16 +72,13 @@ mkdir -p "$out"
 module=$(sed -n 's/^module //p' go.mod)
 gover=$(go version | awk '{print $3}')
 built=$(git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
-stamp=$(git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S HEAD)
 commit=$(git rev-parse HEAD)
 # The one dependency, as go.mod pins it and go.sum checks it.
 quill=$(go list -m -f '{{.Path}}@{{.Version}}' github.com/netstar-labs/quill)
 quillsum=$(awk '$1 == "github.com/netstar-labs/quill" && $2 !~ /go.mod$/ {print $3}' go.sum)
 
-case "$(tar --version 2>&1)" in
-*"GNU tar"*) owner=(--owner=0 --group=0 --numeric-owner) ;;
-*) owner=(--uid 0 --gid 0 --uname '' --gname '') ;;   # bsdtar
-esac
+# `go run` runs on the host, whatever GOOS and GOARCH the builder has set.
+hostos=$(go env GOHOSTOS) hostarch=$(go env GOHOSTARCH)
 
 for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
 	os=${target%/*}; arch=${target#*/}
@@ -94,9 +93,7 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
 	for f in LICENSE CHANGELOG.md SECURITY.md THIRD-PARTY-NOTICES; do
 		[ ! -f "$f" ] || cp "$f" "$dir/"
 	done
-	find "$dir" -exec touch -t "$stamp" {} +
-	(cd "$out" && find "$name" | LC_ALL=C sort |
-		tar --no-recursion --format=ustar "${owner[@]}" -cf - -T - | gzip -n > "$name.tar.gz")
+	(cd "$out" && GOOS=$hostos GOARCH=$hostarch go run ../../build/mktar -time "$built" "$name" > "$name.tar.gz")
 	rm -r "$dir"
 done
 

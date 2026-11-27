@@ -7,14 +7,26 @@ package build
 // and records the Go environment a real build would have seen, so no compilation happens.
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
+
+// commitDate is the date of the throwaway repository's one commit: the script stamps it on
+// every archive entry, and a date far from now cannot be mistaken for the clock.
+var commitDate = time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
 
 type release struct {
 	out    string // combined output of the script
@@ -43,7 +55,7 @@ func runScript(t *testing.T, goenv, tag string, annotated bool, env ...string) r
 	if runtime.GOOS == "windows" {
 		t.Skip("the release script is a bash script")
 	}
-	for _, tool := range []string{"bash", "git", "go", "tar", "gzip", "shasum"} {
+	for _, tool := range []string{"bash", "git", "go", "shasum"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
@@ -75,6 +87,11 @@ func runScript(t *testing.T, goenv, tag string, annotated bool, env ...string) r
 	write("go.mod", "module example.test/relay\n\ngo 1.27\ntoolchain "+runtime.Version()+"\n", 0o644)
 	write("go.sum", "", 0o644)
 	write("README.md", "readme\n", 0o644)
+	mktar, err := os.ReadFile(filepath.Join("mktar", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("build/mktar/main.go", string(mktar), 0o644)
 
 	// The wrapper answers `build` (recording the effective settings the real go would use,
 	// then creating the -o file) and `list` (the module query needs the network), and hands
@@ -89,7 +106,7 @@ build)
 		echo "$s=$(` + realGo + ` env $s)" >> "$RECORD"
 	done
 	while [ $# -gt 0 ]; do
-		[ "$1" = -o ] && : > "$2"
+		[ "$1" = -o ] && { : > "$2"; chmod 755 "$2"; }
 		shift
 	done
 	exit 0 ;;
@@ -104,7 +121,8 @@ exec ` + realGo + ` "$@"
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+			"GIT_AUTHOR_DATE="+commitDate.Format(time.RFC3339), "GIT_COMMITTER_DATE="+commitDate.Format(time.RFC3339))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -254,6 +272,128 @@ func TestReleaseBuildsAnAnnotatedTag(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(r.repo, "build", "install", "quill-relay_"+tag+"_linux_amd64.tar.gz")); err != nil {
 				t.Error(err)
+			}
+		})
+	}
+}
+
+// archiveTarSHA256 is, for each target, the SHA-256 of the uncompressed tar stream that the
+// script writes for the throwaway repository of runScript, tagged v0.2.0: one directory,
+// README.md, and three empty binaries, all stamped with commitDate, owner 0:0, modes 0755 and
+// 0644. The stream is a function of those inputs alone, so the constants are the same on every
+// OS and with every tar. That is what the old script got wrong: GNU tar and bsdtar write
+// different bytes for the same header (the terminator of each numeric field), so the old
+// archives, and their lines in SHA256SUMS, depended on which tar the builder had.
+var archiveTarSHA256 = map[string]string{
+	"linux_amd64":  "f1173a0e2784c493ba0b6efba01a2d953320ba9bdf174575b7a8a33de7e3ba70",
+	"linux_arm64":  "f83a24ddcf285c8877a45694dadd7b5b3657ad62a1679de0239aa85b3c9034f1",
+	"darwin_amd64": "3b4fd20690f68dd607aa21e089331ca6ce6fd474cebc630e9ad95ae5742b2099",
+	"darwin_arm64": "37876deb852342b52356f212a852b0066d570c5e86a2a94c08b509c550d86aeb",
+}
+
+// TestReleaseArchivesDoNotDependOnTheBuilder reads the archives the script wrote. SHA256SUMS
+// vouches for their bytes, and the script says nothing in them depends on the clock or the
+// builder, so they are pinned two ways. The tar stream must hash to a constant, which fails
+// on a builder whose tar encodes a header differently, and every header is read field by
+// field: a ustar header (not GNU or pax), entries in byte order of their names, mode 0755 for
+// directories and binaries and 0644 for the rest, owner 0:0 with no names, the commit's time
+// on every entry. The gzip stream must have no name and no time, and must be what the
+// toolchain's compress/gzip writes for that tar stream, which the script pins.
+func TestReleaseArchivesDoNotDependOnTheBuilder(t *testing.T) {
+	const tag = "v0.2.0"
+	r := runTagged(t, tag, true)
+	if r.err != nil {
+		t.Fatalf("the script failed: %v\n%s", r.err, r.out)
+	}
+	for target, wantSum := range archiveTarSHA256 {
+		t.Run(target, func(t *testing.T) {
+			name := "quill-relay_" + tag + "_" + target
+			raw, err := os.ReadFile(filepath.Join(r.repo, "build", "install", name+".tar.gz"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// No file name (FNAME is bit 3 of the flags byte) and a zero time (bytes 4-7).
+			if len(raw) < 10 || raw[0] != 0x1f || raw[1] != 0x8b {
+				t.Fatalf("not a gzip stream: % x", raw[:min(len(raw), 10)])
+			}
+			if raw[3]&0x08 != 0 || !bytes.Equal(raw[4:8], make([]byte, 4)) {
+				t.Errorf("the gzip header carries a name or a time: flags %#x, time % x", raw[3], raw[4:8])
+			}
+			zr, err := gzip.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tarBytes, err := io.ReadAll(zr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var again bytes.Buffer
+			zw := gzip.NewWriter(&again)
+			zw.Write(tarBytes)
+			zw.Close()
+			if !bytes.Equal(again.Bytes(), raw) {
+				t.Errorf("the gzip stream is not the one compress/gzip writes for its tar stream")
+			}
+
+			// The bytes of the tar stream, whatever tar the builder has.
+			if sum := sha256.Sum256(tarBytes); hex.EncodeToString(sum[:]) != wantSum {
+				t.Errorf("the tar stream hashes to %x, want %s: a header was encoded differently", sum, wantSum)
+			}
+
+			// The first header's magic: "ustar\x00" and version "00" is POSIX ustar; GNU tar's
+			// own format is "ustar  \x00" and pax adds extended headers.
+			if len(tarBytes) < 512 || string(tarBytes[257:265]) != "ustar\x0000" {
+				t.Errorf("the first header is not ustar: magic and version %q", tarBytes[257:min(len(tarBytes), 265)])
+			}
+
+			type entry struct {
+				name string
+				mode int64
+				dir  bool
+			}
+			want := []entry{
+				{name + "/", 0o755, true},
+				{name + "/README.md", 0o644, false},
+				{name + "/quill-relay", 0o755, false},
+				{name + "/quill-relayd", 0o755, false},
+				{name + "/quill-ship", 0o755, false},
+			}
+			tr := tar.NewReader(bytes.NewReader(tarBytes))
+			for i := 0; ; i++ {
+				h, err := tr.Next()
+				if errors.Is(err, io.EOF) {
+					if i != len(want) {
+						t.Errorf("the archive has %d entries, want %d", i, len(want))
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i >= len(want) {
+					t.Errorf("unexpected entry %q", h.Name)
+					continue
+				}
+				w := want[i]
+				if h.Name != w.name {
+					t.Errorf("entry %d is %q, want %q", i, h.Name, w.name)
+				}
+				if h.Mode&0o7777 != w.mode {
+					t.Errorf("%s: mode %04o, want %04o", h.Name, h.Mode&0o7777, w.mode)
+				}
+				if (h.Typeflag == tar.TypeDir) != w.dir {
+					t.Errorf("%s: type %q", h.Name, h.Typeflag)
+				}
+				if h.Uid != 0 || h.Gid != 0 || h.Uname != "" || h.Gname != "" {
+					t.Errorf("%s: owner %d:%d (%q:%q), want 0:0 with no names", h.Name, h.Uid, h.Gid, h.Uname, h.Gname)
+				}
+				if !h.ModTime.Equal(commitDate) {
+					t.Errorf("%s: time %v, want the commit's %v", h.Name, h.ModTime.UTC(), commitDate)
+				}
+				if h.Format != tar.FormatUSTAR || len(h.PAXRecords) != 0 {
+					t.Errorf("%s: format %v with pax records %v, want ustar and none", h.Name, h.Format, h.PAXRecords)
+				}
 			}
 		})
 	}
