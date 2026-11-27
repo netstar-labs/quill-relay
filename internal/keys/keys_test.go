@@ -281,6 +281,8 @@ func TestAKeyFileIsNeverMadeByAccident(t *testing.T) {
 		"another version":      `{"version":2,"key":"` + seed + `"}`,
 		"no version":           `{"key":"` + seed + `"}`,
 		"a short key":          `{"version":1,"key":"abab"}`,
+		"a long key":           `{"version":1,"key":"` + seed + `ab"}`,
+		"no key":               `{"version":1,"key":""}`,
 		"an unknown field":     `{"version":1,"key":"` + seed + `","principal":"admin"}`,
 		"a field twice":        `{"version":1,"key":"` + seed + `","key":"` + seed + `"}`,
 		"bytes after":          `{"version":1,"key":"` + seed + `"} {}`,
@@ -481,6 +483,11 @@ func TestTokensRoundTripAndRefuseEverythingElse(t *testing.T) {
 		"relay.example:1/x": false, "relay.example:07443": false, "relay.example:https": false, "relay.example:-1": false,
 		"user@relay.example:1": false, "relay.example/x:1": false, "relay example:1": false, "relay.example:1:2": false,
 		"[2001:db8::1%eth0]:443": false, "[not an address]:1": false, "": false, "a:1?b": false, "a#b:1": false,
+		// The characters between Z and a in ASCII, and the ends of the letters' ranges.
+		"a_b:1": false, "a\\b:1": false, "a^b:1": false, "a`b:1": false, "a[b:1": false, "a]b:1": false, "a@b:1": false, "a{b:1": false, "a/b:1": false, "a:b:1": false,
+		"A.Z-az09:1": true,
+		// The longest address is 300 bytes.
+		strings.Repeat("a", 296) + ":443": true, strings.Repeat("a", 297) + ":443": false,
 	} {
 		if ValidAddr(addr) != want {
 			t.Errorf("ValidAddr(%q) = %v", addr, !want)
