@@ -236,12 +236,17 @@ func TestReadBounds(t *testing.T) {
 		t.Fatalf("limit=0 got %d records, an absent limit got %d", len(zero), len(absent))
 	}
 	// A wait longer than the limit is cut to it: the answer is empty, and prompt.
-	begun := time.Now()
-	if seqs, _ := frames(t, ts, base+"/records?from=21&wait=600000", "reader", ""); len(seqs) != 0 {
-		t.Fatalf("a wait at the head returned %v", seqs)
-	}
-	if took := time.Since(begun); took < 250*time.Millisecond || took > 5*time.Second {
-		t.Fatalf("a wait of 10 minutes against a limit of 300 ms took %v", took)
+	// So is one too long for a time.Duration: 2^64-1 ms would wrap to a negative
+	// wait, and 2^63 and 2^54 ms (whose nanoseconds overflow too) to others, and
+	// each would be read as no wait at all and answered at once.
+	for _, wait := range []string{"600000", "18446744073709551615", "9223372036854775808", "18014398509481984"} {
+		begun := time.Now()
+		if seqs, _ := frames(t, ts, base+"/records?from=21&wait="+wait, "reader", ""); len(seqs) != 0 {
+			t.Fatalf("a wait of %s ms at the head returned %v", wait, seqs)
+		}
+		if took := time.Since(begun); took < 250*time.Millisecond || took > 5*time.Second {
+			t.Fatalf("a wait of %s ms against a limit of 300 ms took %v", wait, took)
+		}
 	}
 
 	// A waiting read is woken by an append, which the same principal can make
@@ -276,7 +281,7 @@ func TestReadBounds(t *testing.T) {
 	// A read that does not wait is not affected.
 	frames(t, ts, base+"/records?from=22", "carol", "")
 	// Close answers the waiting reads at once, with nothing.
-	begun = time.Now()
+	begun := time.Now()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -286,6 +291,67 @@ func TestReadBounds(t *testing.T) {
 	// Close wakes the reads, but each gives its place back on its own handler
 	// goroutine, which the test's server does not drain: wait for that.
 	waitFor(t, "the answered reads to give their places back", func() bool { return waitingNow(s) == 0 })
+}
+
+// closeGate is a log whose Close waits to be let go: it holds the relay's
+// closing of its topics, which comes after the waiting reads have been woken.
+type closeGate struct {
+	topicLog
+	release chan struct{}
+}
+
+func (l *closeGate) Close() error {
+	<-l.release
+	return l.topicLog.Close()
+}
+
+// What a waiting read is answered when the relay closes is an empty 200, as the
+// protocol says of a relay shutting down: the relay's closing wakes it, and it
+// does not wait for the log to close under it, which would answer it a 503. The
+// closing of the logs is held back until the reads have been answered, so that
+// the answer is the one the wake gives and not the outcome of a race between the
+// wake and the closing of the log.
+func TestAWaitingReadIsAnsweredEmptyWhenTheRelayCloses(t *testing.T) {
+	gate := &closeGate{release: make(chan struct{})}
+	var once sync.Once
+	let := func() { once.Do(func() { close(gate.release) }) }
+
+	cfg := testConfig(t)
+	cfg.Limits = Limits{Wait: 30 * time.Second, WaitingPerPrincipal: 1, Waiting: 2}
+	cfg.open = func(qc quill.Config) (topicLog, error) {
+		l, err := openQuill(qc)
+		if err != nil {
+			return nil, err
+		}
+		return &closeGate{topicLog: l, release: gate.release}, nil
+	}
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	t.Cleanup(let) // before the relay's own Close, which waits for the gate
+
+	var waiters []<-chan []byte
+	for _, p := range []string{"alice", "bob"} {
+		waiters = append(waiters, background(ts, base+"/records?from=1&wait=30000", p))
+	}
+	waitFor(t, "two reads to wait", func() bool { return waitingNow(s) == 2 })
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	for i, w := range waiters {
+		select {
+		case body := <-w:
+			if fs, err := wire.DecodeFrames(body); err != nil || fs.Count != 0 {
+				e, _ := wire.DecodeError(body)
+				t.Errorf("waiter %d answered at Close with %d records, %v (error body %+v): want an empty answer", i, fs.Count, err, e)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("waiter %d was not answered while the log was still open", i)
+		}
+	}
+	let()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // scanHold is a log whose Scan, once armed, announces itself and then waits to
@@ -382,6 +448,81 @@ func TestAWokenReadHoldsARequestSlot(t *testing.T) {
 		defer s.slots.mu.Unlock()
 		return s.slots.total == 0 && waitingNow(s) == 0
 	})
+}
+
+// A read that has waited and been woken by one record answers with what the log
+// holds when it builds its response, up to both bounds: appends that land while
+// it is held at the point of building it are in the answer, as many as the
+// record bound and the byte bound allow. Each case makes one bound the binding
+// one, so that a read built with the two bounds swapped, or either dropped, is
+// told apart from a correct one.
+func TestAWokenReadIsBuiltUpToBothBounds(t *testing.T) {
+	const more = 29 // appended while the woken read is held, after the one that woke it
+	for _, c := range []struct {
+		name  string
+		lim   Limits
+		check func(t *testing.T, woken int, plain []uint64)
+	}{
+		{"records", Limits{ReadRecords: 10, ReadBytes: 1 << 20}, func(t *testing.T, woken int, plain []uint64) {
+			if woken != 10 || len(plain) != 10 {
+				t.Fatalf("a read woken by 1 record with %d more appended got %d, a plain read got %d, against a limit of 10 records and ample bytes", more, woken, len(plain))
+			}
+		}},
+		{"bytes", Limits{ReadRecords: 1000, ReadBytes: 150}, func(t *testing.T, woken int, plain []uint64) {
+			// The bytes cut it to fewer than the records that exist, and at least two:
+			// what a read that did not wait is cut to.
+			if len(plain) < 2 || len(plain) >= 1+more || woken != len(plain) {
+				t.Fatalf("a read woken by 1 record with %d more appended got %d records, a plain read got %d, against a limit of 150 bytes and ample records", more, woken, len(plain))
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hold := &scanHold{entered: make(chan struct{}, 2), release: make(chan struct{})}
+			var once sync.Once
+			let := func() { once.Do(func() { close(hold.release) }) }
+
+			cfg := testConfig(t)
+			cfg.Limits = c.lim
+			cfg.Limits.Wait = 30 * time.Second
+			cfg.open = func(qc quill.Config) (topicLog, error) {
+				l, err := openQuill(qc)
+				if err != nil {
+					return nil, err
+				}
+				hold.topicLog = l
+				return hold, nil
+			}
+			s := start(t, cfg)
+			ts := serveHandler(t, s)
+			t.Cleanup(let) // before the test server's Close, which waits for the requests held in Scan
+
+			got := background(ts, base+"/records?from=1&wait=30000", "reader")
+			waitFor(t, "the read to wait", func() bool { return waitingNow(s) == 1 })
+			hold.armed.Store(true)
+			mustAppend(t, s, "edge", sid(1), 1, 1)
+			select {
+			case <-hold.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the woken read did not build its response")
+			}
+			mustAppend(t, s, "edge", sid(1), 2, more)
+			hold.armed.Store(false)
+			let()
+
+			var body []byte
+			select {
+			case body = <-got:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the woken read was not answered")
+			}
+			fs, err := wire.DecodeFrames(body)
+			if err != nil {
+				t.Fatalf("the woken read: %v (%q)", err, body)
+			}
+			plain, _ := frames(t, ts, base+"/records?from=1", "reader", "")
+			c.check(t, fs.Count, plain)
+		})
+	}
 }
 
 // background makes a GET from another goroutine and delivers the body, or nil.
@@ -787,6 +928,47 @@ func TestAWaitingReadDoesNotOutliveItsLease(t *testing.T) {
 	}
 	if st, _, body := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(1)}); st != 200 {
 		t.Fatalf("a commit right after a full-length wait: %d %s", st, body)
+	}
+}
+
+// The renewal when a waited read ends gives the client the lease's whole length
+// to commit from then, not what the wait left of it. The clock is the test's: a
+// wait that ends after most of the lease, and a commit after most of it again,
+// are 1.5 leases after the take, and are inside the lease only if the read's end
+// renewed it.
+func TestAWaitedReadRenewsTheLeaseWhenItEnds(t *testing.T) {
+	const lease = 120 // seconds, on the test's clock; the relay's own timer is real and does not run within the test
+	clock := newFakeClock()
+	cfg := testConfig(t)
+	cfg.now = clock.Now
+	cfg.Limits = Limits{Lease: lease * time.Second, Wait: 100 * time.Second} // a wait under a lease is cut to two thirds of it, 80 s
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	l := takeLease(t, ts, "alice", "billing", wire.LeaseRequest{})
+
+	type result struct {
+		status int
+		body   []byte
+	}
+	read := make(chan result, 1)
+	go func() {
+		status, _, body := rawCall(t, ts, "GET", base+"/records?from=1&consumer=billing&wait=100000", "alice", l.Token, nil)
+		read <- result{status, body}
+	}()
+	waitFor(t, "the read to wait", func() bool { return waitingNow(s) == 1 })
+	clock.Advance(lease * 2 / 3) // most of the lease is spent waiting
+	mustAppend(t, s, "edge", sid(1), 1, 1)
+	select {
+	case r := <-read:
+		if fs, err := wire.DecodeFrames(r.body); r.status != 200 || err != nil || fs.Count != 1 {
+			t.Fatalf("the woken read: %d, %d records, %v", r.status, fs.Count, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the woken read was not answered")
+	}
+	clock.Advance(lease * 5 / 6) // 1.5 leases after the take; inside the lease the read's end renewed
+	if st, _, body := rawCall(t, ts, "PUT", offsetPath("billing"), "alice", l.Token, wire.CommitRequest{Next: u64(2)}); st != 200 {
+		t.Fatalf("a commit %d s after the read ended, in a lease of %d s: %d %s", lease*5/6, lease, st, body)
 	}
 }
 

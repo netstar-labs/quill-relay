@@ -424,6 +424,14 @@ func TestAccessRulesPerOperation(t *testing.T) {
 		// a principal allowed every topic, who is told it is not there.
 		{"GET", "/v1/topics/nosuch/head", nil, "root"},
 		{"POST", "/v1/topics/nosuch/append", appendBody, "root"},
+		// The rules are asked before the topic is looked up on the consumer
+		// routes too, or a principal with no rights could tell which topics exist.
+		{"PUT", "/v1/topics/nosuch/consumers/billing/offset", wire.CommitRequest{Next: u64(1)}, "root"},
+		{"POST", "/v1/topics/nosuch/consumers/billing", wire.RegisterRequest{}, "root"},
+		{"DELETE", "/v1/topics/nosuch/consumers/billing", nil, "root"},
+		// And before a commit's body is read: a body that is not a control
+		// message is 400 to a principal the rules allow, 403 to any other.
+		{"PUT", base + "/consumers/billing/offset", "not a control message", "worker keeper root"},
 	} {
 		for _, p := range principals {
 			status, _, body := k.call(clients[p], route.method, route.path, route.body)

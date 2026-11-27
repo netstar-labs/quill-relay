@@ -103,6 +103,27 @@ func TestLeaseRelayWideCap(t *testing.T) {
 		wantLive(s, "a take after the expiry", 1)
 	})
 
+	t.Run("an abandoned lease gives its slot back when its time is out, not twice as late", func(t *testing.T) {
+		// The relay's timer is a real one, so this one bounds real time: the slot
+		// is back within one and a half leases of the take, which leaves a second
+		// of slack each way at this length, and not at two.
+		const lease = 2 * time.Second
+		cfg := testConfig(t)
+		cfg.Limits = Limits{Leases: 1, Lease: lease}
+		s := start(t, cfg)
+		ts := serveHandler(t, s)
+		begun := time.Now()
+		takeLease(t, ts, "alice", "one", wire.LeaseRequest{})
+		wantLive(s, "one take", 1)
+		atCap(t, ts, leasePath("two"), "bob", 1)
+		waitFor(t, "the abandoned lease to expire", func() bool { return live(s) == 0 })
+		if took := time.Since(begun); took > lease*3/2 {
+			t.Fatalf("the slot of a lease of %v came back after %v", lease, took)
+		}
+		takeLease(t, ts, "bob", "two", wire.LeaseRequest{})
+		wantLive(s, "a take after the expiry", 1)
+	})
+
 	t.Run("a take whose consumer cannot be opened gives its slot back", func(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.Limits = Limits{Leases: 2}
