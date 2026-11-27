@@ -294,9 +294,11 @@ func (c *Client) statusError(resp *http.Response, body []byte) *StatusError {
 func retryAfter(v string, now time.Time) time.Duration {
 	var d time.Duration
 	secs, err := strconv.ParseInt(v, 10, 64)
-	if errors.Is(err, strconv.ErrRange) && secs > 0 && !strings.ContainsFunc(strings.TrimPrefix(v, "+"), func(r rune) bool { return r < '0' || r > '9' }) {
+	if errors.Is(err, strconv.ErrRange) && !strings.ContainsFunc(strings.TrimPrefix(v, "+"), func(r rune) bool { return r < '0' || r > '9' }) {
 		// A number too big for an int64 is a long delay, not none. (ParseInt reports
-		// the range before it reads on to a stray character, hence the check of v.)
+		// the range before it reads on to a stray character, hence the check of v. A
+		// minus sign is such a character, so a number too small for an int64 is no
+		// delay, like any negative number.)
 		return maxRetryAfter
 	}
 	if err == nil {
