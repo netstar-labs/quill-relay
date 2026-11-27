@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,10 +35,18 @@ var handlerStatus = map[int][]string{
 	http.StatusForbidden:                    {wire.CodeForbidden, wire.CodeEnrolRefused},
 	http.StatusNotFound:                     {wire.CodeUnknownTopic, wire.CodeUnknownConsumer, wire.CodeUnknownRoute},
 	http.StatusMethodNotAllowed:             {wire.CodeMethodNotAllowed},
+	http.StatusRequestTimeout:               {wire.CodeRequestTimeout},
 	http.StatusConflict:                     {wire.CodeLeaseHeld, wire.CodeLeaseLost, wire.CodeConsumerAhead, wire.CodeNotRewound},
 	http.StatusRequestEntityTooLarge:        {wire.CodeTooLarge},
 	http.StatusRequestedRangeNotSatisfiable: {wire.CodeGap},
 	http.StatusTooManyRequests:              {wire.CodePrincipalBusy, wire.CodeRateLimited},
+	// A relay that has run long enough meets its bounds, and refuses with 503, which
+	// is not storage failing (500, never accepted here): consumers_full once the topic
+	// holds its limit of consumer names (the names one input creates stay, so a
+	// process-long fuzz run fills the topic: L2F-2; lease.go roomForLocked), streams_full
+	// (http.go classify), busy (a bound of requests, leases or enrolment attempts, the
+	// key store, a relay that is closing) and reopening (a topic whose log failed).
+	http.StatusServiceUnavailable: {wire.CodeBusy, wire.CodeStreamsFull, wire.CodeConsumersFull, wire.CodeReopening},
 }
 
 // handlerRoutes are the path templates a request is built from; {t} and {n}
@@ -132,13 +141,8 @@ func FuzzHandler(f *testing.F) {
 		if resp.StatusCode == http.StatusOK {
 			okBody(t, where(), req.URL.Path, m, resp.Header.Get("Content-Type"), got)
 		} else {
-			codes, known := handlerStatus[resp.StatusCode]
-			if !known {
-				t.Fatalf("%s: status %d, body %q", where(), resp.StatusCode, got)
-			}
-			e, err := wire.DecodeError(got)
-			if err != nil || !slices.Contains(codes, e.Code) || resp.Header.Get("Content-Type") != "application/json" {
-				t.Fatalf("%s: status %d, body %q (%v), content type %q: want a protocol error of %v", where(), resp.StatusCode, got, err, resp.Header.Get("Content-Type"), codes)
+			if err := refusalOK(resp.StatusCode, resp.Header.Get("Content-Type"), got); err != nil {
+				t.Fatalf("%s: %v", where(), err)
 			}
 		}
 
@@ -153,6 +157,22 @@ func FuzzHandler(f *testing.F) {
 			t.Fatalf("after %s the relay answers a head with %d: %s", where(), rec.Code, rec.Body.Bytes())
 		}
 	})
+}
+
+// refusalOK is the oracle for an answer that is not a 200: a status the protocol
+// gives, with a JSON content type and the strictly decoded error body of a code
+// that belongs to that status. FuzzHandler and the deterministic tests of the
+// answers a long-running relay gives share it.
+func refusalOK(status int, contentType string, body []byte) error {
+	codes, known := handlerStatus[status]
+	if !known {
+		return fmt.Errorf("status %d, body %q", status, body)
+	}
+	e, err := wire.DecodeError(body)
+	if err != nil || !slices.Contains(codes, e.Code) || contentType != "application/json" {
+		return fmt.Errorf("status %d, body %q (%v), content type %q: want a protocol error of %v", status, body, err, contentType, codes)
+	}
+	return nil
 }
 
 // okBody checks the body of a 200 against the format its route gives.
