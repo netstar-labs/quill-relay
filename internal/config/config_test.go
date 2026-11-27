@@ -68,6 +68,33 @@ func nonZero(t *testing.T, what string, v any, except ...string) {
 	}
 }
 
+// Every limit of the file reaches its own field of the server's limits: the
+// example gives each of the 24 a distinct value, so a limit moved to another
+// field (a pair that reads alike, such as waiting and waiting_per_principal,
+// crossed) fails here, as a limit forgotten does.
+func TestEveryLimitOfTheFileReachesItsOwnServerField(t *testing.T) {
+	f, err := Load(write(t, full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := server.Limits{
+		BodyBytes: 1, Records: 2, Concurrent: 3, PerPrincipal: 4, SlotWait: 27 * time.Second,
+		Conns: 5, ConnsPerAddress: 6, AuthTimeout: 7 * time.Second,
+		EnrolAttempts: 8, EnrolAttemptsPerAddress: 9,
+		ReadRecords: 10, ReadBytes: 11, Wait: 12 * time.Second, Waiting: 13, WaitingPerPrincipal: 14,
+		Lease: 15 * time.Second, LeasesPerPrincipal: 16, Leases: 28,
+		ConsumersPerTopic: 26, ConsumersPerPrincipal: 27,
+		HeaderTimeout: 17 * time.Second, ReadTimeout: 18 * time.Second, WriteTimeout: 19 * time.Second, IdleTimeout: 20 * time.Second,
+	}
+	if got := f.ServerLimits(); got != want {
+		t.Errorf("limits reached the server crossed or lost:\n got %+v\nwant %+v", got, want)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	if got := f.Server(logger, logger).Limits; got != want {
+		t.Errorf("Server().Limits differs from ServerLimits():\n got %+v\nwant %+v", got, want)
+	}
+}
+
 // Every field of the file reaches the server's configuration: a field added
 // to one and forgotten in the other fails here.
 func TestEveryFieldOfTheFileIsUsed(t *testing.T) {
