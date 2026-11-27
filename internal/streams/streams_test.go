@@ -1,6 +1,7 @@
 package streams
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 
@@ -144,6 +145,48 @@ func TestSnapshotLoadRoundTripAndExpiry(t *testing.T) {
 	small.Advance("edge", id(5), 1, 1, 6, 400)
 	if small.Len() != 3 || small.Get("edge", id(2)) != nil {
 		t.Fatalf("over-limit load: len %d", small.Len())
+	}
+}
+
+// The checkpoint is encoded after the table's lock is released, while the live
+// path goes on. A stream that holds wire.MaxGaps gaps drops its oldest in
+// place when the next one arrives, shifting the array its Gaps slice points
+// into, so a snapshot that shared that array would change under its encoder.
+func TestSnapshotSharesNoGapSliceWithTheTable(t *testing.T) {
+	tb := New(4, 3600)
+	for i := range wire.MaxGaps {
+		tb.Advance("p", id(1), uint64(10*(i+1)), 1, uint64(i+1), 0)
+	}
+	if s := tb.Get("p", id(1)); len(s.Gaps) != wire.MaxGaps {
+		t.Fatalf("setup: %d gaps, want a full %d", len(s.Gaps), wire.MaxGaps)
+	}
+	ck, _ := tb.Snapshot([16]byte{1}, wire.MaxGaps, 0, 3600)
+	want := append([]wire.Gap(nil), ck.Streams[0].Gaps...)
+	before, err := wire.AppendCheckpoint(nil, &ck)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One more gap: the table drops its oldest and appends.
+	s, gap := tb.Advance("p", id(1), uint64(10*(wire.MaxGaps+1)), 1, wire.MaxGaps+1, 1)
+	if gap == 0 || s.Gaps[0] == want[0] {
+		t.Fatalf("setup: the table did not shift its gaps: gap %d, first %v", gap, s.Gaps[0])
+	}
+	if !reflect.DeepEqual(ck.Streams[0].Gaps, want) {
+		t.Fatalf("the snapshot's gaps changed with the table:\n got %v\nwant %v", ck.Streams[0].Gaps, want)
+	}
+	after, err := wire.AppendCheckpoint(nil, &ck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the snapshot encodes differently after the table advanced")
+	}
+
+	// And the other way: a write to the snapshot does not reach the table.
+	ck.Streams[0].Gaps[0] = wire.Gap{From: 1, To: 1}
+	if got := tb.Get("p", id(1)).Gaps[0]; got == (wire.Gap{From: 1, To: 1}) {
+		t.Fatal("a write to the snapshot's gaps reached the table")
 	}
 }
 
