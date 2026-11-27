@@ -91,3 +91,38 @@ func TestAReloadWhoseRemovedTopicFailsToCloseHasTakenEffect(t *testing.T) {
 		t.Fatalf("the failed close was not logged as an error:\n%s", out)
 	}
 }
+
+// closeCounted counts the closes of the logs of the topics it is given.
+type closeCounted struct {
+	topicLog
+	closes *atomic.Int32
+}
+
+func (c closeCounted) Close() error { c.closes.Add(1); return c.topicLog.Close() }
+
+// A Reload that cannot open one of its new topics changes nothing, and the
+// topics it had opened before that one are closed, not left holding their logs
+// open with nothing to close them.
+func TestAReloadThatFailsClosesTheTopicsItHadOpened(t *testing.T) {
+	cfg := testConfig(t)
+	var freshCloses atomic.Int32
+	cfg.open = func(c quill.Config) (topicLog, error) {
+		l, err := openQuill(c)
+		if err != nil || filepath.Base(c.Dir) != "fresh" {
+			return l, err
+		}
+		return closeCounted{l, &freshCloses}, nil
+	}
+	s := start(t, cfg)
+	broken := Topic{Name: "zbroken", Log: quill.Config{SegmentBytes: -1}} // the log refuses to open
+	err := s.Reload([]Topic{cfg.Topics[0], topicNamed("fresh"), broken}, Limits{})
+	if err == nil || !strings.Contains(err.Error(), "topic zbroken") {
+		t.Fatalf("Reload with a topic that cannot be opened: %v", err)
+	}
+	if got := freshCloses.Load(); got != 1 {
+		t.Fatalf("the topic opened before the failure was closed %d times, want once", got)
+	}
+	if s.topic("fresh") != nil || len(s.allTopics()) != 1 {
+		t.Fatalf("a failed reload registered topics: %d", len(s.allTopics()))
+	}
+}

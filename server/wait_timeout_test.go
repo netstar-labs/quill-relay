@@ -49,17 +49,7 @@ func TestAReloadCannotRaiseWaitPastTheRunningWriteTimeout(t *testing.T) {
 	cfg.Limits = Limits{Wait: time.Second, WriteTimeout: 2 * time.Second}
 	s := start(t, cfg)
 	serve(t, s)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		s.mu.Lock()
-		n := len(s.servers)
-		s.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Serve did not register a listener")
-		}
-	}
+	waitServing(t, s)
 	topics := cfg.Topics
 
 	// The new file raises both, but the listener keeps 2 s: a wait of 5 s would be cut off.
@@ -92,5 +82,50 @@ func TestAReloadCannotRaiseWaitPastTheRunningWriteTimeout(t *testing.T) {
 	// And the new limits alone must agree.
 	if err := s.Reload(topics, Limits{Wait: time.Minute, WriteTimeout: time.Second}); !errors.Is(err, ErrConfig) {
 		t.Errorf("a pair that conflicts in the new file: %v", err)
+	}
+}
+
+// waitServing returns once Serve has registered a listener.
+func waitServing(t testing.TB, s *Server) {
+	t.Helper()
+	waitFor(t, "Serve to register a listener", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.servers) > 0
+	})
+}
+
+// The write timeout that a wait is held against is the shorter of the stored
+// one and the listeners': a reload that lowered the stored timeout below the
+// listener's makes the stored one the running one, because a listener started
+// after it takes it. A wait the listener could carry but the stored timeout
+// could not is refused, until a reload that raises the stored timeout clears it.
+func TestAReloadAfterALoweredWriteTimeoutIsHeldAgainstTheLoweredOne(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{Wait: time.Second, WriteTimeout: 2 * time.Second}
+	s := start(t, cfg)
+	serve(t, s)
+	waitServing(t, s)
+	topics := cfg.Topics
+
+	// The stored write timeout goes below the listener's 2 s.
+	if err := s.Reload(topics, Limits{Wait: 500 * time.Millisecond, WriteTimeout: 1500 * time.Millisecond}); err != nil {
+		t.Fatalf("a reload that lowers the write timeout: %v", err)
+	}
+	// 1.8 s is inside the listener's 2 s and not inside the stored 1.5 s.
+	err := s.Reload(topics, Limits{Wait: 1800 * time.Millisecond, WriteTimeout: time.Minute})
+	if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), "limits.write_timeout") || !strings.Contains(err.Error(), "(1.5s)") {
+		t.Fatalf("a wait inside the listener's timeout and past the lowered stored one: %v", err)
+	}
+	if got := s.limits().Wait; got != 500*time.Millisecond {
+		t.Errorf("a refused reload changed the wait to %v", got)
+	}
+	// Just under the lowered one is accepted, and that reload raises the stored timeout.
+	if err := s.Reload(topics, Limits{Wait: 1500*time.Millisecond - time.Nanosecond, WriteTimeout: time.Minute}); err != nil {
+		t.Fatalf("a wait just under the lowered stored timeout: %v", err)
+	}
+	// With the stored timeout raised, the listener's 2 s is the running one again.
+	if err := s.Reload(topics, Limits{Wait: 1800 * time.Millisecond, WriteTimeout: time.Minute}); err != nil {
+		t.Fatalf("a wait inside the listener's timeout once the stored one is raised: %v", err)
 	}
 }

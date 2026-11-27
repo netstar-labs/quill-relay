@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -69,5 +70,40 @@ func TestAReadStopsBeforeTheRecordThatWouldPassReadBytes(t *testing.T) {
 				t.Fatalf("an answer of %d bytes is over read_bytes %d", len(d.b), c.maxBytes)
 			}
 		})
+	}
+}
+
+// scan stops before the record that would take the frames past maxBytes, by
+// the estimate of the next frame: its payload and three varints. A record
+// whose estimate brings the frames to exactly maxBytes is taken; with one byte
+// less room it is left for the next read.
+func TestScanTakesARecordWhoseEstimateFitsMaxBytesExactly(t *testing.T) {
+	s := start(t, testConfig(t))
+	for i := range 2 {
+		b := wire.AppendRequestHeader(nil, envelope.StreamID{1, 0xee}, uint64(i+1), 1)
+		b = wire.AppendRequestRecord(b, 1700000000, make([]byte, 100))
+		q, err := wire.DecodeAppendRequest(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.append(t.Context(), "w", noAddr, testTopic, &q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := s.topics[testTopic].log
+	first, n, _, err := scan(log, 1, 1, 1<<20)
+	if err != nil || n != 1 {
+		t.Fatalf("the first record: %d records, %v", n, err)
+	}
+	// The second record's estimate, added to what the first took.
+	second, err := log.Read(2, 1)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("the second record: %v, %v", second, err)
+	}
+	exact := len(first) + len(second[0].Payload) + 3*binary.MaxVarintLen64
+	for _, c := range []struct{ maxBytes, want int }{{exact, 2}, {exact + 1, 2}, {exact - 1, 1}} {
+		if _, n, _, err := scan(log, 1, 10, c.maxBytes); err != nil || n != c.want {
+			t.Errorf("scan with maxBytes %d (the second record's estimate brings it to %d): %d records, %v, want %d", c.maxBytes, exact, n, err, c.want)
+		}
 	}
 }

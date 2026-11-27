@@ -104,6 +104,27 @@ func TestStreamReset(t *testing.T) {
 	}
 }
 
+// A reason of 200 bytes is the longest a reset takes: the answer says 1 to 200,
+// so 200 is taken and 201 is refused. The reason is kept whole, as sent.
+func TestAResetReasonOfExactly200BytesIsTaken(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	mustAppend(t, s, "edge", sid(1), 1, 100)
+	reset := func(to uint64, reason string) wire.ResetRequest { return wire.ResetRequest{To: &to, Reason: reason} }
+	refused(t, ts, "POST", resetPath(sid(1)), "edge", "", reset(40, strings.Repeat("r", 201)), 400, wire.CodeMalformed)
+	if st := streamOf(t, s, "edge", sid(1)); st.HWM != 100 || st.Resets != 0 {
+		t.Fatalf("a refused reset changed the stream: %+v", st)
+	}
+	reason := strings.Repeat("r", 199) + "z"
+	if got := get[wire.ResetResponse](t, ts, "POST", resetPath(sid(1)), "edge", "", reset(40, reason)); got != (wire.ResetResponse{HWM: 40, Was: 100}) {
+		t.Fatalf("a reset with a reason of 200 bytes: %+v", got)
+	}
+	if rs := s.Stat().Topics[testTopic].Resets; len(rs) != 1 || rs[0].Reason != reason {
+		t.Fatalf("Stat().Resets: %+v", rs)
+	}
+}
+
 // resetOnly lets one principal reset, and everyone append and read.
 type resetOnly struct{ principal string }
 

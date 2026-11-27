@@ -46,6 +46,36 @@ func consumerMembers(t testing.TB, s *Server, principal string) map[string]map[s
 	return by
 }
 
+// settledConsumers is the consumers answer with the first retained record it was
+// made at. Retention and consumer_ttl run on the wall clock, so segments can be
+// deleted at any moment: the answer is taken again until the log's First is the
+// same before and after it, and First never goes down, so then it was that value
+// when the answer was made.
+func settledConsumers(t testing.TB, s *Server, principal string) (map[string]map[string]any, uint64) {
+	t.Helper()
+	for range 1000 {
+		before := s.Stat().Topics[testTopic].Log.First
+		by := consumerMembers(t, s, principal)
+		if s.Stat().Topics[testTopic].Log.First == before {
+			return by, before
+		}
+	}
+	t.Fatal("the first retained record kept moving")
+	return nil, 0
+}
+
+// checkBehindFirst checks that each consumer carries behind_first exactly when
+// its offset is below first, the first retained record the answer was made at.
+func checkBehindFirst(t testing.TB, by map[string]map[string]any, first uint64) {
+	t.Helper()
+	for name, c := range by {
+		offset, _ := c["offset"].(float64)
+		if _, has := c["behind_first"]; has != (offset < float64(first)) {
+			t.Errorf("consumer %s at offset %v, with the first retained record %d: behind_first present is %v: %v", name, offset, first, has, c)
+		}
+	}
+}
+
 func TestAConsumerReleasedByConsumerTTLIsMarkedStaleAndBehindFirst(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Topics = []Topic{{Name: testTopic, Log: quill.Config{Retention: time.Second, PruneInterval: time.Second, SegmentBytes: 4096, ConsumerTTL: 2 * time.Second}}}
@@ -64,10 +94,16 @@ func TestAConsumerReleasedByConsumerTTLIsMarkedStaleAndBehindFirst(t *testing.T)
 		mustAppend(t, s, "admin", sid(1), uint64(1+i*50), 50)
 	}
 
-	// Before the release nothing is marked, and the stat answer has no new member.
-	for name, c := range consumerMembers(t, s, "admin") {
+	// Before the release nothing is marked. How long the appends took is not
+	// known: under load they can outlast retention and consumer_ttl, so that
+	// segments are already gone. Then what must hold is that behind_first goes
+	// with the first retained record, and "nothing was deleted" is asserted when
+	// that is what the answer was made at.
+	before, first := settledConsumers(t, s, "admin")
+	checkBehindFirst(t, before, first)
+	for name, c := range before {
 		for _, key := range []string{"behind_first", "stale"} {
-			if _, ok := c[key]; ok {
+			if _, ok := c[key]; ok && first == 1 {
 				t.Errorf("consumer %s carries %s before anything was deleted: %v", name, key, c)
 			}
 		}
@@ -83,7 +119,7 @@ func TestAConsumerReleasedByConsumerTTLIsMarkedStaleAndBehindFirst(t *testing.T)
 	// A consumer registered now starts at the first retained record.
 	get[wire.ConsumerResponse](t, ts, "POST", base+"/consumers/b-current", "admin", "", wire.RegisterRequest{})
 
-	by := consumerMembers(t, s, "admin")
+	by, first := settledConsumers(t, s, "admin")
 	billing, plain, current := by["billing"], by["b-plain"], by["b-current"]
 	if billing == nil || plain == nil || current == nil {
 		t.Fatalf("consumers: %v", by)
@@ -102,11 +138,12 @@ func TestAConsumerReleasedByConsumerTTLIsMarkedStaleAndBehindFirst(t *testing.T)
 	if _, ok := plain["stale"]; ok {
 		t.Errorf("b-plain is not protected and is marked stale: %v", plain)
 	}
-	// One that has lost nothing carries neither.
-	for _, key := range []string{"behind_first", "stale"} {
-		if _, ok := current[key]; ok {
-			t.Errorf("current has lost nothing and carries %s: %v", key, current)
-		}
+	// One that was registered at the first retained record carries behind_first
+	// only if retention has since deleted past it, which it can, with the
+	// appends over a second old; it is not protected, so it is never stale.
+	checkBehindFirst(t, by, first)
+	if _, ok := current["stale"]; ok {
+		t.Errorf("current is not protected and is marked stale: %v", current)
 	}
 
 	// The stat answer names the stale consumers and counts the deleted segments.

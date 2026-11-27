@@ -430,7 +430,7 @@ func TestTheRotationRateLimit(t *testing.T) {
 		}
 		granted++
 	}
-	if granted < 3 || granted >= 100 {
+	if granted != rotationsPerMinute {
 		t.Fatalf("%d rotations were granted in a minute, then %d %s", granted, status, answer)
 	}
 	// The clock stands 20 seconds into its minute.

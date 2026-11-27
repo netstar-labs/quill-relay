@@ -127,6 +127,40 @@ func TestReloadAddsAndRemovesTopics(t *testing.T) {
 	}
 }
 
+// A Reload says that a topic's log configuration changed, once and for that
+// topic alone, and says nothing for a topic whose declaration is as it was.
+func TestAReloadWarnsOfAChangedLogConfigurationOnlyForTheTopicThatChanged(t *testing.T) {
+	k := startKeyed(t, `{"edge":`+everything+`}`, nil)
+	both := []Topic{topicNamed(testTopic), topicNamed("audit")}
+	if err := k.s.Reload(both, Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	warnings := func() []string {
+		var out []string
+		for l := range strings.SplitSeq(k.log.String(), "\n") {
+			if strings.Contains(l, "configuration changed") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	k.log.Reset()
+	if err := k.s.Reload(both, Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := warnings(); len(got) != 0 {
+		t.Fatalf("a reload that changed nothing warned:\n%s", strings.Join(got, "\n"))
+	}
+	changed := []Topic{topicNamed(testTopic), {Name: "audit", Log: quill.Config{Retention: time.Hour}}}
+	if err := k.s.Reload(changed, Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	got := warnings()
+	if len(got) != 1 || !strings.Contains(got[0], "level=WARN") || !strings.Contains(got[0], "topic=audit") {
+		t.Fatalf("a reload that changed the log configuration of audit alone warned:\n%s", strings.Join(got, "\n"))
+	}
+}
+
 // Decision 26: new limits apply to the requests and connections that follow.
 func TestReloadChangesLimits(t *testing.T) {
 	k := startKeyed(t, `{"edge":`+everything+`}`, nil)
