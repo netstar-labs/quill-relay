@@ -1,8 +1,13 @@
 package wire
 
 import (
+	"bytes"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
+	"io"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -144,20 +149,29 @@ func TestHeaderNames(t *testing.T) {
 }
 
 // T2 (G9): the control decoder never panics, returns only its typed error, and
-// what it accepts survives a round trip.
+// what it accepts survives a round trip. What it accepts is also strict, read
+// again by code that shares nothing with the decoder: the bytes are exactly one
+// JSON value with no name given twice (jsontext), that value is null or an
+// object, and every member name is one the type declares, spelt exactly.
 func FuzzDecodeControl(f *testing.F) {
 	f.Add([]byte(`{"protect":"on","rewind":true}`))
 	f.Add([]byte(`{"next":42}`))
 	f.Add([]byte(`{"time":-1}`))
 	f.Add([]byte(`{"protect":true}`))
+	f.Add([]byte(`null`))
+	f.Add([]byte(`{"Protect":true}`))
+	f.Add([]byte(`{"protect":true,"protect":false}`))
+	f.Add([]byte(`{"protect":true,"force":1}`))
+	f.Add([]byte(`{"next":1} {}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		check(t, b, LeaseRequest{})
-		check(t, b, RegisterRequest{})
+		check(t, b, LeaseRequest{}, "protect", "rewind", "release")
+		check(t, b, RegisterRequest{}, "protect")
 		c, err := DecodeControl[CommitRequest](b)
 		if err != nil {
 			typed(t, err)
 			return
 		}
+		strictlyRead(t, b, "next", "time")
 		again, err := DecodeControl[CommitRequest](EncodeControl(c))
 		if err != nil || !reflect.DeepEqual(again, c) {
 			t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, c, again, err)
@@ -165,14 +179,38 @@ func FuzzDecodeControl(f *testing.F) {
 	})
 }
 
-func check[T comparable](t *testing.T, b []byte, _ T) {
+func check[T comparable](t *testing.T, b []byte, _ T, names ...string) {
 	v, err := DecodeControl[T](b)
 	if err != nil {
 		typed(t, err)
 		return
 	}
+	strictlyRead(t, b, names...)
 	if again, err := DecodeControl[T](EncodeControl(v)); err != nil || again != v {
 		t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, v, again, err)
+	}
+}
+
+// strictlyRead fails unless an accepted body b is one JSON value with no name
+// given twice and nothing after it, which is null or an object whose member
+// names are all among names.
+func strictlyRead(t *testing.T, b []byte, names ...string) {
+	t.Helper()
+	d := jsontext.NewDecoder(bytes.NewReader(b))
+	if _, err := d.ReadValue(); err != nil {
+		t.Fatalf("accepted %q, which is not one JSON value with no name twice: %v", b, err)
+	}
+	if _, err := d.ReadToken(); !errors.Is(err, io.EOF) {
+		t.Fatalf("accepted %q, which has data after its value", b)
+	}
+	var members map[string]json.RawMessage // exact names; a null is no members
+	if err := json.Unmarshal(b, &members); err != nil {
+		t.Fatalf("accepted %q, which is neither null nor an object: %v", b, err)
+	}
+	for name := range members {
+		if !slices.Contains(names, name) {
+			t.Fatalf("accepted %q with a member %q, which is not one of %q", b, name, names)
+		}
 	}
 }
 

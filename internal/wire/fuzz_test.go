@@ -22,20 +22,26 @@ func typed(t *testing.T, err error) {
 func FuzzDecodeAppendRequest(f *testing.F) {
 	f.Add(unhex(f, goldenAppendRequest))
 	f.Add(request(1, 1<<62, 0))
+	f.Add(request(0, 2, 2)) // a first sequence of 0, which wraps in unsigned arithmetic
 	f.Fuzz(func(t *testing.T, b []byte) {
 		q, err := DecodeAppendRequest(b)
 		if err != nil {
 			typed(t, err)
 			return
 		}
+		// The first sequence is at least 1: counting from it as an unsigned
+		// number would let 0 pass as "the one after the largest".
+		if q.First == 0 {
+			t.Fatalf("accepted %x with first sequence 0", b)
+		}
 		again := AppendRequestHeader(nil, q.StreamID, q.First, q.Count)
-		n, last := 0, q.First-1
+		n := 0
 		for seq, r := range q.Records() {
-			if seq != last+1 || seq > MaxStreamSeq {
-				t.Fatalf("sequence %d after %d", seq, last)
+			if seq != q.First+uint64(n) || seq > MaxStreamSeq {
+				t.Fatalf("record %d has sequence %d, first is %d", n, seq, q.First)
 			}
 			again = AppendRequestRecord(again, r.SourceAt, r.Payload)
-			n, last = n+1, seq
+			n++
 		}
 		if n != q.Count || n == 0 || !bytes.Equal(again, b) {
 			t.Fatalf("accepted %x: %d of %d records, re-encoded %x", b, n, q.Count, again)
@@ -60,6 +66,13 @@ func FuzzDecodeAck(f *testing.F) {
 func FuzzDecodeFrames(f *testing.F) {
 	f.Add(unhex(f, goldenFrames))
 	f.Add([]byte{Version, 0})
+	for _, seqs := range [][]uint64{{5, 3}, {1, 1}, {0, 1}} { // descending, repeated, from 0
+		b := AppendFramesHeader(nil, len(seqs))
+		for _, seq := range seqs {
+			b = AppendFrame(b, seq, 0, nil)
+		}
+		f.Add(b)
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		fs, err := DecodeFrames(b)
 		if err != nil {
@@ -68,7 +81,14 @@ func FuzzDecodeFrames(f *testing.F) {
 		}
 		again := AppendFramesHeader(nil, fs.Count)
 		n := 0
+		var last uint64
 		for fr := range fs.All() {
+			// Ascending from 1: a sequence above the one before, which is 0 before
+			// the first, so 0 and a repeat both fail here.
+			if fr.Seq <= last {
+				t.Fatalf("accepted %x with sequence %d after %d", b, fr.Seq, last)
+			}
+			last = fr.Seq
 			again = AppendFrame(again, fr.Seq, fr.At, fr.Envelope)
 			n++
 		}
@@ -84,12 +104,14 @@ func FuzzDecodeError(f *testing.F) {
 	f.Add([]byte(`{"version":1,"code":"x","message":"\ud800"}`))
 	f.Add([]byte(`{"version":1,"code":"gap","code":"busy","message":"m"}`))
 	f.Add([]byte(`{"Version":1,"CODE":"gap","message":"m"}`))
+	f.Add([]byte(`{"version":1,"code":"gap","message":"m"} {}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		e, err := DecodeError(b)
 		if err != nil {
 			typed(t, err)
 			return
 		}
+		strictlyRead(t, b, "version", "code", "message", "from", "to", "expires")
 		// JSON has many spellings of one value, so the check is on the value. A
 		// message is cut on encoding, so only one that fits must survive.
 		again, err := DecodeError(EncodeError(e))
