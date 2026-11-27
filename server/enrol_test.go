@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -601,5 +602,60 @@ func TestProtocolSaysStrangersHaveNoPerPrincipalLimitAtEnrol(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?is)\n4\..{0,500}(no principal).{0,100}no per-principal limit.{0,200}rate limits.{0,100}relay's own limit`).MatchString(order) {
 		t.Error("item 4 of the order of checks does not say that a caller with no principal has no per-principal limit and is bound by the enrolment rate limits and the relay's own")
+	}
+}
+
+// source is what the per-address bounds count: an IPv4 address as it is, an
+// IPv6 address by its /64, and an address that cannot be read as one zero
+// Addr. Neighbouring /64s inside one /56 are different hosts.
+func TestSourceGroupsAnIPv6AddressByItsSlash64(t *testing.T) {
+	same := [][2]string{
+		{"[2001:db8:0:1::1]:1", "[2001:db8:0:1:ffff:ffff:ffff:ffff]:2"}, // one /64, whatever the port
+		{"[::ffff:10.0.0.1]:1", "10.0.0.1:2"},                           // IPv4 written as IPv6
+		{"nonsense", "also nonsense"},                                   // unreadable: one count
+	}
+	for _, c := range same {
+		if a, b := source(c[0]), source(c[1]); a != b {
+			t.Errorf("source(%q) = %v, source(%q) = %v, want the same", c[0], a, c[1], b)
+		}
+	}
+	different := [][2]string{
+		{"[2001:db8:0:1::1]:1", "[2001:db8:0:2::1]:1"}, // neighbouring /64s of one /56
+		{"[2001:db8:0:1::1]:1", "[2001:db8:0:101::1]:1"},
+		{"10.0.0.1:1", "10.0.0.2:1"},
+		{"nonsense", "10.0.0.1:1"},
+	}
+	for _, c := range different {
+		if a, b := source(c[0]), source(c[1]); a == b {
+			t.Errorf("source(%q) and source(%q) are both %v, want different", c[0], c[1], a)
+		}
+	}
+	if got, want := source("[2001:db8:0:1:ffff::2]:1"), netip.MustParseAddr("2001:db8:0:1::"); got != want {
+		t.Errorf("source of an address in 2001:db8:0:1::/64 = %v, want %v", got, want)
+	}
+}
+
+// A request that did not arrive over TLS 1.3 from a peer with a usable key
+// is refused 401 before enrolment is considered, so it spends none of the
+// per-address or the overall budget: more of them than either bound allows
+// still get 401, and a real enrolment from the same address then succeeds.
+func TestAPlaintextRequestToEnrolSpendsNoBudget(t *testing.T) {
+	k := startKeyed(t, `{"edge-07":`+everything+`}`, func(c *Config, _ *KeysConfig) {
+		c.Limits.EnrolAttempts, c.Limits.EnrolAttemptsPerAddress = 3, 2
+	})
+	plain := httptest.NewServer(k.s.Handler())
+	defer plain.Close()
+	for i := range 8 {
+		resp, err := plain.Client().Post(plain.URL+"/v1/enrol", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("plaintext enrol %d: %d, want 401", i, resp.StatusCode)
+		}
+	}
+	if _, err := client.Enrol(context.Background(), k.token("edge-07", time.Hour), filepath.Join(t.TempDir(), "k.key")); err != nil {
+		t.Fatalf("an enrolment after the plaintext requests: %v", err)
 	}
 }

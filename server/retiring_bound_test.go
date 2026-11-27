@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/netstar-labs/quill-relay/internal/keys"
@@ -37,5 +39,39 @@ func TestTheRetiringKeysReportedAreBounded(t *testing.T) {
 		if s.first(p, id) {
 			t.Fatal(fmt.Sprint("a key reported recently was reported again: ", id))
 		}
+	}
+}
+
+// Requests on a retiring key reach first from many goroutines at once: it
+// must report each (principal, key) exactly once however they interleave,
+// and its map and slices must never be touched unlocked. Run under -race.
+func TestTheRetiringKeysReportedAreReportedOnceUnderConcurrency(t *testing.T) {
+	var r reported
+	const goroutines = 64
+	principals := []string{"edge-07", "edge-08", "edge-09", "edge-10"}
+	var ids []keys.ID
+	for range 3 {
+		_, id := keystest.NewCert()
+		ids = append(ids, id)
+	}
+	var firsts atomic.Int64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for _, id := range ids {
+				if r.first(principals[i%len(principals)], id) {
+					firsts.Add(1)
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if want := int64(len(principals) * len(ids)); firsts.Load() != want {
+		t.Fatalf("%d keys were reported first, want %d: one for each of %d principals and %d keys", firsts.Load(), want, len(principals), len(ids))
 	}
 }
