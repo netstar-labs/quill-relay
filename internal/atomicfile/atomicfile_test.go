@@ -45,6 +45,31 @@ func TestWriteFileReplacesAndLeavesOnlyTheTarget(t *testing.T) {
 	}
 }
 
+func TestAStaleLongerTemporaryFileLeavesNoTail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	tmp := path + ".tmp"
+	// A crash after the temporary file was synced and before the rename leaves it behind, complete.
+	stale := make([]byte, 100)
+	for i := range stale {
+		stale[i] = 'x'
+	}
+	if err := os.WriteFile(tmp, stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The next write is shorter, so a tmp that is reused without being truncated would keep its tail.
+	if err := WriteFile(path, []byte("abc"), tmp); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "abc" {
+		t.Fatalf("read %d bytes %q, %v; want exactly abc", len(got), got, err)
+	}
+	if n := names(t, dir); len(n) != 1 || n[0] != "f" {
+		t.Fatalf("directory holds %v, want only f", n)
+	}
+}
+
 func TestWriteFileFailureLeavesTheOldFileAndNoTemporary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f")
