@@ -54,9 +54,10 @@ func TestAStopWhileTheLogsAreOpeningEndsTheRelayAtOnce(t *testing.T) {
 // serving", the line that says it did not.
 func loggedServing(out string) bool { return strings.Contains(out, "msg=serving ") }
 
-// A stop that arrives as the logs finish opening is acted on before the relay
-// listens: it never logs "serving".
-func TestAStopRequestedBeforeServingIsActedOnBeforeServing(t *testing.T) {
+// A stop already pending when the relay starts ends it without "serving". The
+// logs are most likely still opening when the stop is seen, so this is the
+// "still opening" branch; the stop that arrives as they finish is the test below.
+func TestAStopPendingAtEntryEndsTheRelayWithoutServing(t *testing.T) {
 	s := newSite(t)
 	for range 20 {
 		ctx, stop := context.WithCancel(context.Background())
@@ -68,6 +69,47 @@ func TestAStopRequestedBeforeServingIsActedOnBeforeServing(t *testing.T) {
 		if code != exitOK || served || loggedServing(log.String()) {
 			t.Fatalf("exit %d, served %v:\n%s", code, served, log.String())
 		}
+	}
+}
+
+// lateStop is a context whose stop is seen by Err but not yet by Done: the
+// window between the logs finishing to open and the loop that hears the stop.
+// Done fires only when the test closes it, so the relay is certain to take the
+// logs that opened and to meet the stop only at its own check, as a stop that
+// lands in that window does. A relay that did not check ends when it serves.
+type lateStop struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c lateStop) Done() <-chan struct{} { return c.done }
+func (lateStop) Err() error              { return context.Canceled }
+
+// A stop that arrives as the logs finish opening is acted on before the relay
+// listens: it never logs "serving", it says that it stopped before serving, and
+// it closes the logs it has opened.
+func TestAStopRequestedBeforeServingIsActedOnBeforeServing(t *testing.T) {
+	s := newSite(t)
+	var cfg server.Config
+	defer func(was func(server.Config) (*server.Server, error)) { newServer = was }(newServer)
+	newServer = func(c server.Config) (*server.Server, error) { cfg = c; return server.New(c) }
+	log := &keystest.Buffer{}
+	served := false
+	ctx := lateStop{context.Background(), make(chan struct{})}
+	code := run(ctx, []string{"-config", s.config}, log, nil, func(string) { served = true; close(ctx.done) })
+	out := log.String()
+	if code != exitOK || served || loggedServing(out) {
+		t.Fatalf("exit %d, served %v:\n%s", code, served, out)
+	}
+	if !strings.Contains(out, "stopping: before serving") || !strings.Contains(out, "msg=stopped") {
+		t.Fatalf("no line says that the relay stopped before serving:\n%s", out)
+	}
+	again, err := server.New(cfg)
+	if err != nil {
+		t.Fatalf("the logs of a relay that stopped before serving are still held: %v", err)
+	}
+	if err := again.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
