@@ -71,7 +71,7 @@ func verbs() []verb {
 		{"stat", "", onClient, "Print a topic's head, first retained sequence, size and holes.", stat},
 		{"streams", "", onClient, "List this key's own streams in a topic: their marks, gaps and resets.", streams},
 		{"consumers", "", onClient, "List a topic's consumers that this key may use.", consumers},
-		{"commit", "", onClient, "Set a consumer's offset: to a sequence, or to the first record at or after a time.", commit},
+		{"commit", "", onClient, "Set a consumer's offset: to a sequence, or to the first record at or after a time (a consumer that does not exist is created).", commit},
 		{"reset", "", onClient, "Lower the mark of one of this key's own streams. For an edge log, use 'quill-ship reset', which checks that the log was rewound.", reset},
 		{"enrol", "TOKEN", onClient, "Make a key, write its key file, and have the relay bind it to the token's principal. TOKEN may be -, to read it from standard input.", enrol},
 		{"rotate", "", onClient, "Replace the key in a key file with a new one. The old key works for the relay's grace period.", rotate},
@@ -663,8 +663,8 @@ func read(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 
 func tail(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
-	from := decimalFlag(fs, "from", uint64(0), "the first central `sequence` to print (the next one to arrive)")
-	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed")
+	from := decimalFlag(fs, "from", uint64(0), "the first central `sequence` to print (the next one to arrive); cannot be used with -consumer")
+	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed; cannot be used with -from")
 	asJSON := fs.Bool("json", false, "one JSON object per line")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || (*consumer != "" && *from != 0) {
 		return usageOr(err)
@@ -874,8 +874,8 @@ func consumerLine(ci client.ConsumerInfo) string {
 func commit(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	consumer := fs.String("consumer", "", "required: the consumer's `name`")
-	next := decimalFlag(fs, "next", uint64(0), "the `sequence` the consumer reads next")
-	at := fs.String("time", "", "or: the first record at or after this `time`, as 2006-01-02T15:04:05Z")
+	next := decimalFlag(fs, "next", uint64(0), "the `sequence` the consumer reads next; exactly one of -next and -time is required")
+	at := fs.String("time", "", "or: the first record at or after this `time`, as 2006-01-02T15:04:05Z; exactly one of -next and -time is required")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *consumer == "" || (*next == 0) == (*at == "") {
 		return usageOr(err)
 	}
@@ -920,7 +920,7 @@ func reset(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, st
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
 	stream := fs.String("stream", "", "required: the stream's `id`, 32 hex digits")
 	to := decimalFlag(fs, "to", int64(-1), "required: the stream's new mark, a `sequence` below the present one")
-	reason := fs.String("reason", "", "required: why, as `text`; it is logged on the relay")
+	reason := fs.String("reason", "", "required: why, as `text`, 1 to 200 bytes; it is logged on the relay")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || *reason == "" || *to < 0 {
 		return usageOr(err)
 	}
@@ -996,7 +996,7 @@ quill-ship version
 | `+"`-relay`"+` | The relay's address, if it is not the one in the key file |
 | `+"`-consumer`"+` | The shipper's consumer name in the edge log (`+"`relay`"+`) |
 | `+"`-batch-bytes`"+` | The size after which one batch stops (1 MiB) |
-| `+"`-reason`"+` | `+"`reset`"+`: why the stream is reset; it is logged on the relay |
+| `+"`-reason`"+` | `+"`reset`"+`: why the stream is reset, 1 to 200 bytes, required; it is logged on the relay; `+"`run`"+` ignores it |
 
 `+"`run`"+` ships until it is interrupted, and logs its version on its first line. `+"`reset`"+` is for one case, an
 edge log restored to an older state, and refuses a log that was not. `+"`version`"+` prints the version and takes

@@ -64,13 +64,14 @@ func declare(fs *flag.FlagSet) flags {
 		topic:    fs.String("topic", "", "the relay topic to deliver to"),
 		consumer: fs.String("consumer", ship.DefaultConsumer, "the shipper's consumer name in the edge log"),
 		batch:    fs.Int("batch-bytes", ship.DefaultBatchBytes, "the size after which one batch stops"),
-		reason:   fs.String("reason", "", "reset: why the stream is reset; it is logged on the relay"),
+		reason:   fs.String("reason", "", "reset: why the stream is reset, 1 to 200 bytes, required; it is logged on the relay; run ignores it"),
 	}
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		fmt.Fprintln(stderr, "usage: quill-ship run|reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N] [-reason TEXT]")
+		fmt.Fprintln(stderr, "usage: quill-ship run   -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] [-batch-bytes N]")
+		fmt.Fprintln(stderr, "       quill-ship reset -dir DIR -identity FILE -topic TOPIC [-relay https://HOST:PORT] [-consumer NAME] -reason TEXT")
 		fmt.Fprintln(stderr, "       quill-ship version")
 		return exitUsage
 	}

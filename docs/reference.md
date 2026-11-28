@@ -65,8 +65,8 @@ quill-relay tail -identity FILE -topic TOPIC [-consumer NAME] [-from SEQUENCE] [
 
 | Flag | Meaning |
 |---|---|
-| `-consumer` | read as the consumer of this name, from its offset, and commit what is printed |
-| `-from` | the first central sequence to print (the next one to arrive) |
+| `-consumer` | read as the consumer of this name, from its offset, and commit what is printed; cannot be used with -from |
+| `-from` | the first central sequence to print (the next one to arrive); cannot be used with -consumer |
 | `-identity` | the file with this client's key, written by enrol or keygen |
 | `-json` | one JSON object per line |
 | `-relay` | the relay's url, https://host:port, if it is not the one in the key file |
@@ -116,7 +116,7 @@ quill-relay consumers -identity FILE -topic TOPIC [-relay URL]
 
 #### `commit`
 
-Set a consumer's offset: to a sequence, or to the first record at or after a time.
+Set a consumer's offset: to a sequence, or to the first record at or after a time (a consumer that does not exist is created).
 
 ```
 quill-relay commit -consumer NAME -identity FILE -topic TOPIC [-next SEQUENCE] [-relay URL] [-time TIME]
@@ -126,9 +126,9 @@ quill-relay commit -consumer NAME -identity FILE -topic TOPIC [-next SEQUENCE] [
 |---|---|
 | `-consumer` | the consumer's name |
 | `-identity` | the file with this client's key, written by enrol or keygen |
-| `-next` | the sequence the consumer reads next |
+| `-next` | the sequence the consumer reads next; exactly one of -next and -time is required |
 | `-relay` | the relay's url, https://host:port, if it is not the one in the key file |
-| `-time` | or: the first record at or after this time, as 2006-01-02T15:04:05Z |
+| `-time` | or: the first record at or after this time, as 2006-01-02T15:04:05Z; exactly one of -next and -time is required |
 | `-topic` | the topic |
 
 #### `reset`
@@ -142,7 +142,7 @@ quill-relay reset -identity FILE -reason TEXT -stream ID -to SEQUENCE -topic TOP
 | Flag | Meaning |
 |---|---|
 | `-identity` | the file with this client's key, written by enrol or keygen |
-| `-reason` | why, as text; it is logged on the relay |
+| `-reason` | why, as text, 1 to 200 bytes; it is logged on the relay |
 | `-relay` | the relay's url, https://host:port, if it is not the one in the key file |
 | `-stream` | the stream's id, 32 hex digits |
 | `-to` | the stream's new mark, a sequence below the present one |
@@ -277,7 +277,7 @@ quill-ship version
 | `-relay` | The relay's address, if it is not the one in the key file |
 | `-consumer` | The shipper's consumer name in the edge log (`relay`) |
 | `-batch-bytes` | The size after which one batch stops (1 MiB) |
-| `-reason` | `reset`: why the stream is reset; it is logged on the relay |
+| `-reason` | `reset`: why the stream is reset, 1 to 200 bytes, required; it is logged on the relay; `run` ignores it |
 
 `run` ships until it is interrupted, and logs its version on its first line. `reset` is for one case, an
 edge log restored to an older state, and refuses a log that was not. `version` prints the version and takes
