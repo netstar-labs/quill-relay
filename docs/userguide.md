@@ -394,7 +394,9 @@ for rec, err := range cons.Follow(ctx) {
   and it takes a length of 10 minutes at most and, if the relay gives none, 30 seconds.
   Each renewal is given a third of the length too (at least 100 ms), not the client's `RequestTimeout`, and one
   that timed out closes the connection it used, so that the next one is made on a new connection inside the
-  lease. A renewal that fails for any reason but a lost lease is logged at `Warn` through the client's `Logger`
+  lease. That is a connection used for lease requests only (the take, the renewals, `Lag` and the release: the
+  client keeps a second connection for them), so a read or a commit in flight is not ended with it. A renewal
+  that fails for any reason but a lost lease is logged at `Warn` through the client's `Logger`
   (`topic`, `consumer`, `err`, and in `held_back` how many it left out since the last), at most one line a minute
   for each consumer, and the client goes on renewing.
 - **A consumer can lose records without a failure.** `protected` is the flag the consumer's file stores, and `lag`

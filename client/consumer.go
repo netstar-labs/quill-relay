@@ -60,7 +60,7 @@ func (r *Reader) Consumer(name string, opts quill.ConsumerOptions) (*Consumer, e
 		req.Protect = wire.ProtectOff
 	}
 	c := &Consumer{r: r, name: name, done: make(chan struct{})}
-	resp, err := control[wire.LeaseResponse](r.c, context.Background(), http.MethodPost, c.path("/lease"), nil, "", req)
+	resp, err := controlOn[wire.LeaseResponse](r.c, r.c.leases(), context.Background(), http.MethodPost, c.path("/lease"), nil, "", req)
 	if err != nil {
 		return nil, err
 	}
@@ -112,9 +112,11 @@ func (c *Consumer) usable() error {
 	return nil
 }
 
-// renew makes one lease request under the token.
+// renew makes one lease request under the token, on the lane of the leases: a
+// connection that carries the lease requests of the Client's Consumers (the
+// take, the renewals, the release) and nothing else.
 func (c *Consumer) renew(ctx context.Context, req wire.LeaseRequest) (wire.LeaseResponse, error) {
-	return control[wire.LeaseResponse](c.r.c, ctx, http.MethodPost, c.path("/lease"), nil, c.leaseToken(), req)
+	return controlOn[wire.LeaseResponse](c.r.c, c.r.c.leases(), ctx, http.MethodPost, c.path("/lease"), nil, c.leaseToken(), req)
 }
 
 // keep renews the lease three times in its length until Close, or until the
@@ -152,7 +154,9 @@ func (c *Consumer) keep() {
 			if conn := used.Load(); conn != nil && timedOut(err) {
 				// The connection may be dead without having said so, and the next renewal would
 				// go into it as well: the transport keeps a connection whose request was
-				// cancelled. Closing it makes the next renewal dial.
+				// cancelled. Closing it makes the next renewal dial. It is a connection
+				// that carries lease requests only (Client.leaseHTTP), so no read or commit is
+				// on it.
 				(*conn).Close()
 			}
 			if ok, held := c.renewLog.Allow("", time.Now()); ok {

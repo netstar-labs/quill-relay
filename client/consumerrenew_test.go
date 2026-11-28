@@ -6,12 +6,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/netstar-labs/quill"
+	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
 // blackhole is a TCP proxy in front of a server that can, on demand, stop
@@ -196,4 +199,112 @@ func TestAFailedRenewalIsLoggedOnceAMinute(t *testing.T) {
 	if n := len(h.all()); n != 1 {
 		t.Fatalf("Close logged: %d records", n)
 	}
+}
+
+// slowRelay is a relay that is slow: the first lease request (the take) is
+// answered at once, a renewal waits for 250 ms, a commit and a read for 400 ms. A
+// wait ends early if the client gives up. It counts the renewals the client gave
+// up on.
+type slowRelay struct {
+	leases    atomic.Int64
+	abandoned atomic.Int64 // renewals the client gave up on
+}
+
+func (s *slowRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	io.Copy(io.Discard, r.Body)
+	wait := func(d time.Duration) bool {
+		select {
+		case <-time.After(d):
+			return true
+		case <-r.Context().Done():
+			return false
+		}
+	}
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/lease"):
+		if s.leases.Add(1) > 1 && !wait(250*time.Millisecond) {
+			s.abandoned.Add(1)
+			return
+		}
+		fmt.Fprint(w, `{"token":"t","ttl_ms":300,"offset":1,"lag":0,"protected":false}`)
+	case strings.HasSuffix(r.URL.Path, "/offset"):
+		if wait(400 * time.Millisecond) {
+			fmt.Fprint(w, `{"offset":5}`)
+		}
+	case strings.HasSuffix(r.URL.Path, "/records"):
+		if wait(400 * time.Millisecond) {
+			w.Write(wire.AppendFramesHeader(nil, 0))
+		}
+	default:
+		fmt.Fprint(w, `{}`)
+	}
+}
+
+// A renewal that times out closes the connection it used, and that connection
+// carries nothing else: a Read and a Commit of the same Consumer, in flight on
+// the same Client while a renewal is cut short, are answered. Over HTTP/2 every
+// request of a Client went on one connection, so the Close ended them with "use
+// of closed network connection" (L2-75).
+func TestATimedOutRenewalDoesNotFailARequestInFlightOnTheSameClient(t *testing.T) {
+	rel := &slowRelay{}
+	ts := serveTLS(t, rel)
+	c := dial(t, ts, nil)
+	cons, err := c.Reader(testTopic).Consumer("billing", quill.ConsumerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cons.Close() })
+	var wg sync.WaitGroup
+	var readErr, commitErr error
+	wg.Go(func() { _, readErr = cons.Read(10) })
+	wg.Go(func() { commitErr = cons.Commit(5) })
+	wg.Wait()
+	if rel.abandoned.Load() == 0 {
+		t.Fatal("no renewal timed out while the request was in flight: the test did not make the case it is for")
+	}
+	if readErr != nil {
+		t.Errorf("Read, in flight while a renewal timed out: %v", readErr)
+	}
+	if commitErr != nil {
+		t.Errorf("Commit, in flight while a renewal timed out: %v", commitErr)
+	}
+}
+
+// The connection of the renewals is the Client's own, and Close closes it with
+// the other: when Close has returned, the relay has no connection of the Client
+// left open, however many the Client made.
+func TestClientCloseClosesTheConnectionOfTheRenewalsToo(t *testing.T) {
+	rel := &slowRelay{}
+	var open, made atomic.Int64
+	ts := httptest.NewUnstartedServer(rel)
+	ts.EnableHTTP2 = true
+	ts.TLS = testRelay.TLS()
+	ts.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		switch s {
+		case http.StateNew:
+			open.Add(1)
+			made.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	c := dial(t, ts, nil)
+	cons, err := c.Reader(testTopic).Consumer("billing", quill.ConsumerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Topics(); err != nil { // a request of the other kind
+		t.Fatal(err)
+	}
+	waitFor(t, "a renewal to reach the relay", func() bool { return rel.leases.Load() > 1 })
+	if n := made.Load(); n != 2 {
+		t.Fatalf("%d connections made by a Client that took a consumer, asked for the topics and renewed, want 2: one for the requests, one for the leases", n)
+	}
+	cons.Close()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the relay to see every connection of the Client closed", func() bool { return open.Load() == 0 })
 }

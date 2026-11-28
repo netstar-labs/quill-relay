@@ -172,6 +172,14 @@ type Client struct {
 	http *http.Client
 	conn connGate
 
+	// leaseHTTP, with its own gate, carries the lease requests of the Consumers
+	// (the take, the renewals, the release) and nothing else. A renewal that times out closes the
+	// connection it used (Consumer.keep), and over HTTP/2 every request of one
+	// transport shares one connection: on the transport of the reads and commits
+	// that close would end them too.
+	leaseHTTP *http.Client
+	leaseConn connGate
+
 	mu        sync.Mutex
 	producers map[string]*Producer
 	closed    bool
@@ -232,21 +240,39 @@ func dialWith(opt Options, f keys.File, path string) (*Client, error) {
 	if opt.now == nil {
 		opt.now = time.Now
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = id.tlsConfig()
-	tr.Proxy = nil // the relay is reached directly; a proxy would end the TLS session somewhere else
 	return &Client{
-		opt:  opt,
-		id:   id,
-		base: "https://" + u.Host,
-		http: &http.Client{
-			Transport: tr,
-			// A redirect could lead anywhere, plaintext included. The answer is taken as it is.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		opt:       opt,
+		id:        id,
+		base:      "https://" + u.Host,
+		http:      newHTTP(id),
+		leaseHTTP: newHTTP(id),
 		producers: map[string]*Producer{},
 	}, nil
 }
+
+// newHTTP returns an http.Client with a transport of its own, to the relay.
+func newHTTP(id *identity) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = id.tlsConfig()
+	tr.Proxy = nil // the relay is reached directly; a proxy would end the TLS session somewhere else
+	return &http.Client{
+		Transport: tr,
+		// A redirect could lead anywhere, plaintext included. The answer is taken as it is.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// lane is a transport and the gate ahead of it: where a request goes.
+type lane struct {
+	http *http.Client
+	gate *connGate
+}
+
+// main is the lane of every request but those of leases.
+func (c *Client) main() lane { return lane{c.http, &c.conn} }
+
+// leases is the lane of the lease requests of Consumers.
+func (c *Client) leases() lane { return lane{c.leaseHTTP, &c.leaseConn} }
 
 // Close closes every Producer, which delivers what it can within
 // CloseTimeout, and the connections. The Producers close together, so Close
@@ -276,6 +302,7 @@ func (c *Client) Close() error {
 	wg.Wait()
 	errs = append(errs, closed...) // Join drops the nils
 	c.http.CloseIdleConnections()
+	c.leaseHTTP.CloseIdleConnections()
 	return errors.Join(errs...)
 }
 
@@ -321,6 +348,11 @@ const maxResponse = 128 << 20
 // call makes one request and returns the body of a 200. Any other status is a
 // *StatusError; a failure to reach the relay is the transport's error.
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, lease string, body []byte) ([]byte, error) {
+	return c.callOn(c.main(), ctx, method, path, query, lease, body)
+}
+
+// callOn is call on a lane.
+func (c *Client) callOn(l lane, ctx context.Context, method, path string, query url.Values, lease string, body []byte) ([]byte, error) {
 	u := c.base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -339,7 +371,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	answer, err := c.do(req, maxResponse)
+	answer, err := c.doOn(l, req, maxResponse)
 	if err != nil {
 		return nil, err
 	}
@@ -354,8 +386,13 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 // read from at most wire.MaxErrorBody bytes of its body. The relay's identity
 // is learned from every answer.
 func (c *Client) do(req *http.Request, okLimit int64) ([]byte, error) {
-	req, connected := c.conn.enter(req)
-	resp, err := c.http.Do(req)
+	return c.doOn(c.main(), req, okLimit)
+}
+
+// doOn is do on a lane.
+func (c *Client) doOn(l lane, req *http.Request, okLimit int64) ([]byte, error) {
+	req, connected := l.gate.enter(req)
+	resp, err := l.http.Do(req)
 	connected()
 	if err != nil {
 		return nil, shortened(err)
@@ -455,6 +492,11 @@ func shortened(err error) error {
 // control makes a request whose answer is a JSON body, within RequestTimeout.
 // The relay may add fields within /v1; the client ignores those it does not know.
 func control[T any](c *Client, ctx context.Context, method, path string, query url.Values, lease string, body any) (T, error) {
+	return controlOn[T](c, c.main(), ctx, method, path, query, lease, body)
+}
+
+// controlOn is control on a lane.
+func controlOn[T any](c *Client, l lane, ctx context.Context, method, path string, query url.Values, lease string, body any) (T, error) {
 	var out T
 	var raw []byte
 	if body != nil {
@@ -462,7 +504,7 @@ func control[T any](c *Client, ctx context.Context, method, path string, query u
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.opt.RequestTimeout)
 	defer cancel()
-	answer, err := c.call(ctx, method, path, query, lease, raw)
+	answer, err := c.callOn(l, ctx, method, path, query, lease, raw)
 	if err != nil {
 		return out, err
 	}
