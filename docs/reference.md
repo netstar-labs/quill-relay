@@ -330,7 +330,7 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `limits.slot_wait` | duration | How long a request waits for a place when the relay is at its limit of requests served at once, before it is refused with 503 (250ms). |
 | `limits.conns` | integer | Connections kept open (1024, or half the file descriptor limit if lower). |
 | `limits.conns_per_address` | integer | Connections kept from one source address (128). |
-| `limits.auth_timeout` | duration | How long a connection may live without an authenticated request (20s). |
+| `limits.auth_timeout` | duration | How long a connection may live without an authenticated request (20s). A connection that sends nothing (before or after the handshake) or never finishes its headers is closed at whichever of limits.header_timeout (10s by default) and this one is the shorter, so at 10s with the defaults; this one alone bounds a connection that keeps sending requests that are not authenticated. |
 | `limits.enrol_attempts` | integer | Enrolment attempts a minute, in all (60). |
 | `limits.enrol_attempts_per_address` | integer | Enrolment attempts a minute from one source address (5). |
 | `limits.read_records` | integer | The most records in one read (10000). The Go client asks for at most 262,144 when its caller names no limit. |

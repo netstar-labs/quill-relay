@@ -47,7 +47,11 @@ type Limits struct {
 	ConnsPerAddress int
 	// AuthTimeout is how long a connection may live without one authenticated
 	// request (20 s); then it is closed. It bounds what a peer with no
-	// enrolled key can hold.
+	// enrolled key can hold. A connection that sends nothing (before or
+	// after the handshake) or never finishes its headers is closed at
+	// whichever of HeaderTimeout (10 s by default) and AuthTimeout is the
+	// shorter, so at 10 s with the defaults; AuthTimeout alone bounds a
+	// connection that keeps sending requests that are not authenticated.
 	AuthTimeout time.Duration
 	// EnrolAttempts and EnrolAttemptsPerAddress bound the calls of /v1/enrol
 	// in one minute, in all (60) and from one source address (5); over them

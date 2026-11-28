@@ -350,7 +350,10 @@ announcement altogether no longer reaches the relay, and is given the new pin by
 
 **Connections.** Besides the limit on all connections, the relay keeps at most a set number from one source
 address (an IPv4 address, or an IPv6 /64), and closes a connection that has made no authenticated request
-within a set time of arriving (20 s by default).
+within a set time of arriving (20 s by default). A connection that sends nothing (before or after the handshake)
+or never finishes its headers is closed at whichever of `limits.header_timeout` (10 s by default) and `limits.auth_timeout`
+(20 s by default) is the shorter, so at 10 s with the defaults; `limits.auth_timeout` alone bounds a connection that
+keeps sending requests that are not authenticated.
 
 ### Enrolment token (version 1)
 

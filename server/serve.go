@@ -27,7 +27,10 @@ import (
 // Keys' own (Keys.TLSConfig). At most Limits.Conns connections are kept, and
 // Limits.ConnsPerAddress from one address; one that arrives beyond that is
 // closed at once, and one that makes no authenticated request within
-// Limits.AuthTimeout is closed then.
+// Limits.AuthTimeout is closed then; one that sends nothing (before or after
+// the handshake) or never finishes its headers is closed at the shorter of
+// Limits.HeaderTimeout (10 s by default) and Limits.AuthTimeout, so at 10 s
+// with the defaults.
 func (s *Server) Serve(ln net.Listener) error {
 	cfg := s.cfg.tls
 	if s.auth != nil {

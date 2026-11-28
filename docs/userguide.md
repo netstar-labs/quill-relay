@@ -637,7 +637,8 @@ same file.
   because a limit was reached is `connection refused`, and one that made no authenticated request within
   `limits.auth_timeout` is `connection closed`; each is a Warn with `addr` (the source of the one it was written for),
   `bound` (`limits.conns`, `limits.conns_per_address` or `limits.auth_timeout`) and `held_back`, one line a minute for
-  each bound. A client that sees such a connection end with no answer at all finds the reason there.
+  each bound. A client that sees such a connection end with no answer at all finds the reason there, unless
+  `limits.header_timeout` closed it (it may or may not have answered): that writes no `connection closed` line.
   `limits.conns_per_address` is counted per source address (an IPv4 address, or an IPv6 /64) when the connection arrives, before
   any principal is known, and an authenticated connection counts for as long as it is open. Principals, and strangers, behind
   one address (a shared host, a NAT, a /64) share its 128: one that holds them all has the others' new connections
@@ -862,8 +863,13 @@ The status alone says whether to try again. The library does this for you; the t
 | 503 | The relay is at a limit, reopening a log, unable to read its key bindings (or they were there and are gone), or stopping | Retry after `Retry-After` |
 | 503 `busy` with `Retry-After`, from `enrol` | The relay did not process the enrolment: the token is unspent | Run `enrol` again with the same token after the time given |
 
-A connection closed with no answer at all is the connection limit, or 20 seconds without an authenticated
-request. The relay logs both (see Looking at it).
+A connection closed with no answer at all is the connection limit, or a connection that sent nothing (before or
+after the handshake), which is closed at whichever of `limits.header_timeout` (10 seconds by default) and
+`limits.auth_timeout` (20 seconds by default) is the shorter, so at 10 seconds with the defaults. A connection that
+never finishes its headers is closed at the same time; if `limits.header_timeout` closes it in the middle of a
+request line or a header name, the relay writes a 400 first. `limits.auth_timeout` alone bounds a connection that
+keeps sending requests that are not authenticated. The relay logs the connection limit and a close by
+`limits.auth_timeout` (see Looking at it); a close by `limits.header_timeout` is not logged as `connection closed`.
 
 ## What it does not do
 
