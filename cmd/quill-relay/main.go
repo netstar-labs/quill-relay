@@ -1014,7 +1014,7 @@ checked when each log opens at start.
 
 | Signal | Effect |
 |---|---|
-| `+"`SIGHUP`"+` | Read the configuration, the access file and the key files again. Topics are added and removed; limits, access rules and the relay's keys change. A part that cannot be applied is logged and left as it was |
+| `+"`SIGHUP`"+` | Read the configuration, the access file and the key files again. Topics are added and removed; limits other than the four timeouts, access rules and the relay's keys change, with no restart. Changes only at a restart: `+"`listen`, `root`"+` and the path of `+"`access`"+`; the four timeouts; the log configuration of a topic already open; `+"`stream_ttl`, `stream_idle`, `streams_per_principal`, `checkpoint_interval`, `key_grace`"+`. A part that cannot be applied is logged and left as it was |
 | `+"`SIGUSR1`"+` | Log the relay's state: connections, refusals, what the last reload did to each part (access, keys, topics and limits), and each topic's head, streams and reopens. It is written at the lowest of Info, Warn and Error that `+"`log_level`"+` lets through, so it shows at every level |
 | `+"`SIGTERM`, `SIGINT`"+` | Stop: finish the requests in flight, write the checkpoints, close the logs. A stop while the logs are still opening at start ends the relay without waiting for them, and one during a reload stops that reload after the topic it is opening |
 

@@ -32,11 +32,11 @@ func (d *Duration) UnmarshalText(b []byte) error {
 
 // File is the configuration file. A field left out takes its default.
 type File struct {
-	Listen  string           `json:"listen" doc:"The address to listen on, host:port; the host may be left out (\":7443\"). Required; one that is not host:port is refused at start, under -check and on a reload."`
+	Listen  string           `json:"listen" doc:"The address to listen on, host:port; the host may be left out (\":7443\"). Required; one that is not host:port is refused at start, under -check and on a reload. It changes only at a restart."`
 	Root    string           `json:"root" doc:"The directory that holds one quill log per topic and the relay's own state in .relay/. Required. It changes only at a restart."`
 	Key     string           `json:"key" doc:"The relay's key file, made by 'quill-relay keygen'. Required."`
 	NextKey string           `json:"next_key" doc:"The key file the relay will use next. While it is set, the relay announces that key to its clients; see the user guide, 'Changing the relay's key'."`
-	Access  string           `json:"access" doc:"The access file: what each principal may do. Required."`
+	Access  string           `json:"access" doc:"The access file: what each principal may do. Required. A reload reads the file again, so its rules change with no restart; its path changes only at a restart."`
 	Topics  map[string]Topic `json:"topics" doc:"The topics, by name. A name is 1 to 200 characters of [a-z0-9_-] and does not start with an underscore."`
 	Limits  Limits           `json:"limits" doc:"The bounds on what clients can make the relay hold."`
 
@@ -51,16 +51,16 @@ type File struct {
 // Topic is one topic's quill log. Every field is quill's own, with quill's
 // default when left out.
 type Topic struct {
-	Retention          Duration `json:"retention" doc:"Sealed segments at least this old are deleted (24h). A negative duration, as \"-1s\", keeps everything."`
-	SegmentBytes       int64    `json:"segment_bytes" doc:"The size at which a segment is sealed (8 MiB)."`
-	SegmentMaxAge      Duration `json:"segment_max_age" doc:"A quiet segment is sealed at this age, so that retention can delete it (the retention)."`
-	MaxBytes           int64    `json:"max_bytes" doc:"A cap on the topic's bytes (off). It deletes the oldest segments whatever any consumer has read."`
-	MaxRecords         int64    `json:"max_records" doc:"Keep roughly the newest N records (off). It overrides consumer protection too."`
-	MinFreeBytes       int64    `json:"min_free_bytes" doc:"A floor on the filesystem's free space (off). Below it the oldest segments are deleted, protected or not."`
-	MaxPayloadBytes    int      `json:"max_payload_bytes" doc:"The largest record, envelope included (64 MiB minus 32 bytes, 67108832, which is also the ceiling)."`
-	MaxBatchBytes      int      `json:"max_batch_bytes" doc:"The largest batch stored in one write (16 MiB)."`
-	ProtectedConsumers []string `json:"protected_consumers" doc:"Consumers created protected when the relay starts: retention by age waits for them."`
-	ConsumerTTL        Duration `json:"consumer_ttl" doc:"A protected consumer this far behind stops protecting (off)."`
+	Retention          Duration `json:"retention" doc:"Sealed segments at least this old are deleted (24h). A negative duration, as \"-1s\", keeps everything. It changes only at a restart for a topic that is already declared."`
+	SegmentBytes       int64    `json:"segment_bytes" doc:"The size at which a segment is sealed (8 MiB). It changes only at a restart for a topic that is already declared."`
+	SegmentMaxAge      Duration `json:"segment_max_age" doc:"A quiet segment is sealed at this age, so that retention can delete it (the retention). It changes only at a restart for a topic that is already declared."`
+	MaxBytes           int64    `json:"max_bytes" doc:"A cap on the topic's bytes (off). It deletes the oldest segments whatever any consumer has read. It changes only at a restart for a topic that is already declared."`
+	MaxRecords         int64    `json:"max_records" doc:"Keep roughly the newest N records (off). It overrides consumer protection too. It changes only at a restart for a topic that is already declared."`
+	MinFreeBytes       int64    `json:"min_free_bytes" doc:"A floor on the filesystem's free space (off). Below it the oldest segments are deleted, protected or not. It changes only at a restart for a topic that is already declared."`
+	MaxPayloadBytes    int      `json:"max_payload_bytes" doc:"The largest record, envelope included (64 MiB minus 32 bytes, 67108832, which is also the ceiling). It changes only at a restart for a topic that is already declared."`
+	MaxBatchBytes      int      `json:"max_batch_bytes" doc:"The largest batch stored in one write (16 MiB). It changes only at a restart for a topic that is already declared."`
+	ProtectedConsumers []string `json:"protected_consumers" doc:"Consumers created protected when the relay starts: retention by age waits for them. It changes only at a restart for a topic that is already declared."`
+	ConsumerTTL        Duration `json:"consumer_ttl" doc:"A protected consumer this far behind stops protecting (off). It changes only at a restart for a topic that is already declared."`
 }
 
 // Limits is server.Limits.
@@ -255,11 +255,13 @@ func Fields() []Field {
 // (dropped) and the time since the first of them (window). Records are written
 // until ctx ends.
 //
-// The function it returns is for the end of the program: it writes the
-// records still waiting and the dropped count not yet said, then stops the
-// goroutine, waiting no longer than timeout for that, so that a stuck output
-// does not hold the program. Without it the tail of the queue is lost when
-// the program exits. It may be called more than once.
+// The function it returns is for the end of the program: while ctx has not
+// ended it writes the records still waiting and the dropped count not yet said,
+// then stops the goroutine, waiting no longer than timeout for that, so that a
+// stuck output does not hold the program. After ctx has ended the goroutine has
+// stopped and the function writes nothing more, so it is to be called before
+// ctx is cancelled. Without it the tail of the queue is lost when the program
+// exits. It may be called more than once.
 func Async(ctx context.Context, next *slog.Logger, buffer int) (*slog.Logger, func(timeout time.Duration)) {
 	st := &asyncState{max: buffer, queue: list.New(), wake: make(chan struct{}, 1)}
 	h := &asyncHandler{next: next.Handler(), st: st}

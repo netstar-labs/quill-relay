@@ -295,7 +295,7 @@ checked when each log opens at start.
 
 | Signal | Effect |
 |---|---|
-| `SIGHUP` | Read the configuration, the access file and the key files again. Topics are added and removed; limits, access rules and the relay's keys change. A part that cannot be applied is logged and left as it was |
+| `SIGHUP` | Read the configuration, the access file and the key files again. Topics are added and removed; limits other than the four timeouts, access rules and the relay's keys change, with no restart. Changes only at a restart: `listen`, `root` and the path of `access`; the four timeouts; the log configuration of a topic already open; `stream_ttl`, `stream_idle`, `streams_per_principal`, `checkpoint_interval`, `key_grace`. A part that cannot be applied is logged and left as it was |
 | `SIGUSR1` | Log the relay's state: connections, refusals, what the last reload did to each part (access, keys, topics and limits), and each topic's head, streams and reopens. It is written at the lowest of Info, Warn and Error that `log_level` lets through, so it shows at every level |
 | `SIGTERM`, `SIGINT` | Stop: finish the requests in flight, write the checkpoints, close the logs. A stop while the logs are still opening at start ends the relay without waiting for them, and one during a reload stops that reload after the topic it is opening |
 
@@ -306,22 +306,22 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 
 | Field | Type | Meaning |
 |---|---|---|
-| `listen` | string | The address to listen on, host:port; the host may be left out (":7443"). Required; one that is not host:port is refused at start, under -check and on a reload. |
+| `listen` | string | The address to listen on, host:port; the host may be left out (":7443"). Required; one that is not host:port is refused at start, under -check and on a reload. It changes only at a restart. |
 | `root` | string | The directory that holds one quill log per topic and the relay's own state in .relay/. Required. It changes only at a restart. |
 | `key` | string | The relay's key file, made by 'quill-relay keygen'. Required. |
 | `next_key` | string | The key file the relay will use next. While it is set, the relay announces that key to its clients; see the user guide, 'Changing the relay's key'. |
-| `access` | string | The access file: what each principal may do. Required. |
+| `access` | string | The access file: what each principal may do. Required. A reload reads the file again, so its rules change with no restart; its path changes only at a restart. |
 | `topics` | object, by topic | The topics, by name. A name is 1 to 200 characters of [a-z0-9_-] and does not start with an underscore. |
-| `topics.NAME.retention` | duration | Sealed segments at least this old are deleted (24h). A negative duration, as "-1s", keeps everything. |
-| `topics.NAME.segment_bytes` | integer | The size at which a segment is sealed (8 MiB). |
-| `topics.NAME.segment_max_age` | duration | A quiet segment is sealed at this age, so that retention can delete it (the retention). |
-| `topics.NAME.max_bytes` | integer | A cap on the topic's bytes (off). It deletes the oldest segments whatever any consumer has read. |
-| `topics.NAME.max_records` | integer | Keep roughly the newest N records (off). It overrides consumer protection too. |
-| `topics.NAME.min_free_bytes` | integer | A floor on the filesystem's free space (off). Below it the oldest segments are deleted, protected or not. |
-| `topics.NAME.max_payload_bytes` | integer | The largest record, envelope included (64 MiB minus 32 bytes, 67108832, which is also the ceiling). |
-| `topics.NAME.max_batch_bytes` | integer | The largest batch stored in one write (16 MiB). |
-| `topics.NAME.protected_consumers` | list of names | Consumers created protected when the relay starts: retention by age waits for them. |
-| `topics.NAME.consumer_ttl` | duration | A protected consumer this far behind stops protecting (off). |
+| `topics.NAME.retention` | duration | Sealed segments at least this old are deleted (24h). A negative duration, as "-1s", keeps everything. It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.segment_bytes` | integer | The size at which a segment is sealed (8 MiB). It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.segment_max_age` | duration | A quiet segment is sealed at this age, so that retention can delete it (the retention). It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.max_bytes` | integer | A cap on the topic's bytes (off). It deletes the oldest segments whatever any consumer has read. It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.max_records` | integer | Keep roughly the newest N records (off). It overrides consumer protection too. It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.min_free_bytes` | integer | A floor on the filesystem's free space (off). Below it the oldest segments are deleted, protected or not. It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.max_payload_bytes` | integer | The largest record, envelope included (64 MiB minus 32 bytes, 67108832, which is also the ceiling). It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.max_batch_bytes` | integer | The largest batch stored in one write (16 MiB). It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.protected_consumers` | list of names | Consumers created protected when the relay starts: retention by age waits for them. It changes only at a restart for a topic that is already declared. |
+| `topics.NAME.consumer_ttl` | duration | A protected consumer this far behind stops protecting (off). It changes only at a restart for a topic that is already declared. |
 | `limits` | object | The bounds on what clients can make the relay hold. |
 | `limits.body_bytes` | integer | The largest request body (4 MiB). |
 | `limits.records` | integer | The most records in one request (65536). A request holds its topic's lock while it is validated and stored, for a time in proportion to its records (about 0.14 microseconds a record on the machine measured), so lower this where the principals that may append are not trusted. |

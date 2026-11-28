@@ -11,8 +11,11 @@
 // Signals:
 //
 //	SIGHUP   read the configuration, the access file and the key files again:
-//	         topics are added and removed, limits, access rules and the
-//	         relay's keys change, with no restart
+//	         topics are added and removed; limits other than the four timeouts,
+//	         access rules and the relay's keys change, with no restart; listen,
+//	         root, the access file's path, a declared topic's log configuration,
+//	         the four timeouts and the stream and key settings change only at
+//	         a restart (a reload that finds one changed says so)
 //	SIGUSR1  log the relay's state: topics, connections, refusals and what the
 //	         last reload did to each part, at the lowest of Info, Warn and
 //	         Error that log_level lets through
