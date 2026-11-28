@@ -510,6 +510,11 @@ func (s *Store) Redeem(key ID, secret Secret) (Binding, error) {
 		t := d.Tokens[at]
 		d.Tokens = slices.Delete(d.Tokens, at, at+1)
 		if t.Retires != nil { // a key is bound once, and the check above found its binding with no end
+			// Rounded down, unlike expiry's: the old key stops working at a whole
+			// second, between grace-1 and grace seconds after this redemption, and
+			// never later than the grace the operator announced. A token is the
+			// opposite case (a ttl is a promise of at least that long). Rounding up
+			// here would let a key outlive its grace by up to a second.
 			end := now.Add(s.grace).Unix()
 			for i := range d.Bindings {
 				if b := &d.Bindings[i]; b.Key == *t.Retires {

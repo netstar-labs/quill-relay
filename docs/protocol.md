@@ -410,7 +410,9 @@ A client replaces its own key. With its current key it sends `POST /v1/keys/rota
 ```
 
 It then connects with a **new key** and redeems `secret` at `POST /v1/enrol`. The relay binds the new key to
-the same principal and sets the key that asked for the rotation to expire `grace_s` seconds later. The secret
+the same principal and sets the key that asked for the rotation to expire `grace_s` seconds later: the old key stops working at a whole
+second, between one second less than the grace and the grace after the rotation is redeemed (`grace_s` is the
+grace in whole seconds). The secret
 lasts five minutes; the same key asking again replaces it, and a sibling key's rotation is left alone. A principal
 that already has eight keys, retired ones included, counting each rotation still waiting to be redeemed as one,
 gets 429 `principal_busy` until one expires.

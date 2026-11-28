@@ -351,5 +351,5 @@ duration is written as `"30s"`, `"24h"`. A field left out, or zero, takes the de
 | `stream_idle` | duration | How long a stream must be unused before a new stream may take its place in a full table (1h). It changes only at a restart. |
 | `stream_ttl` | duration | How long an unused stream is remembered (168h). A retry that arrives later is stored again. It changes only at a restart. |
 | `checkpoint_interval` | duration | The longest a topic's stream table goes without a checkpoint while it changes (10s). At least 1ms; a smaller value is refused at start and under -check. It changes only at a restart. |
-| `key_grace` | duration | How long a client's old key works after the client rotated to a new one (24h). It changes only at a restart. |
+| `key_grace` | duration | How long a client's old key works after the client rotated to a new one (24h). The old key stops working at a whole second, between the grace minus 1 s and the grace after the rotation is redeemed. It changes only at a restart. |
 | `log_level` | string | debug, info, warn or error (info). |
