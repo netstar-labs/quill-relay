@@ -29,7 +29,9 @@ const envelopeOverhead = 1 + 2 + 16 + 10 + 10
 // 1.2 to 1.3 ms on darwin and about 11 ms on the Linux hosts measured.
 // Without the wait every request behind the first waits out a flush of its own:
 // no test result changes, and ingest under many concurrent senders slows
-// several-fold (decision 75). The wait is pinned by
+// several-fold on macOS, where an fsync takes about 10 ms, and by no more than
+// the run-to-run spread on a 2-vCPU Linux virtual machine with a flush of about 1.2 ms
+// (decision 75). The wait is pinned by
 // TestTheSyncLingerLetsQueuedRequestsShareTheFlush.
 const syncLinger = time.Millisecond
 
@@ -194,7 +196,9 @@ func (t *topic) append(ctx context.Context, principal string, src netip.Addr, re
 	// clamped sleep would shorten it, and needs decision 75's measurement
 	// repeated first.
 	// Removing this wait changes no result and divides ingest throughput under
-	// many concurrent senders (decision 75);
+	// many concurrent senders on macOS, where an fsync takes about 10 ms, and
+	// changes it by no more than the run-to-run spread on a 2-vCPU Linux virtual
+	// machine with a flush of about 1.2 ms (decision 75);
 	// TestTheSyncLingerLetsQueuedRequestsShareTheFlush fails if it is removed.
 	for waited := time.Duration(0); t.arriving.Load() > 0 && waited < syncLinger; waited += syncLinger / 10 {
 		time.Sleep(syncLinger / 10)
