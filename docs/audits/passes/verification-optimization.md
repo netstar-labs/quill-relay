@@ -662,6 +662,7 @@ One entry per item, in id order: the claim, the prior record, the skeptics' verd
 - *Prior.* `stage2-owner-decisions.md` A3-13 (client heap per read answer) mentions "io.ReadAll growth" as a residual, not about speed.
 - *Skeptics.* CONFIRMED, low and PLAUSIBLE, low. Both found the lens's mechanism wrong for this toolchain: in go1.27.4 `io.ReadAll` starts at 512 bytes, then reads in chunks of 256 bytes growing 1.5x, and ends with one right-sized copy (not 1.25x and not five copies); a doubling reader was 3 to 4% faster on `BenchmarkRead` on a machine that was not quiet.
 - *Disposition.* **Held** (the fixer withdrew its change; nothing committed): the gain exists at one answer size only, and the benchmark's answer of about 280 KB lands just under a buffer-size boundary. The fixer's numbers, six interleaved runs: base 794,920 to 805,297 ns/op; variant A (`slices.Grow(b, len(b))`) 747,008 to 766,625 (-5 to -7%, disjoint), 1.93 to 1.95 MB/op; variant B (exact doubling, which bounds slack at 2x) 823,161 to 835,491 (+3 to +4%), 2.56 to 2.59 MB/op; a standalone microbenchmark by answer size (base / A / B, ns/op): 150 KB 29k / 32k / 36k; 280 KB 55 to 57k / 36k / 67k; 330 KB 56 to 59k / 85k / 68k; 600 KB 107 to 110k / 92 to 96k / 164 to 182k; 1.1 MB 172 to 185k / 197 to 203k / 270k; 3 MB 308 to 341k / 308 to 320k / 384 to 398k. A is slower than `io.ReadAll` at 330 KB and 1.1 MB and holds up to 2.26x slack; B is slower from 150 KB up. Records returned by `Read` alias the response buffer, so slack is held by any caller that keeps a record. Ledger entry L1-18.
+- *Later, 2026-11-28.* The owner took the recommended answer: **closed as not applied**, with no code commit. The claim text above is corrected here and nowhere else: in go1.27 `io.ReadAll` reads in chunks that grow 1.5x and finishes with one right-sized copy, so the lens's "1.25x growth" and "about five copies" do not hold (verified by reading `io.ReadAll` in the go1.27.4 source); the heading and the claim are as the lens wrote them. The ledger's entry L1-18 says what stays open (a `Content-Length` on a read answer, a new header, is the owner's decision and is not taken).
 
 **L1-19 K concurrent first requests on one `Client` open about K full TLS handshakes** (degradation; new; PLAUSIBLE, low; reads lens).
 - *Claim.* `client/client.go:221-223` builds the transport as a clone of `http.DefaultTransport` with no dial gate; the standard library dials once per request that finds no connection and the relay disables session tickets (`server/keys.go:252`), so each costs a full handshake; the relay refuses beyond 128 connections per address (`server/serve.go:105-125`, `server/http.go:85`).
@@ -785,6 +786,15 @@ Six items are held, each with an entry (Claim, Grounds, Disposition, the touched
 | L1-36 | the held list counts CLI output | yes: show the `-init` hint only for the verbs that take it |
 | L1-37 | usage and reference text is output | yes: add the constraints to the summaries and flag texts |
 | L1-38 | the fix edits struct tags and a Go string and regenerates the reference | yes, with the scope widened to those tags and that string |
+
+The owner took the recommended answer of all six on 2026-11-28; the ledger's entries say what was applied and where the fix departs from the text above:
+
+- 2026-11-28, L1-12: landed in `5194787` (the row of decision 75 and three comments).
+- 2026-11-28, L1-18: closed as not applied (see the note at its passage in 5.2).
+- 2026-11-28, L1-20: accepted, the relay unchanged; the request to quill for a wait-only call is not yet filed.
+- 2026-11-28, L1-36: landed in `f5506cf`.
+- 2026-11-28, L1-37: landed in `f1b3718`, with a follow-up in `5ddb057` made after the fix-skeptic's verdict and not re-verified.
+- 2026-11-28, L1-38: landed in `faa9fc9`.
 
 ### 6.3 Not applied, and not an owner decision
 
