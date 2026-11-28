@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +26,11 @@ func TestReloadAddsAndRemovesTopics(t *testing.T) {
 	k := startKeyed(t, `{"edge":{"append":["*"],"read":["*"],"consume":{"*":["*"]}}}`, nil)
 	path, _ := k.client("edge")
 	c := k.dial(path)
-	ctx := context.Background()
+	// An append the relay does not acknowledge as it was sent is sent again, for as
+	// long as its context lives: a table that holds a wrong mark would otherwise
+	// hold this test to the package's timeout, with no line to read.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	send := func(topic string, first uint64, n int) (client.Ack, error) {
 		recs := make([]client.StreamRecord, n)
 		for i := range recs {
@@ -201,6 +206,9 @@ func TestATopicRemovedWhileItsLogReopensStaysClosed(t *testing.T) {
 	cfg.Topics = append(cfg.Topics, topicNamed("other"))
 	s := start(t, cfg)
 	gate := make(chan struct{})
+	var gateOnce sync.Once
+	letGo := func() { gateOnce.Do(func() { close(gate) }) }
+	t.Cleanup(letGo) // the reopen waits for it, and so does the relay's Close
 	f.mu.Lock()
 	f.gate = gate // both topics are open: every later open waits
 	f.mu.Unlock()
@@ -213,7 +221,7 @@ func TestATopicRemovedWhileItsLogReopensStaysClosed(t *testing.T) {
 	if err := s.Reload([]Topic{topicNamed("other")}, Limits{}); err != nil {
 		t.Fatal(err)
 	}
-	close(gate) // the reopen goes on, and must give its log up
+	letGo() // the reopen goes on, and must give its log up
 	dir := filepath.Join(cfg.Root, testTopic)
 	// Only once the reopen has its log is there anything for it to give up.
 	waitFor(t, "the reopen to open the log", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.done == 3 })
@@ -246,19 +254,37 @@ func TestAReloadInFlightDuringCloseLeavesNoLogOpen(t *testing.T) {
 		return openQuill(c)
 	}
 	s := start(t, cfg)
+	var releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(letGo) // the Reload waits for it, and so does the relay's Close
+	const within = 10 * time.Second
 	reloaded := make(chan error, 1)
 	go func() { reloaded <- s.Reload([]Topic{topicNamed(testTopic), topicNamed("b")}, Limits{}) }()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(within):
+		t.Fatalf("the Reload did not begin to open topic b's log within %v", within)
+	}
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close() }()
 	// Close has begun once it has set closed; the Reload is still opening b's log.
 	waitFor(t, "Close to begin", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.closed })
-	close(release)
-	if err := <-reloaded; err != nil {
-		t.Fatalf("Reload: %v", err)
+	letGo()
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+	case <-time.After(within):
+		t.Fatalf("the Reload did not return within %v of the log being let go", within)
 	}
-	if err := <-closed; err != nil {
-		t.Fatalf("Close: %v", err)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(within):
+		t.Fatalf("Close did not return within %v of the Reload", within)
 	}
 	l, err := quill.Open(quill.Config{Dir: filepath.Join(cfg.Root, "b"), Retention: -1})
 	if err != nil {
@@ -285,7 +311,11 @@ func TestTheConsumersAPrincipalIsShown(t *testing.T) {
 	for i := range recs {
 		recs[i].Payload = payloadFor(sid(1), uint64(i+1))
 	}
-	if _, err := root.Stream(testTopic, sid(1)).Append(context.Background(), 1, recs); err != nil {
+	// As in TestReloadAddsAndRemovesTopics, an append the relay does not acknowledge
+	// as sent is sent again while its context lives.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := root.Stream(testTopic, sid(1)).Append(ctx, 1, recs); err != nil {
 		t.Fatal(err)
 	}
 	take := func(c *client.Client, name string, protect quill.Protect, commit uint64) *client.Consumer {

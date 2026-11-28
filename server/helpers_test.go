@@ -78,6 +78,27 @@ func start(t testing.TB, cfg Config) *Server {
 	return s
 }
 
+// closeWithin registers a cleanup that closes the relay and waits within d for
+// it. Cleanups run last in, first out: call it right after start, and the
+// cleanup it registers runs before start's own, whose Close then finds the
+// relay closed. Close waits for every request the relay has admitted, and a
+// request of the test that never returns (the topic's lock held for good by a
+// regression, a log sink that is never let go) would hold the package to its
+// timeout with the assertion that caught it unprinted. Here that is one more
+// failure line, and the Close is left to its goroutine.
+func closeWithin(t testing.TB, s *Server, d time.Duration) {
+	t.Helper()
+	t.Cleanup(func() {
+		closed := make(chan struct{})
+		go func() { s.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(d):
+			t.Errorf("the relay was not closed within %v: a request of this test never returned", d)
+		}
+	})
+}
+
 // noAddr is the source of an append that did not come over a connection.
 var noAddr netip.Addr
 

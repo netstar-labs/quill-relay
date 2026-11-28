@@ -36,6 +36,10 @@ func TestAStalledLogSinkDoesNotStopTheTopic(t *testing.T) {
 	cfg.now = clock.Now
 	cfg.Logger = slog.New(sink)
 	s := start(t, cfg)
+	closeWithin(t, s, 10*time.Second)
+	// The appends carry a context that a cleanup cancels before the relay's Close.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	var releaseOnce sync.Once
 	releaseSink := func() { releaseOnce.Do(func() { close(sink.release) }) }
 	defer releaseSink()
@@ -44,7 +48,7 @@ func TestAStalledLogSinkDoesNotStopTheTopic(t *testing.T) {
 	clock.Advance(60 * 60)
 	evicting := make(chan error, 1)
 	go func() {
-		_, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(2), 1, 1))
+		_, err := s.append(ctx, "edge", noAddr, testTopic, request(t, sid(2), 1, 1))
 		evicting <- err
 	}()
 	select {
@@ -55,7 +59,7 @@ func TestAStalledLogSinkDoesNotStopTheTopic(t *testing.T) {
 
 	others := make(chan error, 1)
 	go func() {
-		_, err := s.append(context.Background(), "other", noAddr, testTopic, request(t, sid(3), 1, 1))
+		_, err := s.append(ctx, "other", noAddr, testTopic, request(t, sid(3), 1, 1))
 		s.Stat()
 		others <- err
 	}()
@@ -68,7 +72,12 @@ func TestAStalledLogSinkDoesNotStopTheTopic(t *testing.T) {
 		t.Fatal("another principal's append or Stat is blocked while the log sink is stalled")
 	}
 	releaseSink()
-	if err := <-evicting; err != nil {
-		t.Fatalf("the evicting append: %v", err)
+	select {
+	case err := <-evicting:
+		if err != nil {
+			t.Fatalf("the evicting append: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the evicting append was not answered once the log sink was let go")
 	}
 }

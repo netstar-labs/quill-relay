@@ -46,9 +46,26 @@ type answer struct {
 	ack    wire.Ack       // decoded when it is
 }
 
+// callTimeout is how long a test waits for the relay's answer to a request that
+// it expects to be answered, whatever its outcome. A request that gets none in
+// that time fails the test where it was made, with what was sent, instead of
+// holding the package to its timeout with no line to read. It is long next to
+// any answer, and no wait a test makes is cut to it: the reads that wait for
+// a record are answered when the relay closes or when the wait ends, both well
+// inside it. A request that must be answered at once is made with a shorter bound.
+const callTimeout = 60 * time.Second
+
 func do(t testing.TB, ts *httptest.Server, method, path, principal string, body io.Reader) answer {
 	t.Helper()
-	req, err := http.NewRequest(method, ts.URL+path, body)
+	return doWithin(t, ts, callTimeout, method, path, principal, body)
+}
+
+// doWithin is do with the time the answer may take.
+func doWithin(t testing.TB, ts *httptest.Server, within time.Duration, method, path, principal string, body io.Reader) answer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, ts.URL+path, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,11 +74,15 @@ func do(t testing.TB, ts *httptest.Server, method, path, principal string, body 
 	}
 	resp, err := ts.Client().Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		t.Fatalf("%s %s: no answer within %v: %v", method, path, within, err)
 	}
 	defer resp.Body.Close()
 	a := answer{status: resp.StatusCode, header: resp.Header}
-	a.body, _ = io.ReadAll(resp.Body)
+	var rerr error
+	a.body, rerr = io.ReadAll(resp.Body)
+	if rerr != nil && ctx.Err() != nil {
+		t.Fatalf("%s %s: the answer was not complete within %v: %v", method, path, within, rerr)
+	}
 	if a.status == http.StatusOK {
 		if a.ack, err = wire.DecodeAck(a.body); err != nil {
 			t.Fatalf("%s %s: a 200 whose body is not an ack: %v", method, path, err)
@@ -90,6 +111,12 @@ func encoded(id envelope.StreamID, first uint64, n int) []byte {
 func post(t testing.TB, ts *httptest.Server, principal string, body []byte) answer {
 	t.Helper()
 	return do(t, ts, http.MethodPost, appendPath(testTopic), principal, bytes.NewReader(body))
+}
+
+// postWithin is post for an append that must be answered, or refused, within a time.
+func postWithin(t testing.TB, ts *httptest.Server, within time.Duration, principal string, body []byte) answer {
+	t.Helper()
+	return doWithin(t, ts, within, http.MethodPost, appendPath(testTopic), principal, bytes.NewReader(body))
 }
 
 // denyTopic allows everything except one topic for one principal.
@@ -287,22 +314,41 @@ func TestConcurrencyBounds(t *testing.T) {
 	}
 	s := start(t, cfg)
 	ts := serveHandler(t, s)
+	// Every request held in the log is let go before the test server closes, which
+	// waits for them, whatever became of the test.
+	t.Cleanup(func() {
+		select {
+		case <-held.release:
+		default:
+			close(held.release)
+		}
+	})
+	const within = 5 * time.Second
 	results := make(chan answer, 8)
 	inflight := func(principal string, id byte) {
 		go func() { results <- post(t, ts, principal, encoded(sid(id), 1, 1)) }()
-		<-held.entered
+		select {
+		case <-held.entered:
+		case <-time.After(within):
+			t.Fatalf("the request of %s was not admitted and held in the log within %v: a bound is tighter than its limit", principal, within)
+		}
 	}
 	inflight("edge", 1)
 	inflight("edge", 2)
-	want{429, wire.CodePrincipalBusy, ""}.check(t, "429 a third request of one principal", post(t, ts, "edge", encoded(sid(3), 1, 1)))
+	want{429, wire.CodePrincipalBusy, ""}.check(t, "429 a third request of one principal", postWithin(t, ts, within, "edge", encoded(sid(3), 1, 1)))
 	inflight("web", 1) // another principal still gets in
-	want{503, wire.CodeBusy, "1"}.check(t, "503 a fourth request overall", post(t, ts, "other", encoded(sid(1), 1, 1)))
+	want{503, wire.CodeBusy, "1"}.check(t, "503 a fourth request overall", postWithin(t, ts, within, "other", encoded(sid(1), 1, 1)))
 	// A refused request holds nothing: the same answers again.
-	want{429, wire.CodePrincipalBusy, ""}.check(t, "429 again", post(t, ts, "edge", encoded(sid(3), 1, 1)))
+	want{429, wire.CodePrincipalBusy, ""}.check(t, "429 again", postWithin(t, ts, within, "edge", encoded(sid(3), 1, 1)))
 	close(held.release)
 	for range 3 {
-		if a := <-results; a.status != 200 {
-			t.Errorf("a held request finished with %d", a.status)
+		select {
+		case a := <-results:
+			if a.status != 200 {
+				t.Errorf("a held request finished with %d", a.status)
+			}
+		case <-time.After(within):
+			t.Fatalf("a held request was not answered within %v of being let go", within)
 		}
 	}
 	// The slots are free again, for everyone.

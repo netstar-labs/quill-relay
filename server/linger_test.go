@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/netstar-labs/quill"
 )
@@ -49,21 +50,43 @@ func TestTheSyncLingerLetsQueuedRequestsShareTheFlush(t *testing.T) {
 		return spy, err
 	}
 	s := start(t, cfg)
+	closeWithin(t, s, 10*time.Second)
+	// The appends carry a context that a cleanup cancels before the relay's Close.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	tp := s.topic(testTopic)
 
-	// Queue every request behind the topic's lock, then let them go together.
+	// Queue every request behind the topic's lock, then let them go together. The
+	// lock is given back whatever becomes of the test: the requests wait for it,
+	// and the relay's Close, which runs after the test, waits for them.
 	tp.mu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			tp.mu.Unlock()
+		}
+	}
+	t.Cleanup(unlock)
 	var wg sync.WaitGroup
 	for i := range senders {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			mustAppend(t, s, fmt.Sprintf("edge%d", i), sid(byte(i)), 1, 1)
+			if _, err := s.append(ctx, fmt.Sprintf("edge%d", i), noAddr, testTopic, request(t, sid(byte(i)), 1, 1)); err != nil {
+				t.Errorf("append %d: %v", i, err)
+			}
 		}()
 	}
 	waitFor(t, "every request to queue for the topic", func() bool { return tp.arriving.Load() == senders })
-	tp.mu.Unlock()
-	wg.Wait()
+	unlock()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%d requests that were queued behind the topic's lock were not all answered within 10 s of its release", senders)
+	}
 
 	if got := spy.atFirst.Load(); got < senders/2 {
 		t.Fatalf("the first Sync found %d of %d queued requests appended, want at least %d: "+

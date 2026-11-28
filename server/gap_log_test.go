@@ -127,6 +127,10 @@ func TestAStalledLogSinkDoesNotStopTheTopicAtAGap(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Logger = slog.New(sink)
 	s := start(t, cfg)
+	closeWithin(t, s, 10*time.Second)
+	// The appends carry a context that a cleanup cancels before the relay's Close.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	var releaseOnce sync.Once
 	releaseSink := func() { releaseOnce.Do(func() { close(sink.release) }) }
 	defer releaseSink()
@@ -134,7 +138,7 @@ func TestAStalledLogSinkDoesNotStopTheTopicAtAGap(t *testing.T) {
 	mustAppend(t, s, "edge", sid(1), 1, 1)
 	gapping := make(chan error, 1)
 	go func() {
-		_, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 10, 1))
+		_, err := s.append(ctx, "edge", noAddr, testTopic, request(t, sid(1), 10, 1))
 		gapping <- err
 	}()
 	select {
@@ -144,7 +148,7 @@ func TestAStalledLogSinkDoesNotStopTheTopicAtAGap(t *testing.T) {
 	}
 	others := make(chan error, 1)
 	go func() {
-		_, err := s.append(context.Background(), "other", noAddr, testTopic, request(t, sid(3), 1, 1))
+		_, err := s.append(ctx, "other", noAddr, testTopic, request(t, sid(3), 1, 1))
 		s.Stat()
 		others <- err
 	}()
@@ -157,7 +161,12 @@ func TestAStalledLogSinkDoesNotStopTheTopicAtAGap(t *testing.T) {
 		t.Fatal("another principal's append or Stat is blocked while the log sink is stalled")
 	}
 	releaseSink()
-	if err := <-gapping; err != nil {
-		t.Fatalf("the gapping append: %v", err)
+	select {
+	case err := <-gapping:
+		if err != nil {
+			t.Fatalf("the gapping append: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the gapping append was not answered once the log sink was let go")
 	}
 }

@@ -26,7 +26,14 @@ import (
 )
 
 // rawCall makes any request, with an optional lease token, and returns the raw answer.
+// It fails the test if no answer comes within callTimeout.
 func rawCall(t testing.TB, ts *httptest.Server, method, path, principal, lease string, body any) (int, http.Header, []byte) {
+	t.Helper()
+	return rawCallWithin(t, ts, callTimeout, method, path, principal, lease, body)
+}
+
+// rawCallWithin is rawCall with the time the answer may take.
+func rawCallWithin(t testing.TB, ts *httptest.Server, within time.Duration, method, path, principal, lease string, body any) (int, http.Header, []byte) {
 	t.Helper()
 	var rd io.Reader
 	switch b := body.(type) {
@@ -38,7 +45,9 @@ func rawCall(t testing.TB, ts *httptest.Server, method, path, principal, lease s
 	default:
 		rd = bytes.NewReader(wire.EncodeControl(b))
 	}
-	req, err := http.NewRequest(method, ts.URL+path, rd)
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, ts.URL+path, rd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,10 +57,13 @@ func rawCall(t testing.TB, ts *httptest.Server, method, path, principal, lease s
 	}
 	resp, err := ts.Client().Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		t.Fatalf("%s %s: no answer within %v: %v", method, path, within, err)
 	}
 	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
+	out, rerr := io.ReadAll(resp.Body)
+	if rerr != nil && ctx.Err() != nil {
+		t.Fatalf("%s %s: the answer was not complete within %v: %v", method, path, within, rerr)
+	}
 	return resp.StatusCode, resp.Header, out
 }
 
@@ -83,7 +95,13 @@ func refused(t testing.TB, ts *httptest.Server, method, path, principal, lease s
 // frames reads records and returns the central sequences and the decoded envelopes.
 func frames(t testing.TB, ts *httptest.Server, path, principal, lease string) (seqs []uint64, envs []envelope.Envelope) {
 	t.Helper()
-	status, h, out := rawCall(t, ts, "GET", path, principal, lease, nil)
+	return framesWithin(t, ts, callTimeout, path, principal, lease)
+}
+
+// framesWithin is frames with the time the answer may take.
+func framesWithin(t testing.TB, ts *httptest.Server, within time.Duration, path, principal, lease string) (seqs []uint64, envs []envelope.Envelope) {
+	t.Helper()
+	status, h, out := rawCallWithin(t, ts, within, "GET", path, principal, lease, nil)
 	if status != 200 || h.Get("Content-Type") != "application/octet-stream" {
 		t.Fatalf("GET %s: %d %s", path, status, out)
 	}
@@ -241,7 +259,10 @@ func TestReadBounds(t *testing.T) {
 	// each would be read as no wait at all and answered at once.
 	for _, wait := range []string{"600000", "18446744073709551615", "9223372036854775808", "18014398509481984"} {
 		begun := time.Now()
-		if seqs, _ := frames(t, ts, base+"/records?from=21&wait="+wait, "reader", ""); len(seqs) != 0 {
+		// The answer is due when the limit of 300 ms ends the wait, whatever the wait asked for: a
+		// bound that stops cutting it would leave the read waiting for minutes, and the test would
+		// be held to its package timeout with nothing to read.
+		if seqs, _ := framesWithin(t, ts, 5*time.Second, base+"/records?from=21&wait="+wait, "reader", ""); len(seqs) != 0 {
 			t.Fatalf("a wait of %s ms at the head returned %v", wait, seqs)
 		}
 		if took := time.Since(begun); took < 250*time.Millisecond || took > 5*time.Second {
@@ -623,7 +644,9 @@ func TestAWokenReadIsBuiltUpToBothBounds(t *testing.T) {
 func background(ts *httptest.Server, path, principal string) <-chan []byte {
 	out := make(chan []byte, 1)
 	go func() {
-		req, _ := http.NewRequest("GET", ts.URL+path, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+path, nil)
 		req.Header.Set("Test-Principal", principal)
 		resp, err := ts.Client().Do(req)
 		if err != nil {
