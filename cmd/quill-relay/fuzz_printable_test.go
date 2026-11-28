@@ -9,18 +9,18 @@ import (
 
 // T2: printable and printableLines write text a relay chose, which is never to be
 // trusted with the operator's terminal. Whatever the bytes, the output is UTF-8
-// that holds no control character, no format character and no line or paragraph
-// separator (the three of which a terminal acts on, or an operator misreads), and
+// that holds no control character, no format character, no line or paragraph
+// separator (the three of which a terminal acts on, or an operator misreads) and
+// no invisible character (see invisible, the rule the record printer uses), and
 // printing it again changes nothing. printableLines keeps every newline and is
 // printable on each line; printable itself writes a newline as an escape.
-//
-// The assertion that no invisible character is written as it is waits for the L2-45 fix.
 func FuzzPrintable(f *testing.F) {
 	for _, s := range []string{
 		"", "events-2_x", "café über", "日本語", "a\ufffdb", "a\u00a0b",
 		"a\x1b[2Jb", "a\nb", "a\tb", "a\x7fb", "a\xffb", "a\xc0b", "a\xe6\x97",
 		"a\u0085b", "a\u2028b", "a\u2029b", "a\u202eb", "a\u200bb", `a\x1bb`, `\`,
 		"one\ntwo\x1b\n\nthree", "\n", "\n\n", "a\r\nb", "\U0001f600", "\U000e0001",
+		"a\ufe0fb", "a\u2800b", "a\u3164b", "a\u034fb", "a\U000e0100b", "\u3164\nx\u2800",
 	} {
 		f.Add(s)
 	}
@@ -53,8 +53,8 @@ func FuzzPrintable(f *testing.F) {
 }
 
 // unsafeRune says what is wrong with s, or "" if it is valid UTF-8 with no
-// control character, format character or line or paragraph separator, other than
-// newlines when newlines is true.
+// control character, format character, line or paragraph separator or invisible
+// character, other than newlines when newlines is true.
 func unsafeRune(s string, newlines bool) string {
 	if !utf8.ValidString(s) {
 		return "not valid UTF-8"
@@ -66,6 +66,8 @@ func unsafeRune(s string, newlines bool) string {
 			return "a control character is written as it is"
 		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Zl, r), unicode.Is(unicode.Zp, r):
 			return "a format character or separator is written as it is"
+		case invisible(r):
+			return "an invisible character is written as it is"
 		}
 	}
 	return ""

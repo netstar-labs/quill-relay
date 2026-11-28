@@ -120,6 +120,12 @@ func TestPrintableChangesNothingAPrinterWouldShow(t *testing.T) {
 		{"a right-to-left override", "a\u202eb", `a\u202eb`},
 		{"a zero-width space", "a\u200bb", `a\u200bb`},
 		{"a literal backslash", `a\x1bb`, `a\x1bb`},
+		{"an emoji variation selector", "a\ufe0fb", `a\ufe0fb`},
+		{"a braille blank", "a\u2800b", `a\u2800b`},
+		{"a Hangul filler", "a\u3164b", `a\u3164b`},
+		{"a combining grapheme joiner", "a\u034fb", `a\u034fb`},
+		{"a variation selector of the supplement", "a\U000e0100b", `a\U000e0100b`},
+		{"an emoji with no variation selector", "a\U0001f600b", "a\U0001f600b"},
 	} {
 		if got := printable(tc.in); got != tc.want {
 			t.Errorf("%s: printable(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
@@ -127,6 +133,9 @@ func TestPrintableChangesNothingAPrinterWouldShow(t *testing.T) {
 	}
 	if got, want := printableLines("one\ntwo\x1b\n\nthree"), "one\ntwo\\x1b\n\nthree"; got != want {
 		t.Errorf("printableLines = %q, want %q", got, want)
+	}
+	if got, want := printableLines("one\u3164\ntwo"), "one\\u3164\ntwo"; got != want {
+		t.Errorf("printableLines(a filler) = %q, want %q", got, want)
 	}
 	if got := printableLines("a\tb"); got != `a\tb` {
 		t.Errorf("printableLines(tab) = %q", got)

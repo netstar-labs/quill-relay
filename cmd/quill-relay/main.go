@@ -193,12 +193,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 // printable is s as it may be written to a terminal when a relay chose it: a
 // topic or consumer name, the principal enrol reports, the code and text of a
 // refusal. Every character that strconv.IsGraphic rejects (controls, DEL, format
-// characters such as U+202E, line and paragraph separators) is written as a Go
-// escape, and so is each byte that is not UTF-8, so that a relay cannot send the
-// operator's terminal a command. Printable text, non-ASCII included, is kept, and
-// a string with nothing to escape is returned as it is.
+// characters such as U+202E, line and paragraph separators) and every character
+// that draws nothing (see invisible, the rule the record printer uses) is written
+// as a Go escape, and so is each byte that is not UTF-8, so that a relay cannot
+// send the operator's terminal a command or hide bytes in a name. Other printable
+// text, non-ASCII included, is kept, and a string with nothing to escape is
+// returned as it is.
 func printable(s string) string {
-	if strings.IndexFunc(s, func(r rune) bool { return r == utf8.RuneError || !strconv.IsGraphic(r) }) < 0 {
+	if strings.IndexFunc(s, func(r rune) bool { return r == utf8.RuneError || unprintable(r) }) < 0 {
 		return s
 	}
 	var b strings.Builder
@@ -207,7 +209,7 @@ func printable(s string) string {
 		switch {
 		case r == utf8.RuneError && n == 1:
 			fmt.Fprintf(&b, `\x%02x`, s[i])
-		case !strconv.IsGraphic(r):
+		case unprintable(r):
 			q := strconv.QuoteRuneToASCII(r)
 			b.WriteString(q[1 : len(q)-1])
 		default:
@@ -217,6 +219,10 @@ func printable(s string) string {
 	}
 	return b.String()
 }
+
+// unprintable reports whether printable writes r as an escape: strconv does not
+// call it graphic, or it is invisible.
+func unprintable(r rune) bool { return !strconv.IsGraphic(r) || invisible(r) }
 
 // printableLines is printable for text of several lines, an error built with
 // errors.Join: the newlines between the lines stay, so that a refusal that is
@@ -972,7 +978,7 @@ arguments are wrong; `+"`quill-ship run`"+` exits 3 for an edge log that was res
 	fmt.Fprint(w, `A record is printed as its central sequence, the time the relay stored it, its principal, the first eight
 digits of its stream ID with its stream sequence, and its payload, quoted, with a character that draws nothing (a variation selector, a filler, a blank braille cell) and every combining mark after the eighth in a row written as a backslash-u escape; a payload that is not UTF-8 is
 `+"`b64:`"+` and base64. With `+"`-json`"+` it is one object per line, in ASCII, with the fields `+"`seq`, `at`, `time`, `len`,\n`principal`, `stream`, `stream_seq`, `source_at`"+` and exactly one of `+"`payload` and `payload_b64`"+`.
-What else a relay says that a command prints (topic and consumer names, the principal that `+"`enrol`"+` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, and bytes that are not UTF-8 as `+"`\\x`"+` and `+"`\\u`"+` escapes: a relay cannot send the operator's terminal a command.
+What else a relay says that a command prints (topic and consumer names, the principal that `+"`enrol`"+` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, characters that draw nothing, and bytes that are not UTF-8 as `+"`\\x`"+` and `+"`\\u`"+` escapes: a relay cannot send the operator's terminal a command.
 
 ## quill-ship
 
