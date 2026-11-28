@@ -1101,8 +1101,9 @@ func rotate(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, s
 // openStore opens the bindings of the relay whose root is root. The root must
 // be there, and the relay must have made its state directory in it: a mistyped
 // root that exists, such as the parent of the real one, must not become a
-// second set of bindings that no relay reads.
-func openStore(root string, create bool) (*keys.Store, error) {
+// second set of bindings that no relay reads. canInit is true for the verbs that
+// take -init (issue and bind), and only their message offers it.
+func openStore(root string, create, canInit bool) (*keys.Store, error) {
 	if root == "" {
 		return nil, errUsage
 	}
@@ -1111,7 +1112,11 @@ func openStore(root string, create bool) (*keys.Store, error) {
 	}
 	state := filepath.Join(root, keys.StateDir)
 	if fi, err := os.Stat(state); (err != nil || !fi.IsDir()) && !create {
-		return nil, fmt.Errorf("-root: %s is not a relay's root: no %s inside; has the relay started? (-init makes it, to enrol keys before the relay's first start)", root, keys.StateDir)
+		msg := fmt.Sprintf("-root: %s is not a relay's root: no %s inside; has the relay started?", root, keys.StateDir)
+		if canInit {
+			msg += " (-init makes it, to enrol keys before the relay's first start)"
+		}
+		return nil, errors.New(msg)
 	}
 	return keys.OpenStore(state, 0, nil)
 }
@@ -1147,7 +1152,7 @@ func issue(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdo
 	if relay.Relay != "" || len(relay.Pins) > 0 {
 		return fmt.Errorf("-key: %s is a client's key file, not the relay's: the relay's is the one its configuration names as \"key\"", *key)
 	}
-	store, err := openStore(*root, *create)
+	store, err := openStore(*root, *create, true)
 	if err != nil {
 		return err
 	}
@@ -1172,7 +1177,7 @@ func bind(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	if err != nil {
 		return err
 	}
-	store, err := openStore(*root, *create)
+	store, err := openStore(*root, *create, true)
 	if err != nil {
 		return err
 	}
@@ -1189,7 +1194,7 @@ func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 	if err := parse(fs, args, 1); err != nil {
 		return usageOr(err)
 	}
-	store, err := openStore(*root, false)
+	store, err := openStore(*root, false, false)
 	if err != nil {
 		return err
 	}
@@ -1211,7 +1216,7 @@ func list(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdou
 	if err := parse(fs, args, 0); err != nil {
 		return usageOr(err)
 	}
-	store, err := openStore(*root, false)
+	store, err := openStore(*root, false, false)
 	if err != nil {
 		return err
 	}

@@ -202,15 +202,24 @@ func TestAnExistingDirectoryThatIsNotARelaysRootIsRefused(t *testing.T) {
 	if err := os.Mkdir(wrong, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, args := range map[string][]string{
-		"bind":   {"enrol", "bind", "-root", wrong, "-principal", "edge", id.String()},
-		"issue":  {"enrol", "issue", "-root", wrong, "-key", relay.KeyFile, "-addr", "127.0.0.1:1", "-principal", "edge"},
-		"list":   {"enrol", "list", "-root", wrong},
-		"revoke": {"enrol", "revoke", "-root", wrong, "edge"},
+	// Only issue and bind take -init, so only their message offers it: a hint to run a
+	// flag the verb then refuses (list and revoke only read or edit a state directory) is
+	// worse than none.
+	for name, c := range map[string]struct {
+		args       []string
+		offersInit bool
+	}{
+		"bind":   {[]string{"enrol", "bind", "-root", wrong, "-principal", "edge", id.String()}, true},
+		"issue":  {[]string{"enrol", "issue", "-root", wrong, "-key", relay.KeyFile, "-addr", "127.0.0.1:1", "-principal", "edge"}, true},
+		"list":   {[]string{"enrol", "list", "-root", wrong}, false},
+		"revoke": {[]string{"enrol", "revoke", "-root", wrong, "edge"}, false},
 	} {
-		exit, out, stderr := cmd(t, "", args...)
+		exit, out, stderr := cmd(t, "", c.args...)
 		if exit != exitError || out != "" || !strings.Contains(stderr, "not a relay's root: no .relay inside; has the relay started?") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", name, exit, out, stderr)
+		}
+		if got := strings.Contains(stderr, "-init"); got != c.offersInit {
+			t.Errorf("%s: the message mentions -init is %v, want %v: %q", name, got, c.offersInit, stderr)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(wrong, keys.StateDir)); !errors.Is(err, os.ErrNotExist) {
