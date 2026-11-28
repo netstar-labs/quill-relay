@@ -372,6 +372,56 @@ func TestTheTLSConfigurationInvariants(t *testing.T) {
 	}
 }
 
+var (
+	appendBody = encoded(sid(1), 1, 1)
+	streamHex  = fmt.Sprintf("%x", sid(1))
+)
+
+// accessRoutes is every route that names a topic, as a request that reaches its
+// handler, with the principals of TestAccessRulesPerOperation that the access
+// file in that test allows it. A route registered in http.go is to be added
+// here: the access rules and the order of the Authorizer and the topic lookup
+// (TestTheAuthorizerIsAskedBeforeTheTopicIsLookedUp) are both held to this list,
+// and TestEveryRouteThatNamesATopicIsInAccessRoutes fails for a route that is
+// missing from it.
+var accessRoutes = []struct {
+	method, path string
+	body         any
+	allowed      string
+}{
+	{"POST", base + "/append", appendBody, "writer fixer root"},
+	{"GET", base + "/streams", nil, "writer fixer root"},
+	{"GET", base + "/records?from=1", nil, "reader worker keeper root"},
+	{"GET", base + "/records?from=1&consumer=billing", nil, "worker keeper root"}, // refused for the lease, not the rules
+	{"GET", base + "/head", nil, "reader worker keeper root"},
+	{"GET", base + "/stat", nil, "reader worker keeper root"},
+	{"GET", base + "/offset?time=0", nil, "reader worker keeper root"},
+	{"GET", base + "/consumers", nil, "reader worker keeper root"},
+	{"POST", base + "/streams/" + streamHex + "/reset", wire.ResetRequest{To: new(uint64(0)), Reason: "test"}, "fixer root"},
+	{"POST", base + "/consumers/billing", wire.RegisterRequest{}, "worker keeper root"},
+	{"POST", base + "/consumers/billing", wire.RegisterRequest{Protect: true}, "keeper root"},
+	{"POST", base + "/consumers/job-7", wire.RegisterRequest{}, "worker keeper root"},
+	{"POST", base + "/consumers/job", wire.RegisterRequest{}, "keeper root"},
+	{"POST", base + "/consumers/other", wire.RegisterRequest{}, "keeper root"},
+	{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{}, "worker keeper root"},
+	{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{Protect: wire.ProtectOn}, "keeper root"},
+	{"POST", base + "/consumers/other/lease", wire.LeaseRequest{}, "keeper root"},
+	{"PUT", base + "/consumers/billing/offset", wire.CommitRequest{Next: u64(1)}, "worker keeper root"},
+	{"DELETE", base + "/consumers/billing", nil, "worker keeper root"},
+	// A topic that does not exist is forbidden like one that does, to all but
+	// a principal allowed every topic, who is told it is not there.
+	{"GET", "/v1/topics/nosuch/head", nil, "root"},
+	{"POST", "/v1/topics/nosuch/append", appendBody, "root"},
+	// The rules are asked before the topic is looked up on the consumer
+	// routes too, or a principal with no rights could tell which topics exist.
+	{"PUT", "/v1/topics/nosuch/consumers/billing/offset", wire.CommitRequest{Next: u64(1)}, "root"},
+	{"POST", "/v1/topics/nosuch/consumers/billing", wire.RegisterRequest{}, "root"},
+	{"DELETE", "/v1/topics/nosuch/consumers/billing", nil, "root"},
+	// And before a commit's body is read: a body that is not a control
+	// message is 400 to a principal the rules allow, 403 to any other.
+	{"PUT", base + "/consumers/billing/offset", "not a control message", "worker keeper root"},
+}
+
 // T23: who may do what, operation by operation, through the relay as served.
 // Each route is tried by every principal; it must be 403 for exactly those
 // the access file does not allow, and 401 for a key that is not enrolled.
@@ -395,44 +445,7 @@ func TestAccessRulesPerOperation(t *testing.T) {
 		path, _ := k.client(p) // "absent" is enrolled and has no entry in the access file
 		clients[p] = k.http(certOf(t, path), true)
 	}
-	appendBody := encoded(sid(1), 1, 1)
-	stream := fmt.Sprintf("%x", sid(1))
-	for _, route := range []struct {
-		method, path string
-		body         any
-		allowed      string
-	}{
-		{"POST", base + "/append", appendBody, "writer fixer root"},
-		{"GET", base + "/streams", nil, "writer fixer root"},
-		{"GET", base + "/records?from=1", nil, "reader worker keeper root"},
-		{"GET", base + "/records?from=1&consumer=billing", nil, "worker keeper root"}, // refused for the lease, not the rules
-		{"GET", base + "/head", nil, "reader worker keeper root"},
-		{"GET", base + "/stat", nil, "reader worker keeper root"},
-		{"GET", base + "/offset?time=0", nil, "reader worker keeper root"},
-		{"POST", base + "/streams/" + stream + "/reset", wire.ResetRequest{To: new(uint64(0)), Reason: "test"}, "fixer root"},
-		{"POST", base + "/consumers/billing", wire.RegisterRequest{}, "worker keeper root"},
-		{"POST", base + "/consumers/billing", wire.RegisterRequest{Protect: true}, "keeper root"},
-		{"POST", base + "/consumers/job-7", wire.RegisterRequest{}, "worker keeper root"},
-		{"POST", base + "/consumers/job", wire.RegisterRequest{}, "keeper root"},
-		{"POST", base + "/consumers/other", wire.RegisterRequest{}, "keeper root"},
-		{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{}, "worker keeper root"},
-		{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{Protect: wire.ProtectOn}, "keeper root"},
-		{"POST", base + "/consumers/other/lease", wire.LeaseRequest{}, "keeper root"},
-		{"PUT", base + "/consumers/billing/offset", wire.CommitRequest{Next: u64(1)}, "worker keeper root"},
-		{"DELETE", base + "/consumers/billing", nil, "worker keeper root"},
-		// A topic that does not exist is forbidden like one that does, to all but
-		// a principal allowed every topic, who is told it is not there.
-		{"GET", "/v1/topics/nosuch/head", nil, "root"},
-		{"POST", "/v1/topics/nosuch/append", appendBody, "root"},
-		// The rules are asked before the topic is looked up on the consumer
-		// routes too, or a principal with no rights could tell which topics exist.
-		{"PUT", "/v1/topics/nosuch/consumers/billing/offset", wire.CommitRequest{Next: u64(1)}, "root"},
-		{"POST", "/v1/topics/nosuch/consumers/billing", wire.RegisterRequest{}, "root"},
-		{"DELETE", "/v1/topics/nosuch/consumers/billing", nil, "root"},
-		// And before a commit's body is read: a body that is not a control
-		// message is 400 to a principal the rules allow, 403 to any other.
-		{"PUT", base + "/consumers/billing/offset", "not a control message", "worker keeper root"},
-	} {
+	for _, route := range accessRoutes {
 		for _, p := range principals {
 			status, _, body := k.call(clients[p], route.method, route.path, route.body)
 			allowed := slices.Contains(strings.Fields(route.allowed), p)

@@ -36,13 +36,19 @@ func TestImplicitSequencesAndTheirCeiling(t *testing.T) {
 	if len(seqs) != 3 || seqs[0] != MaxStreamSeq-2 || seqs[1] != MaxStreamSeq-1 || seqs[2] != MaxStreamSeq {
 		t.Errorf("sequences %v", seqs)
 	}
+	// A request that starts at the largest sequence holds one record: the
+	// sequence itself is a stream sequence, only the one after it is not.
+	if q, err := DecodeAppendRequest(request(MaxStreamSeq, 1, 1)); err != nil || q.First != MaxStreamSeq {
+		t.Errorf("a request of one record at exactly the largest sequence: first %d, %v", q.First, err)
+	}
 	for name, b := range map[string][]byte{
-		"one past the largest": request(MaxStreamSeq-2, 4, 4),
-		"first is 2^63-1":      request(MaxStreamSeq+1, 1, 1),
-		"first is 2^64-1":      request(math.MaxUint64, 1, 1),
-		"first + count wraps":  request(2, math.MaxUint64, 1),
-		"first is 0":           request(0, 1, 1),
-		"no records":           request(1, 0, 0),
+		"two records from the largest": request(MaxStreamSeq, 2, 2),
+		"one past the largest":         request(MaxStreamSeq-2, 4, 4),
+		"first is 2^63-1":              request(MaxStreamSeq+1, 1, 1),
+		"first is 2^64-1":              request(math.MaxUint64, 1, 1),
+		"first + count wraps":          request(2, math.MaxUint64, 1),
+		"first is 0":                   request(0, 1, 1),
+		"no records":                   request(1, 0, 0),
 	} {
 		if _, err := DecodeAppendRequest(b); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
@@ -99,6 +105,13 @@ func TestAckFieldsMustAgree(t *testing.T) {
 		t.Errorf("an all-duplicate ack: %v", err)
 	} else if dec, err := DecodeAck(b); err != nil || dec != all {
 		t.Errorf("an all-duplicate ack decoded as %+v, %v", dec, err)
+	}
+	// The mark may be the largest stream sequence itself, the last a stream has.
+	last := Ack{Accepted: 1, FirstCentral: 1, LastCentral: 1, HWM: MaxStreamSeq}
+	if b, err := AppendAck(nil, &last); err != nil {
+		t.Errorf("an ack whose mark is the largest sequence: %v", err)
+	} else if dec, err := DecodeAck(b); err != nil || dec != last {
+		t.Errorf("an ack whose mark is the largest sequence decoded as %+v, %v", dec, err)
 	}
 }
 

@@ -450,6 +450,100 @@ func TestAWokenReadHoldsARequestSlot(t *testing.T) {
 	})
 }
 
+// A read does not stop an append: the scan that builds a response runs outside
+// the topic's lock, which covers compare, append and advance, and its hold lasts
+// as long as the appends' own records take to validate and store (decision 40),
+// not as long as a reader takes. With a read
+// held at the point where it builds its response, an append by another principal
+// is acknowledged. The same for the three ways a response is built: by a plain
+// read, by a read of a consumer under its lease, and by a read that waited and
+// was woken, which scans again.
+func TestAReadDoesNotStopAnAppend(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		path     string // of the read
+		wait     bool   // the read waits for a record first
+		consumer string // a consumer the read is made under, or ""
+	}{
+		{name: "a plain read", path: base + "/records?from=1"},
+		{name: "a read under a lease", path: base + "/records?from=1&consumer=billing", consumer: "billing"},
+		{name: "a read woken by an append", path: base + "/records?from=2&wait=30000", wait: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hold := &scanHold{entered: make(chan struct{}, 2), release: make(chan struct{})}
+			var once sync.Once
+			let := func() { once.Do(func() { close(hold.release) }) }
+			cfg := testConfig(t)
+			cfg.open = func(qc quill.Config) (topicLog, error) {
+				l, err := openQuill(qc)
+				if err != nil {
+					return nil, err
+				}
+				hold.topicLog = l
+				return hold, nil
+			}
+			s := start(t, cfg)
+			ts := serveHandler(t, s)
+			t.Cleanup(let) // before the test server's Close, which waits for the requests held in Scan
+			mustAppend(t, s, "edge", sid(1), 1, 1)
+
+			lease := ""
+			if c.consumer != "" {
+				get[wire.ConsumerResponse](t, ts, "POST", base+"/consumers/"+c.consumer, "reader", "", wire.RegisterRequest{})
+				lease = takeLease(t, ts, "reader", c.consumer, wire.LeaseRequest{}).Token
+			}
+			type result struct {
+				status int
+				body   []byte
+			}
+			read := make(chan result, 1)
+			if !c.wait {
+				hold.armed.Store(true) // before the read is made: its first scan is the one held
+			}
+			go func() {
+				status, _, body := rawCall(t, ts, "GET", c.path, "reader", lease, nil)
+				read <- result{status, body}
+			}()
+			if c.wait {
+				// Its first scan found nothing, which is why it waits; the scan after the wake is the one held.
+				waitFor(t, "the read to wait", func() bool { return waitingNow(s) == 1 })
+				hold.armed.Store(true)
+				mustAppend(t, s, "edge", sid(1), 2, 1) // wakes the read, which scans again
+			}
+			select {
+			case <-hold.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the read never reached the scan that builds its response")
+			}
+
+			// The read is in Scan. An append by another principal must not wait for it.
+			appended := make(chan error, 1)
+			go func() {
+				_, err := s.append(context.Background(), "other", noAddr, testTopic, request(t, sid(2), 1, 1))
+				appended <- err
+			}()
+			select {
+			case err := <-appended:
+				if err != nil {
+					t.Fatalf("an append while a read is in Scan: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				let()
+				t.Fatal("an append waited for a read that was scanning: the read holds the topic's lock")
+			}
+			let()
+			select {
+			case r := <-read:
+				if r.status != 200 {
+					t.Fatalf("the read answered %d %q", r.status, r.body)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the read was not answered once it was let go")
+			}
+		})
+	}
+}
+
 // A read that has waited and been woken by one record answers with what the log
 // holds when it builds its response, up to both bounds: appends that land while
 // it is held at the point of building it are in the answer, as many as the

@@ -69,6 +69,32 @@ func TestAGapRecordedByAnAppendIsLoggedUnderABudget(t *testing.T) {
 	}
 }
 
+// The smallest gap there is, one missing sequence, is a gap: the line says it,
+// with the range of that one sequence, as it does for any other.
+func TestAGapOfOneSequenceIsLogged(t *testing.T) {
+	var logged bytes.Buffer
+	cfg := testConfig(t)
+	cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	post(t, ts, "edge", encoded(sid(1), 1, 3))
+	if a := post(t, ts, "edge", encoded(sid(1), 5, 1)); a.status != 200 || a.ack.Gap != 1 {
+		t.Fatalf("the append that skips sequence 4: status %d, ack %+v", a.status, a.ack)
+	}
+	var lines []string
+	for _, l := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(l, "stream gap recorded") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "range=4-4") {
+		t.Fatalf("no gap line for a gap of one sequence, or not for 4-4:\n%s", logged.String())
+	}
+	if n := s.Stat().Topics[testTopic].Gaps; n != 1 {
+		t.Fatalf("Stat counts %d gaps, want 1", n)
+	}
+}
+
 // The topic counts the gaps its appends record, in Stat, and a request with no
 // gap, a duplicate or a stream's first records does not add to it.
 func TestTheTopicCountsTheGapsAppendsRecorded(t *testing.T) {

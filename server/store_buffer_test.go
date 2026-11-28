@@ -56,7 +56,11 @@ func TestStoreBatchesAreTheRecordsEnvelopesAtTheBatchBound(t *testing.T) {
 	const (
 		principal = "edge1"
 		n, size   = 12, 100
-		cost      = size + len(principal) + envelopeOverhead + quillBatchOverhead
+		// The 34 is written out, not taken from quillBatchOverhead: it is quill's
+		// own charge per record in its MaxBatchBytes check (the sum of
+		// len(payload)+34 over a batch of more than one record), and a test that
+		// took it from the constant it checks would move with a wrong constant.
+		cost = size + len(principal) + envelopeOverhead + 34
 	)
 	id := sid(1)
 	for _, tc := range []struct {

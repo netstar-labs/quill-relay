@@ -45,6 +45,23 @@ func TestAdvanceTakesAFallAsAReset(t *testing.T) {
 	}
 }
 
+// A first sequence equal to the mark is a fall too, the smallest there is: the
+// stream's last envelope is for a sequence the table already holds as its mark,
+// which only a reset (or a rebuild over the records of one) produces. It is
+// counted as a reset, not taken as the next record and not as a gap.
+func TestAdvanceAtTheMarkItselfIsAReset(t *testing.T) {
+	tb := New(4, 3600)
+	tb.Advance("p", id(1), 1, 10, 1, 10)
+	s, gap := tb.Advance("p", id(1), 10, 1, 11, 20)
+	if gap != 0 || s.HWM != 10 || s.Resets != 1 || s.LastResetAt != 20 || s.GapsTotal != 0 || len(s.Gaps) != 0 {
+		t.Fatalf("after Advance(10, 1) at the mark 10: gap %d, %+v", gap, s.Stream)
+	}
+	// One above the mark is the next record: neither a reset nor a gap.
+	if s, gap = tb.Advance("p", id(1), 11, 1, 12, 21); gap != 0 || s.HWM != 11 || s.Resets != 1 || s.GapsTotal != 0 {
+		t.Fatalf("the record after the mark: gap %d, %+v", gap, s.Stream)
+	}
+}
+
 func TestOnlyTheMostRecentGapsAreKept(t *testing.T) {
 	tb := New(4, 3600)
 	for i := range wire.MaxGaps + 3 {
