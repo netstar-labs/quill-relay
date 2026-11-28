@@ -233,7 +233,7 @@ quill-relay enrol bind -principal NAME -root DIR [-by WHO] [-init] KEY
 
 #### `enrol revoke`
 
-Remove a principal's keys and tokens, or one key and every key it was rotated to. The relay refuses them from its next request.
+Remove a principal's keys and tokens, or one key and every key it was rotated to. The relay refuses a request that starts after it; a request admitted before it is not cut, for up to limits.read_timeout (an upload, 2 minutes by default) or limits.wait (a long poll, 30 seconds by default).
 
 ```
 quill-relay enrol revoke -root DIR PRINCIPAL|KEY

@@ -450,7 +450,7 @@ host only to accounts that may read every topic.
 | Changes at once | Changes only at a restart |
 |---|---|
 | Topics added and removed | `listen`, `root` and the path of `access` |
-| Access rules | The four timeouts |
+| Access rules (for requests that start after the reload has applied) | The four timeouts |
 | Limits other than the timeouts | The log configuration of a topic that is already open |
 | The relay's key and next key | `stream_ttl`, `stream_idle`, `streams_per_principal`, `checkpoint_interval`, `key_grace` |
 | `log_level` | |
@@ -488,7 +488,8 @@ last accepted, which a listener started later would take. A reload that lowered 
 `wait` to the lowered value, and the refusal names it; a reload that raises `write_timeout` clears that, and one that
 raises `wait` past the listeners' own write timeout needs a restart.
 
-Key bindings need no signal at all: `enrol` and `enrol revoke` take effect on the next request.
+Key bindings need no signal at all: `enrol` and `enrol revoke` are in force for every request that starts after them (a request already admitted when
+you revoke is not cut: see "Revoking").
 
 The relay says what it holds in its bindings on the `serving` line and on every `reloaded` line: `bound_keys=` is the
 number of keys bound and `pending_tokens=` the number of tokens issued and not yet redeemed (what has expired is not
@@ -823,8 +824,14 @@ quill-relay enrol revoke -root /var/lib/quill-relay edge-07      # every key and
 quill-relay enrol revoke -root /var/lib/quill-relay CLIENT_KEY   # one key
 ```
 
-- It takes effect on the key's next request. A request already waiting, and a lease already held, end on
-  their own within 30 seconds.
+- A request that starts after the revocation is refused with 401. A request that was admitted before the revocation
+  completes is not cut, for up to `read_timeout` (an upload, 2 minutes by default) or `wait` (a long poll, 30 seconds
+  by default): an upload whose body arrives is stored, and a long poll returns the records written after the revocation.
+  A lease already held is not renewed by new requests of the revoked key, but a request made under the lease and
+  admitted before the revocation (a poll, a commit or a renewal) renews it when it ends, so the lease lasts until the
+  last such request ends and then `limits.lease` (30 seconds by default). A request with a slow body can end up to
+  `read_timeout` after it was admitted. That only keeps the consumer's name from other principals for that time: the
+  revoked key can do nothing new.
 - **Revoking a key also revokes every key it was rotated to.** Someone who stole a key and rotated it keeps
   nothing. It also means: do not revoke a key that a rotation retired, unless you mean to cut off its
   successor. Retired keys expire by themselves and are not listed once they have.
@@ -833,7 +840,10 @@ quill-relay enrol revoke -root /var/lib/quill-relay CLIENT_KEY   # one key
 - A revocation lives only in `.relay/bindings`. Restoring an older copy of that file, or of the whole root, undoes it
   (see "Backing up and restoring a relay"): keep a record of what you revoked, and check `enrol list` after any
   restore.
-- To take away what a principal may do without touching its keys, edit the access file and send `SIGHUP`.
+- To take away what a principal may do without touching its keys, edit the access file and send `SIGHUP`. A request
+  for a topic that the rules no longer allow is refused with 403 once the reload has applied (a reload that cannot be
+  applied leaves the old rules); `GET /v1/topics` and a key rotation are not governed by the access file. A long poll
+  already waiting is not cut by the reload.
 
 ### A lost key
 

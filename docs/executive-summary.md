@@ -17,7 +17,7 @@ senders and tens of thousands of records a second in all.
 | A record is stored at most once per remembered stream | A sender may retry anything, through crashes of either end, while the relay still remembers the stream (7 days idle by default; an evicted or expired stream is stored again; after a rebuild from a truncated log, dedup may be incomplete) |
 | Loss is never silent | Records an edge host deleted before they were shipped, and records the relay no longer holds, are reported as ranges, at both ends; a stream that returns after the relay forgot it shows only as the gap from sequence 1 |
 | A restored backup is detected in the ordinary cases | The shipper stops and asks for a decision when the relay's mark is above the edge head or the record at the mark differs. Two histories with an identical record at the mark, or a mark whose record the relay has deleted, are not detected (for the second the shipper logs one Warn at start). A reset can store records again |
-| Identity is a key, proved on every connection | No passwords or tokens in requests; a client's key is bound to a name by a one-time token; revocation takes effect on the next request |
+| Identity is a key, proved on every connection | No passwords or tokens in requests; a client's key is bound to a name by a one-time token; a request that starts after a revocation is refused, and one already admitted is not cut (an upload for up to 2 minutes, a long poll for up to 30 seconds, by default) |
 | Every resource a client can grow is bounded | Each bound has a specific, documented refusal |
 
 **What it is not.** It is not a broker cluster. There is one relay: no replication, no failover, no consumer

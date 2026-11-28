@@ -142,7 +142,7 @@ Each end is an Ed25519 key in a throwaway certificate; nothing in the certificat
 A client's key is bound by redeeming a one-time token over a connection made with that key, so the key that is
 bound is always one whose holder proved it. The bindings and the unredeemed tokens are one file, replaced
 whole under a file lock by the relay and by the operator's command. The relay notices the replacement on the
-next request, which is what makes revocation immediate with no signal.
+next request, which is what makes revocation take effect with no signal, for every request that starts after it (a request already admitted is not cut: docs/userguide.md, "Revoking").
 
 ## Bounds
 

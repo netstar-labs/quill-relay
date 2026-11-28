@@ -170,14 +170,14 @@ func TestTheLifeOfAKey(t *testing.T) {
 	}
 
 	// Revocation: by key, then by principal. It needs no reload.
-	if out, want := ok(t, "", "enrol", "revoke", "-root", root, public), "revoked 1 keys and tokens of "+public+"; the relay refuses them from its next request"; out != want {
+	if out, want := ok(t, "", "enrol", "revoke", "-root", root, public), "revoked 1 keys and tokens of "+public+"; a request that starts from now on is refused, but one already admitted is not cut: an upload for up to read_timeout (2 minutes by default), a long poll for up to wait (30 seconds by default)"; out != want {
 		t.Fatalf("revoke said %q, want %q", out, want)
 	}
 	if _, err := topicsOf(t, manual); err == nil {
 		t.Fatal("a revoked key was accepted")
 	}
 	// Three: the enrolled key, the key it was rotated to, and the second enrolled one.
-	if out, want := ok(t, "", "enrol", "revoke", "-root", root, "edge-07"), "revoked 3 keys and tokens of edge-07; the relay refuses them from its next request"; out != want {
+	if out, want := ok(t, "", "enrol", "revoke", "-root", root, "edge-07"), "revoked 3 keys and tokens of edge-07; a request that starts from now on is refused, but one already admitted is not cut: an upload for up to read_timeout (2 minutes by default), a long poll for up to wait (30 seconds by default)"; out != want {
 		t.Fatalf("revoke said %q, want %q", out, want)
 	}
 	for _, identity := range []string{edge, second} {

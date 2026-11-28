@@ -78,7 +78,7 @@ func verbs() []verb {
 		{"keygen", "", anywhere, "Make a key file and print the key's public half. With -relay and -pin it is a client's, to be bound by hand; without, it is a relay's.", keygen},
 		{"enrol issue", "", onRelay, "Print a one-time enrolment token for a principal.", issue},
 		{"enrol bind", "KEY", onRelay, "Bind a key to a principal by hand.", bind},
-		{"enrol revoke", "PRINCIPAL|KEY", onRelay, "Remove a principal's keys and tokens, or one key and every key it was rotated to. The relay refuses them from its next request.", revoke},
+		{"enrol revoke", "PRINCIPAL|KEY", onRelay, "Remove a principal's keys and tokens, or one key and every key it was rotated to. The relay refuses a request that starts after it; a request admitted before it is not cut, for up to limits.read_timeout (an upload, 2 minutes by default) or limits.wait (a long poll, 30 seconds by default).", revoke},
 		{"enrol list", "", onRelay, "List the keys that are bound and the tokens not yet redeemed.", list},
 		{"version", "", anywhere, "Print the version.", func(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, _ io.Writer) error {
 			if err := parse(fs, args, 0); err != nil {
@@ -1207,7 +1207,7 @@ func revoke(_ context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 		// Not a success: the operator believes something was revoked.
 		return fmt.Errorf("nothing is bound or issued for %s", fs.Arg(0))
 	}
-	fmt.Fprintf(stdout, "revoked %d keys and tokens of %s; the relay refuses them from its next request\n", n, fs.Arg(0))
+	fmt.Fprintf(stdout, "revoked %d keys and tokens of %s; a request that starts from now on is refused, but one already admitted is not cut: an upload for up to read_timeout (2 minutes by default), a long poll for up to wait (30 seconds by default)\n", n, fs.Arg(0))
 	return nil
 }
 

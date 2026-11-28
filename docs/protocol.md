@@ -326,7 +326,8 @@ peer that sends none, or more than one, or a key that is not Ed25519, is refused
   a different alert for a known key and an unknown one would let anyone test which keys are enrolled;
 - looks the proved key up **on every request**. A key that is not bound to a principal, or whose binding has
   expired, gets 401 and `Connection: close`, on every route but `POST /v1/enrol`. A key revoked between two
-  requests is refused on the second.
+  requests is refused on the second. A key is looked up once for a request, when it is admitted, and not again: a revocation does not cut
+  a request that was admitted before the revocation completes, for up to `read_timeout` (an upload, 2 minutes by default) or `wait` (a long poll, 30 seconds by default); a request that starts after it is refused.
 
 **A client**:
 
@@ -704,3 +705,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-24 | `GET …/stat` gains the optional members `checkpoint_failing` and `checkpoint_age` (owner's approval of A5-18), each omitted when false or zero, and `checkpoint_age` sent only with `checkpoint_failing`: the answer with neither set is the bytes it was, and a client that does not know them ignores them (decision 56). The checkpoint file and the other routes are as they were |
 | 2026-11-24 | `GET …/stat` gains the optional member `reopens` (owner's approval of A5-11), omitted when zero: the answer of a topic whose log never failed is the bytes it was, and a client that does not know it ignores it (decision 56). The 503 `reopening` of a log that is absent is as it was |
 | 2026-11-24 | `GET …/stat` gains the optional member `holes_unknown` (owner's approval of A5-25), omitted when false: the answer of a topic with no such read is the bytes it was, and a client that does not know it ignores it (decision 56). The 416 `gap` answer and its `from` and `to` are as they were |
+| 2026-11-28 | Text only, no byte changed (owner's approval of L2-52): a key is looked up when a request is admitted and not again, so a request admitted before a revocation completes is not cut, for up to `read_timeout` (an upload, 2 minutes by default) or `wait` (a long poll, 30 seconds by default); a request that starts after it is refused with 401; a request made under a lease and admitted before it (a poll, a commit, a renewal) renews the lease when it ends, so the lease lasts until the last such request ends and `limits.lease` more; stated, not changed |
