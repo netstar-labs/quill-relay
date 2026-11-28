@@ -111,3 +111,40 @@ func TestTextFormEscapesEveryInvisibleCharacter(t *testing.T) {
 		}
 	}
 }
+
+// The JSON form is ASCII only and has no raw control character, DEL (0x7f) among
+// them: the characters either side of it are the last plain one (0x7e) and the first
+// escaped one (0x80). A payload with a raw DEL is valid JSON, but it reaches a
+// terminal as a control character when the output is read there.
+func TestJSONFormEscapesEveryControlCharacterAndOnlyThose(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"the last control character below space", "a\x1fb", `"a\u001fb"`},
+		{"space is plain", "a b", `"a b"`},
+		{"tilde, the last plain character", "a~b", `"a~b"`},
+		{"DEL is escaped", "a\x7fb", `"a\u007fb"`},
+		{"DEL at the end of the payload", "ab\x7f", `"ab\u007f"`},
+		{"the first character past DEL", "a" + runes(0x80) + "b", `"a\u0080b"`},
+		{"tilde, DEL and a Latin letter", "~\x7f" + runes(0xE9), `"~` + bsu + `007f` + bsu + `00e9"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			rec := client.Record{Principal: "p", Payload: []byte(tc.payload)}
+			if err := (&printer{w: &buf, json: true}).print(rec); err != nil {
+				t.Fatal(err)
+			}
+			line := buf.String()
+			if want := `,"payload":` + tc.want + "}\n"; !strings.HasSuffix(line, want) {
+				t.Fatalf("payload %q printed as %q, want it to end with %s", tc.payload, line, want)
+			}
+			for i := range len(line) - 1 { // the last byte is the newline
+				if c := line[i]; c < 0x20 || c > 0x7e {
+					t.Fatalf("the line has the byte %#x at %d: %q", c, i, line)
+				}
+			}
+		})
+	}
+}

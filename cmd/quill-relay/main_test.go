@@ -8,11 +8,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -51,19 +55,37 @@ func serveRelay(t *testing.T, root, keyFile, rules string) (addr string) {
 // serveRelayWith is serveRelay with the events topic's log configured as log.
 func serveRelayWith(t *testing.T, root, keyFile, rules string, log quill.Config) (addr string) {
 	t.Helper()
+	return serveRelayOpts(t, root, keyFile, rules, relayOpts{log: log})
+}
+
+// relayOpts is what serveRelayOpts sets beyond serveRelayWith: the relay's limits, and a
+// wrapper of its authorizer, with which a test holds or refuses a request at the relay.
+type relayOpts struct {
+	log    quill.Config
+	limits server.Limits
+	wrap   func(server.Authorizer) server.Authorizer
+}
+
+// serveRelayOpts is serveRelayWith with the options o.
+func serveRelayOpts(t *testing.T, root, keyFile, rules string, o relayOpts) (addr string) {
+	t.Helper()
 	access := filepath.Join(t.TempDir(), "access.json")
 	keystest.WriteAccess(access, rules)
 	auth, err := server.OpenKeys(server.KeysConfig{Root: root, KeyFile: keyFile})
 	if err != nil {
 		t.Fatal(err)
 	}
-	authz, err := server.LoadRules(access)
+	var authz server.Authorizer
+	authz, err = server.LoadRules(access)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if o.wrap != nil {
+		authz = o.wrap(authz)
+	}
 	s, err := server.New(server.Config{
-		Root: root, Topics: []server.Topic{{Name: "events", Log: log}},
-		Authenticator: auth, Authorizer: authz,
+		Root: root, Topics: []server.Topic{{Name: "events", Log: o.log}},
+		Authenticator: auth, Authorizer: authz, Limits: o.limits,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -236,45 +258,57 @@ func TestUsageAndErrors(t *testing.T) {
 	}
 	pin := relay.Pin.String()
 	clientKey, _ := relay.Client(dir, "https://relay.example:1")
+	// A client's key file names a relay and pins its key, and keygen and enrol make both
+	// together; either alone still says that the file is not a relay's.
+	onlyRelayKey, onlyPinKey := filepath.Join(dir, "only-relay.key"), filepath.Join(dir, "only-pin.key")
+	if _, err := keys.Create(onlyRelayKey, "https://relay.example:1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Create(onlyPinKey, "", []keys.ID{relay.Pin}); err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(dir, "new.key")
 	for name, c := range map[string]struct {
 		args []string
 		exit int
 		says string
 	}{
-		"no verb":                     {nil, exitUsage, "usage:"},
-		"an unknown verb":             {[]string{"enroll"}, exitUsage, "usage:"},
-		"help":                        {[]string{"keygen", "-h"}, exitUsage, "usage:"},
-		"keygen with no file":         {[]string{"keygen"}, exitUsage, "usage:"},
-		"keygen with a stray word":    {[]string{"keygen", "-out", out, "now"}, exitUsage, "usage:"},
-		"keygen, a relay and no pin":  {[]string{"keygen", "-out", out, "-relay", "https://relay.example:1"}, exitUsage, "usage:"},
-		"keygen, a pin and no relay":  {[]string{"keygen", "-out", out, "-pin", pin}, exitUsage, "usage:"},
-		"keygen, a bad pin":           {[]string{"keygen", "-out", out, "-relay", "https://relay.example:1", "-pin", "abcd"}, exitError, "-pin"},
-		"keygen, a plaintext relay":   {[]string{"keygen", "-out", out, "-relay", "http://relay.example:1", "-pin", pin}, exitError, "https://host:port"},
-		"keygen, a relay with a path": {[]string{"keygen", "-out", out, "-relay", "https://relay.example:1/x", "-pin", pin}, exitError, "https://host:port"},
-		"enrol with no token":         {[]string{"enrol", "-out", out}, exitUsage, "usage:"},
-		"enrol with no file":          {[]string{"enrol", "qre1_x"}, exitUsage, "usage:"},
-		"enrol with nonsense":         {[]string{"enrol", "-out", out, "nonsense"}, exitError, "not an enrolment token"},
-		"enrol with another version":  {[]string{"enrol", "-out", out, "qre2_x"}, exitError, "version 2, want 1"},
-		"enrol with empty input":      {[]string{"enrol", "-out", out, "-"}, exitError, "not an enrolment token"},
-		"rotate with no file":         {[]string{"rotate"}, exitUsage, "usage:"},
-		"rotate with a missing file":  {[]string{"rotate", "-identity", filepath.Join(dir, "none.key")}, exitError, "no such file"},
-		"issue with no root":          {[]string{"enrol", "issue", "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge"}, exitUsage, "usage:"},
-		"issue with no principal":     {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1"}, exitUsage, "usage:"},
-		"issue with a mistyped root":  {[]string{"enrol", "issue", "-root", filepath.Join(dir, "rooot"), "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "not a relay's root"},
-		"issue with a bad address":    {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example", "-principal", "edge"}, exitError, "host:port"},
-		"issue with a bad principal":  {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "Edge"}, exitError, "principal"},
-		"issue with a missing key":    {[]string{"enrol", "issue", "-root", dir, "-key", filepath.Join(dir, "none.key"), "-addr", "relay.example:1", "-principal", "edge"}, exitError, "no such file"},
-		"issue, a client's key":       {[]string{"enrol", "issue", "-root", dir, "-key", clientKey, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "a client's key file"},
-		"issue with no time":          {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge", "-ttl", "0"}, exitError, "at least a second"},
-		"issue, a name like a key":    {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", strings.Repeat("ab", 32)}, exitError, "64 hex digits"},
-		"bind, a name like a key":     {[]string{"enrol", "bind", "-root", dir, "-principal", strings.Repeat("ab", 32), pin}, exitError, "64 hex digits"},
-		"bind with no key":            {[]string{"enrol", "bind", "-root", dir, "-principal", "edge"}, exitUsage, "usage:"},
-		"bind with a bad key":         {[]string{"enrol", "bind", "-root", dir, "-principal", "edge", "abcd"}, exitError, "64 hex digits"},
-		"bind with no principal":      {[]string{"enrol", "bind", "-root", dir, pin}, exitUsage, "usage:"},
-		"revoke with nothing":         {[]string{"enrol", "revoke", "-root", dir}, exitUsage, "usage:"},
-		"revoke with no root":         {[]string{"enrol", "revoke", "edge"}, exitUsage, "usage:"},
-		"list with a stray word":      {[]string{"enrol", "list", "-root", dir, "all"}, exitUsage, "usage:"},
+		"no verb":                              {nil, exitUsage, "usage:"},
+		"an unknown verb":                      {[]string{"enroll"}, exitUsage, "usage:"},
+		"help":                                 {[]string{"keygen", "-h"}, exitUsage, "usage:"},
+		"keygen with no file":                  {[]string{"keygen"}, exitUsage, "usage:"},
+		"keygen with a stray word":             {[]string{"keygen", "-out", out, "now"}, exitUsage, "usage:"},
+		"keygen, a relay and no pin":           {[]string{"keygen", "-out", out, "-relay", "https://relay.example:1"}, exitUsage, "usage:"},
+		"keygen, a pin and no relay":           {[]string{"keygen", "-out", out, "-pin", pin}, exitUsage, "usage:"},
+		"keygen, a bad pin":                    {[]string{"keygen", "-out", out, "-relay", "https://relay.example:1", "-pin", "abcd"}, exitError, "-pin"},
+		"keygen, a plaintext relay":            {[]string{"keygen", "-out", out, "-relay", "http://relay.example:1", "-pin", pin}, exitError, "https://host:port"},
+		"keygen, a relay, no scheme":           {[]string{"keygen", "-out", out, "-relay", "127.0.0.1:1", "-pin", pin}, exitError, "https://host:port"},
+		"keygen, a relay with a path":          {[]string{"keygen", "-out", out, "-relay", "https://relay.example:1/x", "-pin", pin}, exitError, "https://host:port"},
+		"enrol with no token":                  {[]string{"enrol", "-out", out}, exitUsage, "usage:"},
+		"enrol with no file":                   {[]string{"enrol", "qre1_x"}, exitUsage, "usage:"},
+		"enrol with nonsense":                  {[]string{"enrol", "-out", out, "nonsense"}, exitError, "not an enrolment token"},
+		"enrol with another version":           {[]string{"enrol", "-out", out, "qre2_x"}, exitError, "version 2, want 1"},
+		"enrol with empty input":               {[]string{"enrol", "-out", out, "-"}, exitError, "not an enrolment token"},
+		"rotate with no file":                  {[]string{"rotate"}, exitUsage, "usage:"},
+		"rotate with a missing file":           {[]string{"rotate", "-identity", filepath.Join(dir, "none.key")}, exitError, "no such file"},
+		"issue with no root":                   {[]string{"enrol", "issue", "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge"}, exitUsage, "usage:"},
+		"issue with no principal":              {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1"}, exitUsage, "usage:"},
+		"issue with a mistyped root":           {[]string{"enrol", "issue", "-root", filepath.Join(dir, "rooot"), "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "not a relay's root"},
+		"issue with a bad address":             {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example", "-principal", "edge"}, exitError, "host:port"},
+		"issue with a bad principal":           {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "Edge"}, exitError, "principal"},
+		"issue with a missing key":             {[]string{"enrol", "issue", "-root", dir, "-key", filepath.Join(dir, "none.key"), "-addr", "relay.example:1", "-principal", "edge"}, exitError, "no such file"},
+		"issue, a client's key":                {[]string{"enrol", "issue", "-root", dir, "-key", clientKey, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "a client's key file"},
+		"issue, a key that names only a relay": {[]string{"enrol", "issue", "-root", dir, "-key", onlyRelayKey, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "a client's key file"},
+		"issue, a key that pins only a key":    {[]string{"enrol", "issue", "-root", dir, "-key", onlyPinKey, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "a client's key file"},
+		"issue with no time":                   {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge", "-ttl", "0"}, exitError, "at least a second"},
+		"issue, a name like a key":             {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", strings.Repeat("ab", 32)}, exitError, "64 hex digits"},
+		"bind, a name like a key":              {[]string{"enrol", "bind", "-root", dir, "-principal", strings.Repeat("ab", 32), pin}, exitError, "64 hex digits"},
+		"bind with no key":                     {[]string{"enrol", "bind", "-root", dir, "-principal", "edge"}, exitUsage, "usage:"},
+		"bind with a bad key":                  {[]string{"enrol", "bind", "-root", dir, "-principal", "edge", "abcd"}, exitError, "64 hex digits"},
+		"bind with no principal":               {[]string{"enrol", "bind", "-root", dir, pin}, exitUsage, "usage:"},
+		"revoke with nothing":                  {[]string{"enrol", "revoke", "-root", dir}, exitUsage, "usage:"},
+		"revoke with no root":                  {[]string{"enrol", "revoke", "edge"}, exitUsage, "usage:"},
+		"list with a stray word":               {[]string{"enrol", "list", "-root", dir, "all"}, exitUsage, "usage:"},
 	} {
 		exit, _, stderr := cmd(t, "", c.args...)
 		if exit != c.exit || !strings.Contains(stderr, c.says) {
@@ -950,6 +984,195 @@ func TestDecimalFlagTypes(t *testing.T) {
 	if *u != 100 || *s != -12 {
 		t.Errorf("a refused value changed a flag: %d %d", *u, *s)
 	}
+}
+
+// The flag of type int takes every value an int holds, the width of this build's,
+// and refuses the next one: a count over 2^31-1 is a count on a 64-bit build, not a
+// value that wrapped or was refused as if the int were 32 bits wide.
+func TestAnIntFlagTakesTheWidthOfInt(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	i := decimalFlag(fs, "i", 0, "")
+	for _, c := range []struct {
+		value string
+		want  int
+	}{
+		{strconv.Itoa(math.MaxInt32), math.MaxInt32},
+		{strconv.Itoa(math.MaxInt), math.MaxInt},
+		{strconv.Itoa(math.MinInt), math.MinInt},
+	} {
+		if err := fs.Parse([]string{"-i", c.value}); err != nil || *i != c.want {
+			t.Errorf("-i %s: %v, %d", c.value, err, *i)
+		}
+	}
+	if strconv.IntSize == 64 {
+		if err := fs.Parse([]string{"-i", "4294967296"}); err != nil || *i != 1<<32 {
+			t.Errorf("-i 4294967296 on a 64-bit build: %v, %d", err, *i)
+		}
+	}
+	before := *i
+	for _, over := range []string{
+		strconv.FormatUint(uint64(math.MaxInt)+1, 10),
+		"-" + strconv.FormatUint(uint64(math.MaxInt)+2, 10),
+	} {
+		err := fs.Parse([]string{"-i", over})
+		if err == nil || !strings.Contains(err.Error(), "out of range") || *i != before {
+			t.Errorf("-i %s: %v, %d; want out of range and the flag as it was, %d", over, err, *i, before)
+		}
+	}
+}
+
+// A reset to 0 is legal: the relay accepts it, and the mark of a stream that was
+// never to be trusted again is exactly that. Only a negative mark, which a
+// sequence cannot be, is the command's usage error.
+func TestResetToZeroIsAllowed(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"reset":["events"]}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	out := ok(t, "one\ntwo\n", "append", "-identity", identity, "-topic", "events")
+	stream, found := strings.CutPrefix(out, "2 records appended on stream ")
+	if !found {
+		t.Fatalf("append said %q", out)
+	}
+	reset := func(to string) (int, string, string) {
+		return cmd(t, "", "reset", "-identity", identity, "-topic", "events", "-stream", stream, "-reason", "test", "-to", to)
+	}
+	if exit, out, stderr := reset("-1"); exit != exitUsage || out != "" || !strings.Contains(stderr, "usage: quill-relay reset") {
+		t.Errorf("reset -to -1: exit %d, stdout %q, stderr %q; want the usage error", exit, out, stderr)
+	}
+	if exit, out, stderr := reset("0"); exit != exitOK || out != "stream "+stream+": mark 0, was 2" {
+		t.Errorf("reset -to 0: exit %d, stdout %q, stderr %q; want mark 0, was 2", exit, out, stderr)
+	}
+}
+
+// A consumer that tails commits only what it has printed: a record whose print
+// fails is not committed, so the next run prints it, and no record is lost to a
+// terminal that went away or a pipe that closed.
+func TestTailConsumerCommitsOnlyWhatItPrinted(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"],"consume":{"events":["tail-*"]}}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	with := func(verb string, rest ...string) []string {
+		return append([]string{verb, "-identity", identity, "-topic", "events"}, rest...)
+	}
+	ok(t, "one\ntwo\nthree\n", with("append")...)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var errs bytes.Buffer
+	exit := run(ctx, with("tail", "-consumer", "tail-1"), strings.NewReader(""), failingWriter{}, &errs)
+	if exit != exitError || !strings.Contains(errs.String(), errClosedStdout.Error()) {
+		t.Fatalf("tail with a stdout that fails: exit %d, stderr %q", exit, errs.String())
+	}
+	if got := ok(t, "", with("consumers")...); got != "tail-1 offset 1 lag 3" {
+		t.Fatalf("consumers after a record that was not printed: %q, want tail-1 at offset 1, with all 3 to read", got)
+	}
+	// The next run, with a stdout that works, starts at the record that was not printed.
+	var buf keystest.Buffer
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, with("tail", "-consumer", "tail-1"), strings.NewReader(""), &buf, &errs) }()
+	keystest.WaitFor(t, "the consumer to print all three", 10*time.Second, 5*time.Millisecond, func() bool {
+		return strings.Count(buf.String(), "\n") == 3
+	})
+	stop()
+	if code := <-done; code != exitOK {
+		t.Errorf("the second tail exited %d", code)
+	}
+	if got := buf.String(); !strings.Contains(got, `"one"`) {
+		t.Errorf("the second run did not start at the record that was not printed:\n%s", got)
+	}
+}
+
+// errClosedStdout is what failingWriter says.
+var errClosedStdout = errors.New("stdout is closed")
+
+// failingWriter is a standard output that has gone away.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errClosedStdout }
+
+// A consumer's lease renewal that fails, for any reason but a lost lease, is said on
+// standard error, at the client's Warn level: a reader that keeps a lease learns that
+// it is in danger of losing it before it does. The relay here takes its time over every
+// request made under a lease once the consumer holds it, so that the renewal, which is
+// bounded by the interval between renewals, ends unanswered; the lease is short, so
+// that the renewal is made at once.
+func TestACommandSaysWhenALeaseRenewalFails(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	var gate *holdGate
+	addr := serveRelayOpts(t, root, relay.KeyFile, `{"edge":{"read":["events"],"consume":{"events":["tail-*"]}}}`, relayOpts{
+		log:    quill.Config{Retention: -1},
+		limits: server.Limits{Lease: 300 * time.Millisecond}, // renewed every 100 ms, the shortest interval
+		wrap: func(a server.Authorizer) server.Authorizer {
+			gate = &holdGate{Authorizer: a, op: server.OpConsume, release: make(chan struct{})}
+			return gate
+		},
+	})
+	t.Cleanup(gate.let) // before the relay is closed, which waits for its requests
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+
+	var out, errs keystest.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"tail", "-identity", identity, "-topic", "events", "-consumer", "tail-1"}, strings.NewReader(""), &out, &errs)
+	}()
+	keystest.WaitFor(t, "the consumer to hold its lease", 10*time.Second, 5*time.Millisecond, func() bool { return gate.passed.Load() > 0 })
+	gate.hold.Store(true)
+	keystest.WaitFor(t, "the warning that a renewal failed", 10*time.Second, 5*time.Millisecond, func() bool {
+		return strings.Contains(errs.String(), "a lease renewal failed")
+	})
+	if got := errs.String(); !strings.Contains(got, "level=WARN") {
+		t.Errorf("the warning is not at the warn level: %q", got)
+	}
+	// Close of the consumer waits for the release of its lease, a request the relay must answer.
+	gate.let()
+	cancel()
+	if code := <-done; code != exitOK {
+		t.Errorf("tail exited %d: %s", code, errs.String())
+	}
+}
+
+// holdGate is an authorizer that, once hold is set, does not answer a question about op
+// until let is called, and counts the questions it answered before.
+type holdGate struct {
+	server.Authorizer
+	op      server.Operation
+	hold    atomic.Bool
+	held    atomic.Int64 // the questions waiting for let
+	passed  atomic.Int64
+	release chan struct{}
+	once    sync.Once
+}
+
+// let ends every hold, now and later.
+func (g *holdGate) let() { g.once.Do(func() { close(g.release) }) }
+
+func (g *holdGate) Authorize(a server.Access) bool {
+	// For a consumer, the relay asks too whether the principal holds a grant of "*", with no name.
+	if a.Op == g.op && (a.Op != server.OpConsume || a.Consumer != "") {
+		if g.hold.Load() {
+			g.held.Add(1)
+			<-g.release
+		} else {
+			g.passed.Add(1)
+		}
+	}
+	return g.Authorizer.Authorize(a)
 }
 
 // A number with leading zeros is the decimal one, in the verbs that move a
