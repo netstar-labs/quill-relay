@@ -663,8 +663,8 @@ func read(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 
 func tail(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	dial, topic := dialer(fs, stderr), topicFlag(fs)
-	from := decimalFlag(fs, "from", uint64(0), "the first central `sequence` to print (the next one to arrive); cannot be used with -consumer")
-	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed; cannot be used with -from")
+	from := decimalFlag(fs, "from", uint64(0), "the first central `sequence` to print (the next one to arrive); a value above 0 cannot be used with -consumer")
+	consumer := fs.String("consumer", "", "read as the consumer of this `name`, from its offset, and commit what is printed; cannot be used with a -from above 0")
 	asJSON := fs.Bool("json", false, "one JSON object per line")
 	if err := parse(fs, args, 0); err != nil || *topic == "" || (*consumer != "" && *from != 0) {
 		return usageOr(err)

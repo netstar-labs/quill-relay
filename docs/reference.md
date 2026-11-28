@@ -65,8 +65,8 @@ quill-relay tail -identity FILE -topic TOPIC [-consumer NAME] [-from SEQUENCE] [
 
 | Flag | Meaning |
 |---|---|
-| `-consumer` | read as the consumer of this name, from its offset, and commit what is printed; cannot be used with -from |
-| `-from` | the first central sequence to print (the next one to arrive); cannot be used with -consumer |
+| `-consumer` | read as the consumer of this name, from its offset, and commit what is printed; cannot be used with a -from above 0 |
+| `-from` | the first central sequence to print (the next one to arrive); a value above 0 cannot be used with -consumer |
 | `-identity` | the file with this client's key, written by enrol or keygen |
 | `-json` | one JSON object per line |
 | `-relay` | the relay's url, https://host:port, if it is not the one in the key file |
