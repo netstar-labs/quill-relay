@@ -2,7 +2,7 @@
 
 *A point-in-time record. L1 examined the tree at `02d957f` (`main`, `v0.1.5-139`, committed 2026-11-24). Twenty-three fix commits then landed on it, and this record describes HEAD `e668467` (`v0.1.5-162`, 2026-11-25), the tree the final macOS gate ran on. Two more commits (L1-11 and L1-17, section 7.4) landed after it, on 2026-11-25; the counts below are of the 23, and section 7.4 gives the change.*
 
-***This record is L1 only. L2 (the coverage ledger, mutation, the invariants and the fuzz inventory) is the second part of wave W4 and has not been run yet; nothing here stands in for it.** The mutation sample in section 3.5 is one L1 lens's own twelve one-line changes, not an L2 mutation run, and the fuzz run in section 3.9 is a three-minute-per-target pass, not the L2 inventory.*
+***This record is L1 only. L2 (the coverage ledger, mutation, the invariants and the fuzz inventory) is the second part of wave W4 and had not been run when this record was written (it has since: [test-benchmark-hardening.md](test-benchmark-hardening.md)); nothing here stands in for it.** The mutation sample in section 3.5 is one L1 lens's own twelve one-line changes, not an L2 mutation run, and the fuzz run in section 3.9 is a three-minute-per-target pass, not the L2 inventory.*
 
 Labels, as in the earlier records: **verified** (run, or the exact lines read, by the party named; for the writer of this record the commands are in section 11), **reported** (a lens, a skeptic, an arbiter, a fixer or a fix-skeptic says it; the source is named), **inferred** (constructed; the basis is given). Unless a claim says otherwise it is *reported* from the party that produced it: this record was written from the lenses' reports and the workflow's data and re-ran none of them. Verdicts are CONFIRMED, PLAUSIBLE or REFUTED; the default verdict is refuted.
 
@@ -12,12 +12,14 @@ The lenses' evidence contained local paths, scratch labels, host names and addre
 
 **54 items from 56 candidates (nine lenses, all returned). 52 are new and 2 are classed prior and held (L1-9, L1-15). Of the 52 new items, all attacked by skeptics, 42 are CONFIRMED, 9 PLAUSIBLE and 1 REFUTED (L1-13); the 2 prior items were not attacked because they repeat a held item of an earlier wave. 41 items have a fix on `main` in 23 commits; 6 are held for the owner; 2 had their fix rejected by the fix-skeptic and are not applied; 2 are confirmed and their fixes were not finished; 1 is refuted; 2 are prior.** The final macOS gate, `FUZZTIME=20s hack/gate.sh` in a fresh worktree of `e668467`, is green on its first run (section 10).
 
+*Update 2026-11-30: the two items below whose fix the fix-skeptic rejected, L1-10 and L1-54, are no longer open work. L1-10 landed in `0aeb4ed` and `6cde44a` (three rounds of fix-skeptic in the closeout of that date; `6cde44a` was written by the driving session and not checked by a skeptic); L1-54 was closed as not done, by decision (the duplicates are left). The counts in this section are otherwise as of the record; section 20 of [test-benchmark-hardening.md](test-benchmark-hardening.md) has the commits.*
+
 | Disposition | Items | Ids |
 |---|---:|---|
 | Fixed, one or more commits on `main`, fix-skeptic FIXED-VERIFIED | 30 | L1-1, L1-3, L1-4, L1-5, L1-6, L1-7, L1-8, L1-14, L1-16, L1-19, L1-31, L1-32, L1-33, L1-34, L1-35, L1-39, L1-40, L1-41 (in part), L1-42, L1-43, L1-44, L1-45, L1-46, L1-47, L1-48, L1-49, L1-50, L1-51, L1-52, L1-53 |
 | Fixed, fix-skeptic FIXED-UNPROVEN | 11 | L1-2, L1-21, L1-22, L1-23, L1-24, L1-25, L1-26, L1-27, L1-28, L1-29, L1-30 |
 | Held for the owner (section 6; ledger entries in [../decisions/stage2-owner-decisions.md](../decisions/stage2-owner-decisions.md), "Wave 4 (L1)") | 6 | L1-12, L1-18, L1-20, L1-36, L1-37, L1-38 |
-| Fix rejected by its fix-skeptic, not applied, open work (not an owner decision) | 2 | L1-10, L1-54 |
+| Fix rejected by its fix-skeptic, not applied, open work (not an owner decision) at the record; **0 open of this kind since 2026-11-30** (L1-10 landed in `0aeb4ed` and `6cde44a`; L1-54 closed as not done, by decision) | 2 | L1-10, L1-54 |
 | Confirmed; the fix was written but not finished or committed in the wave, open work | 2 | L1-11, L1-17 |
 | Refuted | 1 | L1-13 |
 | Prior, held (answered in an earlier wave; the measurement supports the held answer) | 2 | L1-9 (A1-3), L1-15 (A5, second pass M2) |
@@ -510,7 +512,7 @@ One row per item, in id order. Severity is the final one as the data gives it (L
 | L1-7 | doc | new | low | CONFIRMED | no | fixed, `547b513` | `benchmark-baselines.md` still says a request waits up to a millisecond (decision 75) |
 | L1-8 | doc | new | low | CONFIRMED | no | fixed, `547b513` | The baseline's fsync probe cannot be reproduced from the record |
 | L1-9 | perf | prior-held | info | not attacked (prior) | yes | prior, held (A1-3); a measured non-finding | A bounded linger gives no measured gain, so no case to change decision 75 |
-| L1-10 | hygiene | new | info | PLAUSIBLE | no | fix rejected, not applied, open (section 6.3) | The Linux recipe leaves Go telemetry counters outside the run directory |
+| L1-10 | hygiene | new | info | PLAUSIBLE | no | fix rejected, not applied, open (section 6.3); **landed 2026-11-30 in `0aeb4ed` and `6cde44a`** | The Linux recipe leaves Go telemetry counters outside the run directory |
 | L1-11 | perf | new | medium | CONFIRMED | no | confirmed, fix not finished, open (section 6.1) | Size `store`'s envelope buffer once (100 senders x 100 records on a slow flush: +67%) |
 | L1-12 | doc | new | low | CONFIRMED | yes | held | Decision 75 and `server/topic.go:30-33` claim a several-fold loss without the linger; true on macOS, not on the Linux virtual machine |
 | L1-13 | perf | new | info | REFUTED | yes | refuted | A shorter linger gains 25% at 10 senders x 1 record on a fast flush and loses up to 38% on a slow one |
@@ -554,7 +556,7 @@ One row per item, in id order. Severity is the final one as the data gives it (L
 | L1-51 | test | new | low | CONFIRMED | no | fixed, `1f6f390` | `TestReadBounds` cannot fail on the records-per-read cut |
 | L1-52 | test | new | low | CONFIRMED | no | fixed, `f2a5643` | `Reload`'s "wait shorter than the running write timeout" check is not pinned at equality |
 | L1-53 | test | new | low | CONFIRMED | no | fixed, `0e9ea55` | `Run`'s "consumer ahead of the log" guard is not pinned at one record ahead |
-| L1-54 | dedup | new | low | PLAUSIBLE | no | fix rejected, not applied, open (section 6.3) | Small test helpers copied across packages |
+| L1-54 | dedup | new | low | PLAUSIBLE | no | fix rejected, not applied, open (section 6.3); **closed 2026-11-30 as not done, by decision** | Small test helpers copied across packages |
 
 ## 5. The candidates
 
@@ -615,6 +617,7 @@ One entry per item, in id order: the claim, the prior record, the skeptics' verd
 - *Prior.* None found.
 - *Skeptics.* Both PLAUSIBLE, info. The mechanism was verified on the Mac, not on Linux: `os.UserConfigDir` (the toolchain's telemetry package derives its directory from it), `go env GOTELEMETRY` printing `local`, and `.count` files from earlier runs in that directory. The second skeptic notes `XDG_CONFIG_HOME` is not set anywhere in the recipe. Verified by the Linux lens on host A: six counter files dated 2026-11-25 were the only changes in the home directory.
 - *Disposition.* **Fix rejected, not applied** (section 6.3). A documentation fix to `docs/design/audit-prompt.md` (set `GOBIN` and `XDG_CONFIG_HOME` inside the run directory, say earlier counters and binaries are left alone) was reworked once and REJECTED by its fix-skeptic: the recipe runs `hack/gate.sh`, whose `staticcheck` step keeps its own cache at `$STATICCHECK_CACHE`, else the user cache directory's `staticcheck` (on Linux `~/.cache/staticcheck`), outside the run directory, so the new text "redirects Go's own side effects into it" overclaims, and redirecting `XDG_CONFIG_HOME` hides any `go env -w` file under `~/.config/go/env` (a host-side `GOTOOLCHAIN` or `GOPROXY` would silently stop applying). Open: add `STATICCHECK_CACHE` (or `XDG_CACHE_HOME`) to the recipe, say what the `XDG_CONFIG_HOME` redirect hides, and name `~/.cache` in the before and after comparison.
+- *Update 2026-11-30.* **Landed** in `0aeb4ed` and `6cde44a`. `docs/design/audit-prompt.md` now sets `GOCACHE`, `GOMODCACHE`, `STATICCHECK_CACHE`, `GOPATH` and `TMPDIR` inside `~/qr-run`; names Go's telemetry counters (the `*.count` files, `upload.token`, `weekends` and the empty `upload` directory under `~/.config/go/telemetry` on Linux) as the one stated exception; says why `GOTELEMETRY=off`, `go telemetry off` and an `XDG_CONFIG_HOME` inside the run directory are not used; and lists `ls -A ~`, `ls ~/.cache` and `ls -R ~/.config` before and after. It took three rounds of fix-skeptic (round 1: the binary `go install` leaves in `~/go/bin`; round 2: the client crash tests leaving about 980 `relay-client-test*` directories in the temporary directory, fixed in the tests by `8531dee`; round 3: `0aeb4ed` FIXED-VERIFIED), beyond the stage rule of one rework, which the driving session exceeded because the last fix was one line. `6cde44a` was written by the driving session and not checked by a skeptic. Not run on Linux; the Linux paths are inferred from the Go source.
 
 ### 5.2 Performance and degradation (L1-11 to L1-20)
 
@@ -746,6 +749,7 @@ The comment lenses read every block in their files against the code it describes
 **L1-54 Small test helpers copied across packages** (dedup; new; PLAUSIBLE, low).
 - *Evidence.* By reading: `section` (12 lines) in `cmd/quill-relayd/reference_test.go:15-28` and `cmd/quill-ship/reference_test.go:16-29`; `TestExitStatusesAreTheNumbersDocumented` in `cmd/quill-relay/exitstatus_test.go:9` and `cmd/quill-relayd/exitstatus_test.go:9`; `unhex` in `envelope/envelope_test.go:12` and `internal/wire/golden_test.go:21`; `wellFormedJSON` and `jsonValueOnly` (one body) in `internal/keys/fuzz_bindings_test.go:28` and `server/fuzz_access_test.go:28`; `u64` and `clip` one-liners; three `waitFor` wrappers of `keystest.WaitFor`. No production clone of 8 or more lines exists. Prior: `a1-round4-dedup.md` moved the larger shared helpers into `internal/keystest`; this residue is not named there.
 - *Disposition.* **Fix rejected, not applied** (section 6.3). The fixer moved `section` to `keystest.Section` and `clip` to `keystest.Clip`, replaced `u64` by Go 1.26's `new(expr)` and left the rest with reasons (a cycle for `wellFormedJSON` in package `keys`; test-build weight for `unhex`; each package's own exit constants). The fix-skeptic REJECTED it: the new helpers were not added to `internal/keystest/keystest.go:7-10`, which lists two things the package holds ("Buffer ... and WaitFor"), nor to `README.md:57`; and the net change is +71 lines against -67 (+4), so the "about 50 duplicated lines" are not reduced in total. Everything else checked out (gate, `go doc`, no leftover caller). Open: reword those two descriptions, or leave the duplicates, which the lens itself called low value.
+- *Update 2026-11-30.* **Closed as not done, by decision:** the duplicates are left (the recommendation: the rejected rework added 71 lines and removed 67). No code changed.
 
 ## 6. What was not kept, and what is held
 
@@ -804,6 +808,8 @@ Four items are open work that no owner answer is needed for; they are in the led
 - **L1-54** (test helpers): the rework was rejected for two stale descriptions of what `keystest` holds; leave the duplicates or reword `keystest.go:7-10` and `README.md:57` (section 5.4).
 - **L1-11** and **L1-17**: were open here; landed afterwards, section 7.4.
 
+*Update 2026-11-30: none of the four is open. L1-10 landed in `0aeb4ed` and `6cde44a`; L1-54 was closed as not done, by decision; L1-11 and L1-17 had landed.*
+
 ## 7. What was fixed
 
 ### 7.1 The 23 commits
@@ -836,7 +842,7 @@ Each commit is on `main` in this order, each on top of the previous, the first o
 | 22 | `50c3b0e` | L1-14 | perf(streams): cache a principal's least recently used stream across Room and Advance | FIXED-VERIFIED |
 | 23 | `e668467` | L1-16 | perf(server): grow a read answer by doubling instead of append's 1.25x | FIXED-VERIFIED, reworked |
 
-21 commits FIXED-VERIFIED and 2 FIXED-UNPROVEN; 6 are reworks (commits 6, 8, 13, 15, 16, 23). Not on `main`: the rejected reworks of L1-10 and L1-54, the held L1-18, L1-20 and L1-38, and the unfinished L1-11 and L1-17. Every fix-skeptic ran the six checks of section 2; `FUZZTIME=0 hack/gate.sh` in a fresh worktree exited 0 in each case it was run and printed `PARTIAL: fuzz skipped (FUZZTIME=0), not a green gate`, which is the requested mode and not a green gate; each worktree was removed. The tests the fixes added or extended are named in the item entries and in [../reference/test-ledger.md](../reference/test-ledger.md).
+21 commits FIXED-VERIFIED and 2 FIXED-UNPROVEN; 6 are reworks (commits 6, 8, 13, 15, 16, 23). Not on `main` at the record: the rejected reworks of L1-10 and L1-54, the held L1-18, L1-20 and L1-38, and the unfinished L1-11 and L1-17 (since then: L1-10 landed in `0aeb4ed` and `6cde44a`, L1-54 was closed as not done, and L1-38, L1-11 and L1-17 landed). Every fix-skeptic ran the six checks of section 2; `FUZZTIME=0 hack/gate.sh` in a fresh worktree exited 0 in each case it was run and printed `PARTIAL: fuzz skipped (FUZZTIME=0), not a green gate`, which is the requested mode and not a green gate; each worktree was removed. The tests the fixes added or extended are named in the item entries and in [../reference/test-ledger.md](../reference/test-ledger.md).
 
 **What the fixes did not change** (reported by each fix-skeptic from the diff and a `go doc -all` comparison of the non-internal packages): no exported identifier or signature, no route, status, error code, header, flag, exit code, default limit, stored format or log form changed, and no golden file. Exceptions that are text: the comments and `docs/` text of the documentation commits; the error body's byte sequence for a message or code cut inside a character (`9a64fb7`, `docs/protocol.md:549` updated); the client's timing against a blackholed relay (`0b6e308`: two dial times for a herd); and `hack/fuzz.sh`'s printed output. The only non-test code change outside those is the unexported seam `var link = os.Link` in `internal/keys` (`261e3c1`). **The two perf commits that touch code which runs on every request or every read (`50c3b0e`, `e668467`) change no byte on the wire or in a log** (the read answer's bytes are pinned by a test; the stream table's behaviour by a differential test).
 
