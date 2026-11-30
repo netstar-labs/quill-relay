@@ -457,6 +457,11 @@ func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
 		if l := dumped(d); !strings.Contains(l, " next_key="+next.Pin.String()) {
 			t.Fatalf("the dump does not name the next key:\n%s", l)
 		}
+		// A reload in the half-done state (the next key still announced, no key
+		// changed) warns of nothing and still names the next key.
+		if log := reloaded(d, "reloaded complete=true"); warns(log) != 0 || !strings.Contains(log, " next_key="+next.Pin.String()) {
+			t.Fatalf("a reload between the two steps warns, or no longer names the next key:\n%s", log)
+		}
 		s.relay = next
 		s.write(topics)
 		log = reloaded(d, "reloaded complete=true")
