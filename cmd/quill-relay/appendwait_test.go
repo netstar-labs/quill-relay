@@ -692,3 +692,127 @@ func TestAnInputErrorIsNotReportedAsTheSignalThatCameAfterIt(t *testing.T) {
 		t.Errorf("the input error is reported as an interruption: %q", errs.String())
 	}
 }
+
+// inOrder requires each of the pieces to be in report once, and in the order given.
+func inOrder(t *testing.T, report string, pieces ...string) {
+	t.Helper()
+	prev, prevPiece := -1, ""
+	for _, piece := range pieces {
+		if n := strings.Count(report, piece); n != 1 {
+			t.Errorf("%q is in the report %d times, want once: %.600q", piece, n, report)
+			return
+		}
+		i := strings.Index(report, piece)
+		if i < prev {
+			t.Errorf("%q comes before %q in the report, want it after: %.600q", piece, prevPiece, report)
+		}
+		prev, prevPiece = i, piece
+	}
+}
+
+// Each cause is in the report once, and in the order the command's steps happened. When
+// the input fails after the relay refused a record for good, the producer's refusal
+// reaches the command as the wait's error and again as the error of closing the client:
+// the report has it once, after the line that could not be read, and the count of the
+// records that are stored comes with it. The relay here refuses the second line, which is
+// over its payload limit, and the input fails on the third, which is over the command's.
+func TestAnInputErrorAfterARefusedRecordIsReportedWithEachCauseOnceAndInOrder(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelayWith(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`, quill.Config{Retention: -1, MaxPayloadBytes: 1 << 20})
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	exit, out, stderr := cmd(t, "one\n"+strings.Repeat("x", 2<<20)+"\n"+strings.Repeat("y", 5<<20)+"\nfive\n", "append", "-identity", identity, "-topic", "events")
+	if exit != exitError || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %.300q", exit, out, stderr)
+	}
+	inOrder(t, stderr, "line 3: ", "token too long", "1 of 2 records are stored on stream ", "the rest were refused: ", "relay: 413 ")
+}
+
+// The error of closing the client, when it is none of the others, is in the report once,
+// and last. A signal that comes after the input failed ends the wait for the relay's
+// answer, and the relay then refuses for good the record it was holding: the producer's
+// refusal is not the wait's error, which is the signal's, nor the input's, so it is the
+// third cause, after the input's and the wait's. The relay here holds its decision on the
+// first line, which is over its payload limit, until the command has left the wait; the
+// input fails on the second line, which is over the command's.
+func TestACloseErrorThatNoOtherCauseRepeatsIsReportedLast(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	var gate *holdGate
+	addr := serveRelayOpts(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`, relayOpts{
+		log: quill.Config{Retention: -1, MaxPayloadBytes: 1 << 10},
+		wrap: func(a server.Authorizer) server.Authorizer {
+			gate = &holdGate{Authorizer: a, op: server.OpAppend, release: make(chan struct{})}
+			gate.hold.Store(true)
+			return gate
+		},
+	})
+	t.Cleanup(gate.let) // before the relay is closed, which waits for its requests
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan appendResult, 1)
+	go func() {
+		var out, errs keystest.Buffer
+		in := strings.NewReader(strings.Repeat("x", 2<<10) + "\n" + strings.Repeat("y", 5<<20) + "\n")
+		exit := run(ctx, []string{"append", "-identity", identity, "-topic", "events"}, in, &out, &errs)
+		done <- appendResult{exit, out.String(), errs.String()}
+	}()
+	keystest.WaitFor(t, "the relay to hold the append", 10*time.Second, 5*time.Millisecond, func() bool { return gate.held.Load() > 0 })
+	waitParkedInSync(t, done, "quill-relay.appendLines(")
+	cancel()
+	for deadline := time.Now().Add(5 * time.Second); parkedIn("client.(*Producer).Sync(", "quill-relay.appendLines("); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command is still waiting for the relay's answer after the signal, which did not end the reading")
+		}
+	}
+	gate.let() // the relay refuses the record, and Close of the client reports it
+	select {
+	case r := <-done:
+		if r.exit != exitError || r.out != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", r.exit, r.out, r.stderr)
+		}
+		inOrder(t, r.stderr, "line 2: ", "token too long", "1 records were appended on stream ", "may or may not be stored", "topic events: ", "relay: 413 ")
+	case <-time.After(15 * time.Second):
+		t.Fatal("the command did not end after the relay answered")
+	}
+}
+
+// An append whose key file cannot be read does not go on and does not exit 0: it says
+// what the client said of the file, with the exit status of an error. The file here is
+// not there.
+func TestAppendWithAnUnusableKeyFileFails(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none.key")
+	exit, out, stderr := cmd(t, "one\n", "append", "-identity", missing, "-topic", "events")
+	want := "quill-relay append: relay client: invalid options: key file: open " + missing + ": no such file or directory\n"
+	if exit != exitError || out != "" || stderr != want {
+		t.Errorf("exit %d, stdout %q, stderr %q, want %q", exit, out, stderr, want)
+	}
+}
+
+// A file argument of "-" is the standard input, as no argument is, and not a file of that
+// name: the lines of the input are appended, and are what the relay then has.
+func TestADashAsTheFileReadsStandardInput(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	exit, out, stderr := cmd(t, "alpha\nbeta\n", "append", "-identity", identity, "-topic", "events", "-")
+	if exit != exitOK || !strings.HasPrefix(out, "2 records appended on stream ") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, stderr)
+	}
+	got := ok(t, "", "read", "-identity", identity, "-topic", "events")
+	if lines := strings.Split(got, "\n"); len(lines) != 2 || !strings.HasSuffix(lines[0], `"alpha"`) || !strings.HasSuffix(lines[1], `"beta"`) {
+		t.Errorf("the relay has %q, want alpha and beta", got)
+	}
+}
