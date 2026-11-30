@@ -100,6 +100,12 @@ func (r *relay) stop(t testing.TB) {
 var testRelay *keystest.Relay
 
 func TestMain(m *testing.M) {
+	if os.Getenv("QUILL_RELAY_NETCRASH_ROOT") != "" {
+		// The relay process of the crash test: it is killed, so nothing would
+		// remove a directory made here, and it takes its keys from the ones the
+		// test that started it made (QUILL_RELAY_NETCRASH_KEYS), not from testRelay.
+		os.Exit(m.Run())
+	}
 	dir, err := os.MkdirTemp("", "relay-client-test")
 	if err != nil {
 		panic(err)
