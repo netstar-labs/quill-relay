@@ -547,11 +547,15 @@ func TestTokenOfAnotherVersion(t *testing.T) {
 }
 
 // T2: the token decoder never panics, and what it accepts encodes back to
-// the same string.
+// the same string, with an address that is a URL host as it stands.
 func FuzzParseToken(f *testing.F) {
 	var tok Token
 	tok.Pin[0], tok.Addr = 9, "relay.example:7443"
 	f.Add(tok.String())
+	for _, addr := range []string{"[::1]:80", "[0]:1", "[1.2.3.4]:80", "[relay.example]:443"} {
+		tok.Addr = addr
+		f.Add(tok.String())
+	}
 	f.Add("qre1_")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, s string) {
@@ -564,6 +568,10 @@ func FuzzParseToken(f *testing.F) {
 		}
 		if !ValidAddr(got.Addr) || smallOrder(got.Pin) {
 			t.Fatalf("%q was accepted with %+v", s, got)
+		}
+		// Enrol dials "https://"+Addr, so the address must be a URL host as it stands.
+		if err := addrIsOneHost(got.Addr); err != nil {
+			t.Fatalf("%q was accepted with the address %q, which cannot be dialled: %v", s, got.Addr, err)
 		}
 	})
 }

@@ -295,6 +295,8 @@ func TestUsageAndErrors(t *testing.T) {
 		"issue with no principal":              {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1"}, exitUsage, "usage:"},
 		"issue with a mistyped root":           {[]string{"enrol", "issue", "-root", filepath.Join(dir, "rooot"), "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "not a relay's root"},
 		"issue with a bad address":             {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example", "-principal", "edge"}, exitError, "host:port"},
+		"issue, a bracketed IPv4 address":      {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "[192.0.2.1]:7443", "-principal", "edge"}, exitError, "host:port"},
+		"keygen, a bracketed name":             {[]string{"keygen", "-out", out, "-relay", "https://[relay.example]:1", "-pin", pin}, exitError, "https://host:port"},
 		"issue with a bad principal":           {[]string{"enrol", "issue", "-root", dir, "-key", relay.KeyFile, "-addr", "relay.example:1", "-principal", "Edge"}, exitError, "principal"},
 		"issue with a missing key":             {[]string{"enrol", "issue", "-root", dir, "-key", filepath.Join(dir, "none.key"), "-addr", "relay.example:1", "-principal", "edge"}, exitError, "no such file"},
 		"issue, a client's key":                {[]string{"enrol", "issue", "-root", dir, "-key", clientKey, "-addr", "relay.example:1", "-principal", "edge"}, exitError, "a client's key file"},

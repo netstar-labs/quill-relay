@@ -367,8 +367,10 @@ func ParseToken(s string) (Token, error) {
 }
 
 // ValidAddr reports whether addr is "host:port": a port number, and a host
-// that is an IP address or a name of letters, digits, dots and hyphens.
-// Nothing that could carry a path, a user or a second address gets through.
+// that is an IPv4 address, an IPv6 address in brackets (with no zone), or a name
+// of letters, digits, dots and hyphens. Nothing that could carry a path, a user
+// or a second address gets through. Brackets hold an IPv6 address and nothing
+// else, so that url.Parse("https://"+addr) takes the whole of addr as its host.
 func ValidAddr(addr string) bool {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host == "" || len(addr) > 300 {
@@ -377,8 +379,9 @@ func ValidAddr(addr string) bool {
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 || port[0] == '0' {
 		return false
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.Zone() == "" // a zone names an interface of one host, and does not survive a URL
+	if addr[0] == '[' {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is6() && ip.Zone() == "" // a zone names an interface of one host, and does not survive a URL
 	}
 	for _, c := range []byte(host) {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
