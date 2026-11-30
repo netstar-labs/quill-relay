@@ -61,6 +61,9 @@ type topic struct {
 	// Sync, runs outside it, so concurrent requests share one fsync.
 	mu       sync.Mutex
 	arriving atomic.Int32   // requests waiting for mu, to append
+	inflight atomic.Int32   // requests inside append, from its first line to its return: those waiting for mu or the log's lock, and those waiting for Sync
+	syncs    syncClock      // how long the requests that wait for Sync have waited; never under mu or the log's lock
+	probe    statProbe      // the one read of the figures that need mu and the log's lock that is in progress, if any
 	log      topicLog       // nil while the log is being reopened, and after close
 	logID    [16]byte       // the log's quill ID
 	table    *streams.Table // rebuilt from the log whenever log is replaced
@@ -117,6 +120,8 @@ func (t *topic) append(ctx context.Context, principal string, src netip.Addr, re
 	now := t.s.streamNow()
 	last := req.First + uint64(req.Count) - 1
 
+	t.inflight.Add(1)
+	defer t.inflight.Add(-1)
 	t.arriving.Add(1)
 	t.mu.Lock()
 	t.arriving.Add(-1)
@@ -205,7 +210,7 @@ func (t *topic) append(ctx context.Context, principal string, src netip.Addr, re
 	}
 	// Sync is called on the log the records were appended to, never on a log
 	// opened since: a sequence means something only on the log that assigned it.
-	if err := log.Sync(ctx, wait); err != nil {
+	if err := t.timedSync(ctx, log, wait); err != nil {
 		if failed(log, err) {
 			t.fail(log, err)
 		}
@@ -527,7 +532,10 @@ func (t *topic) reopenCount() uint64 {
 	return t.reopens
 }
 
-func (t *topic) stat() TopicStat {
+// statLocked is the part of the topic's statistics that needs t.mu and, for
+// Log, the log's lock, which quill's flush holds through an fsync: it can wait
+// as long as a disk stalls, so only the probe calls it.
+func (t *topic) statLocked() TopicStat {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := TopicStat{Reopening: t.log == nil, Reopens: t.reopens}

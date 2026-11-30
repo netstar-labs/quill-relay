@@ -304,7 +304,10 @@ func (s *Server) refused(principal string, src netip.Addr, r *refusal) {
 		key += "\x00" + r.bound
 	}
 	if r.topic != "" {
-		args = append(args, "topic", r.topic, "consumer", r.consumer)
+		args = append(args, "topic", r.topic)
+		if r.consumer != "" {
+			args = append(args, "consumer", r.consumer)
+		}
 	}
 	s.noticeUnder(key, principal, kind, "request refused", args...)
 }

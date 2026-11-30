@@ -567,7 +567,14 @@ same file.
   in service has all five: `records` is the retained records with the holes left out, and `holes` the runs of
   sequences missing from the middle of the log as `from-to`, comma-separated, `none` if there are none) and whether
   a read has met a gap the log does not list (`holes_unknown`, true from the first read that did, since the log was
-  opened; see `quill-relay stat` below). It is
+  opened; see `quill-relay stat` below) and, for a slow disk, how many appends are inside the topic (`in_flight`,
+  counted from the moment an append starts to the moment it ends) and how long the appends waiting for the
+  flush have waited (`sync_wait`: the time since the current stretch of waiting began, the last moment when no append
+  waited, so it grows while a flush stalls, is never shorter than the oldest wait still going, and is longer than any
+  one of them if waits overlap without a gap; when none waits it is how long the last one took).
+  A stalled fsync holds the log's lock, so the dump waits a quarter of a second for the figures that need it and
+  then writes the topic's line with `locked_figures=not_read` and only `in_flight` and `sync_wait` besides: no `head`,
+  `streams`, `reopening` and the rest, which are not zero but not read. The line of a topic whose figures were read has `locked_figures=read`. It is
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
@@ -631,7 +638,12 @@ same file.
   `limits.leases_per_principal`, `limits.enrol_attempts`, `limits.enrol_attempts_per_address`) or `closing` (the relay is
   stopping) or `key_store` (the keys could not be read, with the reason in `cause`). Each bound has its own line a minute,
   so one that is met behind another is not hidden by it. A `lease_held` or `lease_lost` line says the `topic` and the
-  `consumer`. At log level
+  `consumer`. A line for a request refused at its slot (`principal_busy` or `busy`) says the `topic` the request was
+  for, if the relay serves it. The principal's limit (`limits.per_principal`) is shared across all the topics it sends to,
+  while the disks are not: a request holds its slot until its records are durable, so a principal with eight requests
+  waiting on one slow disk is refused `principal_busy` on a topic whose disk is fine. The budget has no topic in its key,
+  so the topic on a line is that of the first refusal of the minute, and it is the topic that was refused, not the slow one:
+  the slow topic is the one whose line in the `SIGUSR1` dump has a high `in_flight` and a `sync_wait` that is long. At log level
   `debug`, the failed handshakes that net/http reports go through the same budget: one line a minute, with the count;
   so does a request whose client gave up while it waited (`request abandoned`), once per principal a minute, with its `addr`.
   A line that carries text a peer chose, such as a handshake failure that quotes its certificate, is cut at 1 KiB

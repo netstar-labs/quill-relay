@@ -265,7 +265,9 @@ type refusal struct {
 	// the limit to raise (limits.leases) or the state the relay is in (closing, key_store). Two bounds
 	// that one principal meets in a minute are two lines under the budget, not one.
 	bound string
-	// topic and consumer say which lease a lease_held or lease_lost refusal was about.
+	// topic is the topic of the request, for the log, on a refusal at its slot and on lease_held and lease_lost; consumer
+	// says which lease the latter two were about. A refusal at the slot names the topic that was asked for, which is
+	// not the topic whose requests hold the principal's slots.
 	topic, consumer string
 	// kind is the log's kind and budget in place of the code's, for a refusal that is answered as the
 	// code says for every cause but whose line says more: a former client's, not a stranger's.
@@ -656,7 +658,11 @@ func (s *Server) route(methods routes) http.Handler {
 			perPrincipal = math.MaxInt
 		}
 		if ref := s.slots.acquire(r.Context(), s.ctxQuit, c.principal, perPrincipal, lim.Concurrent, "requests in flight", lim.SlotWait); ref != nil {
-			s.send(w, r, c.principal, ref.bounded("limits.per_principal", "limits.concurrent"))
+			ref = ref.bounded("limits.per_principal", "limits.concurrent")
+			if s.topic(c.topic) != nil { // a topic the relay serves, never text the request chose
+				ref.topic = c.topic
+			}
+			s.send(w, r, c.principal, ref)
 			return
 		}
 		c.held = &s.slots

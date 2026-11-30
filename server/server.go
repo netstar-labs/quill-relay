@@ -556,6 +556,22 @@ type TopicStat struct {
 	CheckpointFailing bool          // the last attempt to write the topic's checkpoint failed (the `checkpoint not written` Warn says why), so a crash or a restart now loses what the checkpoint keeps beyond the log: the marks of use, the progress of expiry, a reset no record has followed. A write that succeeds ends it; a stop that cannot write the final checkpoint still exits 0 (decision 42)
 	HolesUnknown      bool          // a read met a gap that the log's own list of holes (Log.Holes) does not hold, since the log was opened: a segment vanished or was damaged under the running relay, quill lists holes when it opens a log, and so Log.Holes and Log.Records are out of date until the relay restarts (or the log is reopened). The first such read sets it (a read wholly below First is retention and does not); the SIGUSR1 dump carries it, and the stat answer as the optional member holes_unknown when it is set
 	Resets            []ResetStat   // the most recent stream resets, oldest first, since the relay began serving the topic (a topic added or declared again by a reload starts with none); at most 16
+
+	// InFlight and SyncWait are read with no lock, so they answer while a disk is stalled. InFlight is how many
+	// appends are inside the topic now, from the moment one starts to the moment it returns: waiting for the topic's
+	// lock or the log's, or for Sync. A principal's request holds a slot for as long as that, so a count at the
+	// limit of limits.per_principal, 8 by default, is how another topic's 429 principal_busy is explained. SyncWait is the time
+	// since the oldest wait of the current busy stretch began, the moment an append began to wait for Sync when none
+	// was waiting, so it grows while the flush stalls, and can be longer than any one wait when waits overlap without a gap
+	// (an upper bound for the oldest wait still going, not a measurement of it); when none is waiting it is how long
+	// the last Sync took. The SIGUSR1 dump carries both.
+	InFlight int
+	SyncWait time.Duration
+	// LogUnread says that Stat did not get the figures that need the topic's lock and the log's within a quarter of a
+	// second, which a stalled fsync causes: quill's flush holds the log's lock through the fsync. Every other field of
+	// the topic but InFlight and SyncWait is then zero and means nothing (a zero Log is not an empty log, and Reopening
+	// false is not a log in service). The SIGUSR1 dump says so instead of printing them.
+	LogUnread bool
 }
 
 // ResetStat is one stream reset: an operator's decision that an edge log was
@@ -578,12 +594,13 @@ type Stat struct {
 	// Reload says, for each part a reload changes, when it was last applied, when a reload last tried and why the last try
 	// failed, the topics served and the limits the relay runs on (the timeouts being the listeners' own, which a reload does
 	// not change): a failed reload keeps what was in force and logs it once, and this is how a relay that has run since then
-	// is asked what it is running on. Parts holds what NoteReload was told; Topics and Limits are the server's own; the SIGUSR1 dump carries it. Stat waits for
-	// every topic's lock; Reloads returns the same value without any.
+	// is asked what it is running on. Parts holds what NoteReload was told; Topics and Limits are the server's own; the SIGUSR1 dump carries it. Stat waits up to a
+	// quarter of a second for the topics' locks (TopicStat.LogUnread); Reloads returns the same value without any.
 	Reload ReloadStat
 }
 
-// Stat returns the state of every topic.
+// Stat returns the state of every topic. It does not wait on a stalled disk: a topic whose
+// locked figures it could not read in a quarter of a second has TopicStat.LogUnread set.
 func (s *Server) Stat() Stat {
 	st := Stat{Topics: map[string]TopicStat{}, ConnsRefused: s.connsRefused.Load(), Reload: s.Reloads()}
 	s.mu.Lock()
@@ -595,8 +612,17 @@ func (s *Server) Stat() Stat {
 		st.Conns += l.open
 		l.mu.Unlock()
 	}
-	for _, t := range s.allTopics() {
-		st.Topics[t.name] = t.stat()
+	// Every topic's read starts before any is waited for, and they share one wait: a relay whose
+	// disks are all stalled answers in statWait, not in statWait for each topic.
+	topics := s.allTopics()
+	runs := make([]*probeRun, len(topics))
+	for i, t := range topics {
+		runs[i] = t.startProbe()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), statWait)
+	defer cancel()
+	for i, t := range topics {
+		st.Topics[t.name] = t.stat(ctx, runs[i])
 	}
 	return st
 }

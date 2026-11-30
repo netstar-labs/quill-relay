@@ -54,8 +54,8 @@ var version = "dev"
 var newServer = server.New
 
 // statServer and statBound are how a reload counts the topics served: Stat waits
-// for each topic's lock, so a topic whose log call is stuck must not hold the
-// reload; the dump takes its Stat through statServer too, after it has written
+// at most a quarter of a second for the topics' locks, and the bound here guards
+// the reload against anything else that stops it; the dump takes its Stat through statServer too, after it has written
 // what the reload record says. The tests replace them.
 var (
 	statServer = (*server.Server).Stat
@@ -346,8 +346,8 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 	summary = append(summary, "next_key", nextKey(*announced))
 	step(partTopics, "the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
 	// topics is what the relay serves now, which is not what the file declares
-	// when the topics and limits could not be applied. Stat waits for every
-	// topic's lock, which a stuck log call holds: the count is bounded, so that
+	// when the topics and limits could not be applied. Stat waits up to a
+	// quarter of a second for the topics' locks, which a stuck log call holds: the count is bounded too, so that
 	// the line that summarises the reload is written either way.
 	summary[1], summary[3] = !failed, servedTopics(logger, s)
 	logger.Info("reloaded", append(summary, bindingsState(logger, auth)...)...)
@@ -462,8 +462,8 @@ func logState(logger *slog.Logger, s *server.Server, announced string) {
 	}
 	// What the last reload did to each part, from the relay's own record: a part
 	// whose last try failed is still the one that was in force before it. It is
-	// read before Stat, which waits for every topic's lock, so a topic whose log
-	// call is stuck does not keep the dump from saying it.
+	// read before Stat, which waits up to a quarter of a second for the topics'
+	// locks, so that what a reload did is said first.
 	rs := s.Reloads()
 	for _, p := range rs.Parts {
 		appliedAt := "never"
@@ -488,6 +488,13 @@ func logState(logger *slog.Logger, s *server.Server, announced string) {
 	st := statServer(s)
 	logger.Log(ctx, level, "state", "connections", st.Conns, "connections_refused", st.ConnsRefused, "refusals", fmt.Sprint(st.Refusals))
 	for name, t := range st.Topics {
+		if t.LogUnread {
+			// A stalled fsync holds the log's lock, so Stat did not get the figures that need it, and
+			// the zeros of the rest would read as an empty topic. What needs no lock is what shows
+			// the stall: how many appends are inside the topic and how long Sync has been waited for.
+			logger.Log(ctx, level, "state", "topic", name, "locked_figures", "not_read", "in_flight", t.InFlight, "sync_wait", t.SyncWait)
+			continue
+		}
 		lastOK := "none"
 		if !t.Log.LastFlushOK.IsZero() {
 			lastOK = t.Log.LastFlushOK.UTC().Format(time.RFC3339)
@@ -514,7 +521,8 @@ func logState(logger *slog.Logger, s *server.Server, announced string) {
 		attrs = append(attrs, "holes_unknown", t.HolesUnknown,
 			"streams", t.Streams, "evicted", t.Evicted, "expired", t.Expired, "gaps", t.Gaps, "checkpoint_age", t.CheckpointAge, "checkpoint_failing", t.CheckpointFailing, "reopening", t.Reopening, "reopens", t.Reopens, "dedup_incomplete", t.DedupIncomplete, "resets", len(t.Resets),
 			"disk_full", t.Log.DiskFull, "flush_failing", t.Log.FlushFailing, "buffered_records", t.Log.BufferedRecords, "last_flush_ok", lastOK,
-			"stale_consumers", staleList, "dropped_segments", t.Log.Dropped)
+			"stale_consumers", staleList, "dropped_segments", t.Log.Dropped,
+			"locked_figures", "read", "in_flight", t.InFlight, "sync_wait", t.SyncWait)
 		logger.Log(ctx, level, "state", attrs...)
 	}
 }
