@@ -53,14 +53,27 @@ session's memory entry `linux-test-box` records them.
   proxy for quill (`~/goproxy`, `~/go`), enough to run `go test -race` there. The load-driver host has **no Go toolchain
   and no proxy** (checked at W1): it only runs binaries cross-compiled on the Mac
   (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`) and copied in. Everything a run needs (binaries, keys, bindings, configurations, results) goes in
-  one directory per host, `~/qr-run`, and **all of it is removed when the run ends, even on failure**; the report
-  lists `ls ~` on each host before and after. A run's setup is rebuilt each time from the records:
+  one directory per host, `~/qr-run`, and **all of it is removed when the run ends, even on failure**, except Go's
+  telemetry counters (below); the report lists `ls -A ~`, `ls ~/.cache` and `ls -R ~/.config` on each host before and
+  after. A run's setup is rebuilt each time from the records:
   `docs/audits/reference/benchmark-baselines.md` and the driver, `docs/audits/reference/linux-run/qrdrive.go.txt` (`qrdrive verify` checks
   that every acknowledged record is stored once, in order).
 - **Running Go on the relay-side host (the recipe that worked at W1).** Set the environment per command, not in a
   profile: `PATH=$HOME/toolchains/<go>/bin:$PATH`, `GOPROXY=file://$HOME/goproxy,https://proxy.golang.org`,
-  `GONOSUMDB=<the owner prefix of quill's module path, as in go.mod>`, `GOFLAGS=-modcacherw`, `GOWORK=off`, and `GOCACHE`
-  and `GOMODCACHE` **inside `~/qr-run`** so that removing it removes them too. Copy the tree with
+  `GONOSUMDB=<the owner prefix of quill's module path, as in go.mod>`, `GOFLAGS=-modcacherw`, `GOWORK=off`, and `GOCACHE`,
+  `GOMODCACHE`, `STATICCHECK_CACHE`, `GOPATH` and `TMPDIR` **inside `~/qr-run`** (absolute paths) so that removing it
+  removes them too; `mkdir -p ~/qr-run/tmp` for `TMPDIR` first (Go creates the others, not that one). The last three stop side effects
+  that would otherwise stay: `hack/gate.sh` runs staticcheck, which keeps its cache in `~/.cache/staticcheck` unless
+  `STATICCHECK_CACHE` is set; `go install` writes its binary to `$GOPATH/bin`, and any Go command that contacts the
+  checksum database writes its `latest` file to `$GOPATH/pkg/sumdb`, `~/go` by default (`GOBIN` alone would move only the
+  binary); and the tests make directories in the temporary directory, the `client` crash tests leaving theirs
+  (`relay-client-test*`, about a thousand of 4 KB each after one `go test -race ./client`), which then stay in
+  `~/qr-run/tmp` and go with it. Go's local telemetry counters are the exception: in the default `local` mode they are `*.count` files, an
+  `upload.token` and a `weekends` file under `~/.config/go/telemetry/local`, and an empty `~/.config/go/telemetry/upload`
+  directory next to it, all outside `~/qr-run`; they stay after the run and the report says so. `GOTELEMETRY=off` does not stop
+  them (`go env GOTELEMETRY` ignores it), `go telemetry off` would write a setting into that directory, and an
+  `XDG_CONFIG_HOME` inside `~/qr-run` would hide the host's `go env -w` settings (`~/.config/go/env`, such as `GOPROXY` or
+  `GOTOOLCHAIN`); so none of these is set. Copy the tree with
   `git archive HEAD | ssh <host> tar -x -C ~/qr-run/src` and make one commit in the copy (`git init -q`, then a commit
   with `-c user.name=x -c user.email=x@example.invalid`): `hack/gate.sh` and its tidy check need a repository.
   staticcheck, deadcode and govulncheck are fetched by `go run` and `go install` through the public proxy at the
