@@ -66,8 +66,9 @@ session's memory entry `linux-test-box` records them.
   that would otherwise stay: `hack/gate.sh` runs staticcheck, which keeps its cache in `~/.cache/staticcheck` unless
   `STATICCHECK_CACHE` is set; `go install` writes its binary to `$GOPATH/bin`, and any Go command that contacts the
   checksum database writes its `latest` file to `$GOPATH/pkg/sumdb`, `~/go` by default (`GOBIN` alone would move only the
-  binary); and the tests make directories in the temporary directory, the `client` crash tests leaving theirs
-  (`relay-client-test*`, about a thousand of 4 KB each after one `go test -race ./client`), which then stay in
+  binary); and the tests make directories in the temporary directory, which a test process that is killed
+  mid-run does not remove (the `client` crash tests did, about a thousand `relay-client-test*` directories per
+  `go test -race ./client`, until their relay process stopped making one); with `TMPDIR` set they stay in
   `~/qr-run/tmp` and go with it. Go's local telemetry counters are the exception: in the default `local` mode they are `*.count` files, an
   `upload.token` and a `weekends` file under `~/.config/go/telemetry/local`, and an empty `~/.config/go/telemetry/upload`
   directory next to it, all outside `~/qr-run`; they stay after the run and the report says so. `GOTELEMETRY=off` does not stop
