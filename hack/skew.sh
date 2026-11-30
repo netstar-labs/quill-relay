@@ -18,10 +18,13 @@
 #              a 413, a consumer leased, committed and resumed, a restart; the output must be equal
 #   wire       bytes built from docs/protocol.md sent to each ref's relay: status, error code and the member
 #              names of the error body, the ack bytes, and every JSON control answer (lease, commit, consumers,
-#              register, reset, stat, topics, streams) member by member, with the clock and secret values masked
+#              register, reset, stat, topics, streams) member by member, with the clock and secret values masked; and a request for a
+#              topic the relay does not serve, which a principal is granted (404 unknown_topic)
 #   ship       the shipper of each ref against the relay of each ref and the other ref's shipper over
 #              the same edge log: exit codes, the record count after a full resend, the stream id
-#   restore    a relay restored from a backup under the shipper of each ref (decision 93)
+#   restore    a relay restored from a backup under the shipper of each ref (decision 93), and one restored under a
+#              shipper that keeps running, which asks the relay for its mark when it wakes from idle (A5-1), and one
+#              restored within three seconds, so that the shipper does not ask and the Warn that the relay holds less shows
 #   kill       the relay killed with SIGKILL (its own PID) mid-request and started under the other ref,
 #              then the reverse: nothing lost, doubled or cut; every marked count is what was acknowledged
 #   retention  a stream whose records retention has deleted, across a stop under one ref and a start
@@ -32,13 +35,33 @@
 #   concurrency a small limits.concurrent: the relay with the bounded wait gives up no more streams
 #   upgrade    a relay upgraded in place and downgraded again over one root: every mark, consumer
 #              offset and stored record intact, a retry deduplicated
-#   enrol      a token issued by one ref's command and redeemed by the other's, against each ref's relay
+#   enrol      a token issued by one ref's command and redeemed by the other's, against each ref's relay; and a relay at its
+#              enrolment budget (503 busy with a Retry-After) under the command of each ref: its status, its message, the
+#              key file, and, once the minute is over, whether the same token enrols (A5-22)
 #   rotate     a key rotated by one ref's command and again by the other's: both keys authenticate in the
 #              grace period and only the new one after it
 #   keyfiles   key files made by one ref used by the other
 #   config     the daemon's -check on a table of configuration and access files, under both refs
 #   cli        a table of command lines against one relay under both refs' commands
 #   format     a log whose quill format is newer than the build is refused by both refs, loudly
+#   logs       the log forms of wave A5, each provoked with a small limit on a relay of its own (and the rotate
+#              experiment's log): the bound= of a refusal (request slots, waiting reads, leases, the two enrolment
+#              budgets and their cause, the key store, and the topic= of a refusal at a request slot, A5-26), key_expired, "retiring key in use", "connection refused",
+#              "connection closed", "drain expired" after a stop with a request in flight past the 30 s drain, and
+#              a client's "a lease renewal failed" when the relay it holds a lease on goes away. The two refs'
+#              lines are compared after the allow-list, and a ref that has a form must show the whole line
+#   state      what the relay says of its own state, each on a relay of its own: the SIGUSR1 dump (a part= line a part,
+#              the connections, a line a topic) with a gap recorded, a full disk, a stale consumer and segments retention
+#              deleted below it (A5-3, A5-5: at their true values), streams dropped by a full table and by a rebuild,
+#              a stream forgotten by a checkpoint, a hole in the log, a checkpoint that cannot be written and can again;
+#              the serving and reloaded lines with what the bindings hold, a start with no bindings file and a reload
+#              with the file gone; the next_key of the serving and reloaded lines and of the dump, a reload that moves the relay
+#              to a key that was announced as next_key (a Warn) and to one that was not (another); a topic whose log fails under the running relay and cannot be opened again (its line without head, first
+#              and bytes) and then can; the dump at log_level warn and error; and the stat of each ref's command against each
+#              ref's relay while a member is set, which an older command must still read and a healthy topic must not add
+#   stall      a relay whose stderr is a pipe nobody reads, with 60 topics and the dump asked for 60 times: the relay
+#              answers and stops, a Warn written with the queue full is kept, and the line that says what was dropped is
+#              there whole, with its five counts and the window (the counts themselves are nondeterministic: not compared)
 #
 # What is not automated here, and why: the HTTP/1.1 oversize race (it is nondeterministic, so only the
 # library path is asserted); a rotation secret issued by one ref and redeemed by the other (its outcome
@@ -53,9 +76,29 @@
 # divergence. The run prints which of these it allowed. See `fdesc` and the `rule_*` functions below.
 # Deliberate and listed, but not exercised by any experiment, so nothing here allows or checks them: decision 86
 # (the default of limits.concurrent, which no command prints), decision 92 (the client's soft limit after a
-# timeout), the -init flag of enrol bind and issue (usage text only), the wording of keygen onto an existing
-# file (A1-27), the refusal of a 64-hex principal name, and the rotation rules of A1-11 and A1-20. The report
-# prints this list.
+# timeout), the -init flag of enrol bind and issue (usage text), the wording of keygen onto an existing
+# file (A1-27), the refusal of a 64-hex principal name, the rotation rules of A1-11 and A1-20, and these forms of A5:
+# the order and the moment of the relay's own lines going through the queue (A5-4: the stall experiment shows
+# that the relay answers and stops with its stderr stalled, not where each line lands), bound=closing (A5-14: a request
+# met in the instant a stop passes the listener), the reloaded line's topics=unknown and its Warn (A5-17: a topic that
+# does not answer within 2 s needs a stuck log call), the attributes of a failing flush (A5-3: flush_failing true,
+# buffered_records above 0 and last_flush_ok as a flush that fails leaves it: they need a disk that fails a write, and the
+# dump requires them at their healthy values, so one that says otherwise on a healthy topic is a divergence), the topic line
+# of a stalled fsync (A5-26: locked_figures=not_read, which needs a log call that does not return, and in_flight and sync_wait
+# above their idle values, which need a request that is inside the topic when the dump is asked for: the dump requires
+# in_flight=0, and the length of the last sync is masked), holes_unknown=true, dedup_incomplete=true and a reset
+# stream (the dump requires their healthy forms), and the Error of a rewound edge log at the new points (A5-1), and the text
+# of the errors a client names for a retried answer (A5-6). Provoked, and so no longer in this list: disk_full, stale_consumers
+# and dropped_segments at their true values (A5-3, A5-5, in the state experiment: a floor of free space no disk meets, and a
+# protected consumer whose consumer_ttl has run out under a retention of 2 s), the Warn that the relay holds less than a shipper
+# shipped (A5-1, in the restore experiment: the restore over within three seconds, repeated when the machine is too slow
+# for it), a refusal at a slot that names its topic (A5-26, in the logs experiment), the key announced as next_key on the
+# serving and reloaded lines, the dump and the Warn of the planned step 2 (A5-12, in the state experiment), and a request for a
+# topic the relay does not serve (the wire experiment: 404 unknown_topic).
+# Also not compared: the wording of an error body on the wire. The wire experiment reads the status, the code and the member
+# names of an error, never its message (a message is not protocol, and carries ids and times), so a changed message passes
+# there (the logs experiment reads the cause of the refusals it provokes, which is the same text, in the relay's own lines).
+# The report prints this list.
 # If a ref was rebuilt from rewritten history the commit named here is not found, and the run says so.
 #
 # Cleanup: every directory and every process the run creates is removed or stopped (by PID, the ones it
@@ -80,7 +123,7 @@ EOF
 	exit 2
 }
 
-EXPS="build matrix wire ship restore kill retention follow shortread oversize concurrency upgrade enrol rotate keyfiles config cli format"
+EXPS="build matrix wire ship restore kill retention follow shortread oversize concurrency upgrade enrol rotate keyfiles config cli format logs state stall"
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -112,7 +155,8 @@ cleanup() {
 		while read -r p; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null; done < "$T/pids"
 		wait 2>/dev/null
 	fi
-	[ "$KEEP" = 1 ] && echo "skew.sh: kept $T" >&2 || rm -rf "${T:?}"
+	# a scenario may leave a directory read-only (a topic's, to make its log fail): make it writable so that it can be removed
+	[ "$KEEP" = 1 ] && echo "skew.sh: kept $T" >&2 || { chmod -R u+rwx "${T:?}" 2>/dev/null; rm -rf "${T:?}"; }
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -161,12 +205,18 @@ rcli() { local t=$1; shift; "$T/bin-$t/quill-relay" "$@"; }
 
 # ---------------------------------------------------------------- the allow-list: features by commit
 
-FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33"
+FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33 A514 A516 A515 A520 A527 A57 A37 A113 A54 A519 A510 A517a A53 A55 A58 A59 A518 A511 A525 A517b A521 A51 A136 A522 A512 A526 L2F1"
 fcommit() {
 	case $1 in
 	S2) echo a823dc1 ;; D88) echo f070f3e ;; D90) echo b3e2ab5 ;; D93) echo dd141e1 ;; D94) echo d056405 ;;
 	A43) echo cc22349 ;; A117) echo d609408 ;; A122) echo fb2cd44 ;; A133) echo 0da7dd2 ;;
-	A134) echo df0349e ;; A135) echo a0048b0 ;; A139) echo 6d1bc4f ;; A33) echo 5d9282c ;;
+	A134) echo df0349e ;; A135) echo a0048b0 ;; A139) echo 6d1bc4f ;; A33) echo 5d9282c ;; A514) echo 7d13066 ;;
+	A516) echo 60fff95 ;; A515) echo 2f78eaa ;; A520) echo cf7bbc5 ;; A527) echo e19e767 ;; A57) echo 8d151f1 ;;
+	A37) echo cb47ce5 ;; A113) echo eac9cd3 ;; A54) echo e0f308c ;; A519) echo ee36d34 ;;
+	A510) echo 402408f ;; A517a) echo c2322a8 ;; A53) echo a57df31 ;; A55) echo dab3231 ;; A58) echo eae7a09 ;;
+	A59) echo b0e8cf7 ;; A518) echo 0ae4fd8 ;; A511) echo d7a42b0 ;; A525) echo cf5cae1 ;; A517b) echo 55e258b ;;
+	A521) echo 1961eba ;; A51) echo 3dfa15d ;; A136) echo 3a26e93 ;; A522) echo 1b6b334 ;;
+		A512) echo 5d8b7ea ;; A526) echo decd27c ;; L2F1) echo 193815f ;;
 	esac
 }
 fdesc() {
@@ -184,6 +234,33 @@ fdesc() {
 	A135) echo "A1-35: integer flags of quill-relay are read in base 10 only" ;;
 	A139) echo "A1-39: append says how many records are stored after a permanent refusal" ;;
 	A33) echo "A3-3: a refusal's log line names the source address (addr=), the relay's version" ;;
+	A514) echo "A5-14: a refusal's log line ends with the bound= it hit, the enrolment budgets have a cause, and a lease_held or lease_lost one ends with topic= and consumer= (the relay's version)" ;;
+	A516) echo "A5-16: a key that has expired is refused under its principal as kind=key_expired, not as a stranger (the relay's version)" ;;
+	A515) echo "A5-15: the first use of a retiring key is logged once, 'retiring key in use' (the relay's version)" ;;
+	A520) echo "A5-20: a connection closed by limits.conns, limits.conns_per_address or limits.auth_timeout is logged (the relay's version)" ;;
+	A527) echo "A5-27: a stop whose drain period ran out says so and how many requests were cut (the relay's version)" ;;
+	A57) echo "A5-7: a client whose lease renewal failed says so at Warn, once a minute (the client's version)" ;;
+	A37) echo "A3-7: limits.leases, a relay-wide cap on consumer leases (read, not compared: the other ref has no such limit)" ;;
+	A113) echo "A1-13: a bindings file that was loaded and is gone is 503 busy, not 401 (read, not compared)" ;;
+	A54) echo "A5-4: the relay's own lines go through the log queue that never blocks (read: only the order and the moment of a line change; the stall experiment shows the relay answers and stops with its stderr stalled)" ;;
+	A519) echo "A5-19: with the log queue full Warn and Error are kept and the drops are said at Warn with a count at each level (the stall experiment; not compared)" ;;
+	A510) echo "A5-10: the SIGUSR1 state is written at the lowest of Info, Warn and Error the log keeps, so it shows at log_level warn and error (the relay's version)" ;;
+	A517a) echo "A5-17: the reloaded line counts the topics served after the reload (same attribute, same value in a healthy reload)" ;;
+	A53) echo "A5-3: the topic's state line ends with disk_full, flush_failing, buffered_records and last_flush_ok (the relay's version)" ;;
+	A55) echo "A5-5: the topic's state line ends with stale_consumers and dropped_segments (the relay's version)" ;;
+	A58) echo "A5-8: the topic's state line has evicted= and expired=, a checkpoint that forgot streams and a rebuild that dropped streams are each a Warn, the command's stat says it (the relay's and the command's version)" ;;
+	A59) echo "A5-9: an append that records a gap is a Warn ('stream gap recorded'), and the topic's state line has gaps= (the relay's version)" ;;
+	A518) echo "A5-18: the topic's state line has checkpoint_age= and checkpoint_failing=, the command's stat says a checkpoint cannot be written (the relay's and the command's version)" ;;
+	A511) echo "A5-11: a topic whose log is being reopened leaves head, first and bytes out of its state line, and the command's stat says how many times a log was reopened (the relay's and the command's version)" ;;
+	A525) echo "A5-25: a 416 gap refusal ends with from= and to=, a hole is a Warn when the log opens, the topic's state line has records=, holes= and holes_unknown= (the relay's version)" ;;
+	A517b) echo "A5-17: the SIGUSR1 dump starts with a part= line for access, keys and topics (the relay's version)" ;;
+	A521) echo "A5-21: the serving and reloaded lines end with bound_keys= and pending_tokens= (or bindings_err=), a start or reload with no bindings file says so, and bindings that cannot be read are a Warn (the relay's version)" ;;
+	A136) echo "A1-36: a reload that moves the relay to a key that was not announced as next_key first is a Warn, and the reloaded line says key_announced=false (the relay's version; it is older than wave A5 and v0.1.5 lacks it)" ;;
+	A522) echo "A5-22: an enrolment answered 503 busy with a Retry-After removes the key file and says the token is unspent and when to try it again (the client's version)" ;;
+	A512) echo "A5-12: the serving and reloaded lines and the keys part of the dump name the key announced as next_key (next_key=PIN or none), and the reload that completes a key change that was announced is a Warn (the relay's version)" ;;
+	A526) echo "A5-26: the topic's state line ends with locked_figures=read, in_flight and sync_wait, and a refusal at a request slot names the topic asked for (topic=) when the relay serves it (the relay's version)" ;;
+	L2F1) echo "L2F-1: a bracketed host of a token's address must be an IPv6 address, so enrol issue refuses [192.0.2.1]:7443 (the command's version)" ;;
+	A51) echo "A5-1: the shipper looks at the relay's mark after a retried send and on waking from idle, and says a gap over records it shipped in a Warn (the shipper's version)" ;;
 	esac
 }
 for f in $FEATURES; do
@@ -198,6 +275,7 @@ differs() { if has A "$1"; then has B "$1" && return 1; return 0; else has B "$1
 # that ref is expected to show. Otherwise the input passes unchanged.
 mask() {
 	local f=$1 exp=$2 tag=$3 in role
+	MASK_TAG=$tag
 	in=$(mktemp "$T/mask.XXXXXX")
 	cat > "$in"
 	if differs "$f" && type -t "rule_${f}_${exp}" >/dev/null 2>&1; then
@@ -403,6 +481,25 @@ rule_A33_matrix() {
 	*) cat ;;
 	esac
 }
+# A5-14: the relay that has it ends the log line of a lease_held or lease_lost refusal with the topic and the
+# consumer (the matrix names events and c1); the line is rewritten to the old form only when it has exactly the
+# expected shape, with or without the addr= of A3-3, and a relay that lacks it passes unchanged. The other forms
+# of A5-14 (bound=, the non-nil cause of the enrolment budgets) are provoked by the logs experiment, with rules of its own.
+rule_A514_matrix() {
+	case $1 in
+	has) sed -E 's/^( *[0-9]+ level=WARN msg="request refused" principal=[^ ]+ kind=lease_(held|lost) held_back=[0-9]+( addr=127\.0\.0\.1)? status=[0-9]+ cause=<nil>) topic=events consumer=c1$/\1/' ;;
+	*) cat ;;
+	esac
+}
+# A5-9: an append that records a gap is a Warn on the relay that has it (the matrix makes one: a first sequence of 10 after
+# a stream of 6); the relay that lacks it says nothing. The line is deleted only in exactly this form, and a relay that has
+# the feature must show it (see exp_matrix).
+rule_A59_matrix() {
+	case $1 in
+	has) grep -v -E '^ *[0-9]+ level=WARN msg="stream gap recorded" principal=[a-z0-9_-]+ kind=stream_gap held_back=[0-9]+ topic=events range=[0-9]+-[0-9]+ addr=127\.0\.0\.1$' ;;
+	*) cat ;;
+	esac
+}
 rule_S2_matrix() {
 	case $1 in
 	has) sed -E "s/ERR ${S2HINT_RE}(relay: 413 )/ERR \\1/" ;;
@@ -488,7 +585,7 @@ exp_matrix() {
 		cell_matrix "$C" "$R" > "$raw" 2>&1 || diverge matrix "client $(ref $C) against relay $(ref $R): the cell could not be run" "$raw"
 		canon matrix "$C" "$raw" "$T/out/matrix-$C$R.txt" S2
 		# the log lines in the cell are the relay's: its ref, not the client's, says whether it has A3-3
-		canon matrix "$R" "$T/out/matrix-$C$R.txt" "$T/out/matrix-$C$R.txt.n" A33 && mv "$T/out/matrix-$C$R.txt.n" "$T/out/matrix-$C$R.txt"
+		canon matrix "$R" "$T/out/matrix-$C$R.txt" "$T/out/matrix-$C$R.txt.n" A33 A514 A59 && mv "$T/out/matrix-$C$R.txt.n" "$T/out/matrix-$C$R.txt"
 		check_has matrix "$raw" "ACK {Accepted:6 Duplicates:0 Gap:0 HWM:6}" "$C/$R: the first batch accepted"
 		check_has matrix "$raw" "ACK {Accepted:2 Duplicates:0 Gap:3 HWM:11}" "$C/$R: a gap is accepted and counted"
 		check_has matrix "$raw" "ACK {Accepted:1 Duplicates:1 Gap:0 HWM:12}" "$C/$R: an overlap is one duplicate and one new"
@@ -496,6 +593,10 @@ exp_matrix() {
 		check_has matrix "$raw" "[status 413 code too_large]" "$C/$R: a record over the body limit is 413 too_large"
 		# a relay that has A3-3 must show the address: the rule above only allows it, it would not notice its absence
 		if has "$R" A33; then check_has matrix "$raw" 'kind=too_large held_back=0 addr=127.0.0.1 status=413' "$C/$R: a refusal's log line names the source address (A3-3)"; fi
+		# likewise A5-14: the rule only allows topic= and consumer=, it would not notice their absence
+		if has "$R" A514; then check_has matrix "$raw" 'kind=lease_held held_back=0 addr=127.0.0.1 status=409 cause=<nil> topic=events consumer=c1' "$C/$R: a lease_held refusal's log line names the topic and the consumer (A5-14)"; fi
+		# likewise A5-9: the rule only allows the Warn of a recorded gap (the cell's first=10 after 6 records, so the range 7-9)
+		if has "$R" A59; then check_has matrix "$raw" 'level=WARN msg="stream gap recorded" principal=prod kind=stream_gap held_back=0 topic=events range=7-9 addr=127.0.0.1' "$C/$R: an append that records a gap is a Warn naming the principal, the topic, the range and the address, and not the stream (A5-9)"; fi
 		check_count matrix "$raw" "ACK {Accepted:0 Duplicates:6 Gap:0 HWM:6}" 1 "$C/$R: the repeat of the first batch is all duplicates"
 		check_count matrix "$raw" "ACK {Accepted:0 Duplicates:6 Gap:0 HWM:13}" 1 "$C/$R: the same batch after a restart is all duplicates"
 		check_has matrix "$raw" "CONS commit 4 err <nil>" "$C/$R: first commit"
@@ -530,8 +631,10 @@ cell_wire() { # RELAY-TAG
 	local R=$1 PRB D URL PORT S=00112233445566778899aabbccddeeff n lease=/v1/topics/events/consumers/cc/lease
 	PRB=$(probe "$R")
 	world "wire-$R" "$R" '{"read_timeout":"2s"}' || return 1
+	# a principal whose grants name a topic the relay does not serve: its requests for that topic are 404 unknown_topic
+	sed 's/"principals":{/"principals":{"ghost":{"read":["ghost"],"append":["ghost"],"consume":{"ghost":["*"]}},/' "$D/access.json" > "$D/access.json.n" && mv "$D/access.json.n" "$D/access.json" && chmod 600 "$D/access.json" || return 1
 	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
-	for k in "prod prod" "rdr rdr" "conly conly"; do set -- $k; mkkey "$D" "$1" "$R" "$2" "$R" || return 1; done
+	for k in "prod prod" "rdr rdr" "conly conly" "ghost ghost"; do set -- $k; mkkey "$D" "$1" "$R" "$2" "$R" || return 1; done
 	rcli "$R" keygen -out "$D/stranger.key" -relay "$URL" -pin "$(cat "$D/pin")" > /dev/null || return 1 # a key nobody bound
 	rq() { # LABEL KEY SUBCOMMAND ARGS...: one line, the helper's summary of the answer
 		local label=$1 key=$2 sub=$3; shift 3
@@ -552,6 +655,11 @@ cell_wire() { # RELAY-TAG
 			sed 's/^ERR request not answered$/STATUS 413 code=too_large members=code,message,version/')"
 	done
 	rq topics rdr rawreq -path /v1/topics
+	rq unknown-topic-head ghost rawreq -path /v1/topics/ghost/head
+	rq unknown-topic-records ghost rawreq -path "/v1/topics/ghost/records?from=1"
+	rq unknown-topic-stat ghost rawreq -path /v1/topics/ghost/stat
+	rq unknown-topic-lease ghost rawreq -method POST -path /v1/topics/ghost/consumers/cc/lease -body '{}'
+	rq unknown-topic-not-granted rdr rawreq -path /v1/topics/ghost/head
 	rq unauthenticated stranger rawreq -path /v1/topics
 	rq unknown-route rdr rawreq -path /v1/nope
 	rq method-not-allowed rdr rawreq -method DELETE -path /v1/topics
@@ -614,6 +722,10 @@ exp_wire() {
 		check_has wire "$raw" "append-new: STATUS 200 ack=01" "relay $R: a valid append is acknowledged"
 		check_has wire "$raw" "append-version-2: STATUS 400 code=malformed" "relay $R: an unknown version byte is 400"
 		check_has wire "$raw" "method-not-allowed: STATUS 405 Allow=" "relay $R: a wrong method is 405 with Allow"
+		for n in head records stat lease; do
+			check_has wire "$raw" "unknown-topic-$n: STATUS 404 code=unknown_topic members=code,message,version" "relay $R: a request for a topic the relay does not serve, by a principal granted it, is 404 unknown_topic ($n)"
+		done
+		check_has wire "$raw" "unknown-topic-not-granted: STATUS 403 code=forbidden members=code,message,version" "relay $R: and by a principal not granted it is 403 forbidden"
 		# the control bodies, member by member, as docs/protocol.md names them
 		check_has wire "$raw" 'lease-empty: STATUS 200 body={"lag":7,"offset":1,"protected":false,"token":"*","ttl_ms":30000}' "relay $R: a lease answer names token, ttl_ms, offset, lag and protected"
 		check_has wire "$raw" 'commit-next: STATUS 200 body={"lag":6,"offset":2}' "relay $R: a commit answer names offset and lag"
@@ -729,7 +841,110 @@ exp_restore() {
 		check_has restore "$raw" "records after the restore: $want" "the shipper of $(ref $S), against the relay of $(ref $R), after a restore from a backup"
 	done
 	differs D93 && note_allowed D93 restore
+	exp_restorerun
 	return 0
+}
+
+# A5-1: a relay restored from a backup under a shipper that keeps running. It ships 60 records, the relay is stopped, copied and
+# started, 40 more are shipped, and the relay is stopped, put back to the copy and started: its mark is 60 and the shipper's
+# offset is 101. The shipper then has nothing to send for longer than five seconds (the least wait before it asks the relay for
+# the mark again) and ten more records arrive. A shipper that has A5-1 asks, says in a Warn that the relay lost what it had
+# acknowledged and ships again from the mark (110 records are stored); one that lacks it sends the ten, and the relay records a
+# gap over the forty (70 are stored) and the shipper says so at Info. With "fast" the restore is over, and the ten records
+# are written, within three seconds of the last acknowledgement, so that the shipper does not ask (it has gone less than its five
+# seconds without a send): a batch that begins where the last ended is then told of a gap, and a shipper that has A5-1 says in
+# a Warn that the relay holds less than it shipped (from 61 to 100, 40 sequences), where one that lacks it says what it always
+# said at Info. That is a race against the shipper's five seconds, which a loaded machine can lose: the cell says "too slow"
+# when it did and exp_restorerun runs it again, up to four times. The Error of a rewound edge log at the new points is not provoked.
+cell_restorerun() { # SHIPPER-TAG RELAY-TAG [fast]
+	local S=$1 R=$2 mode=${3:-} PS D URL PORT E sp i a b
+	PS=$(probe "$S")
+	world "restorerun-$S" "$R" || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" ship "$S" ship "$R" && mkkey "$D" rdr "$S" rdr "$R" || return 1
+	E=$D/edge
+	sizes() { local i out=100; for i in $(seq 2 "$1"); do out="$out,100"; done; echo "$out"; }
+	"$PS" edgewrite -dir "$E" -sizes "$(sizes 60)" > /dev/null
+	"$(bin "$S")/quill-ship" run -dir "$E" -identity "$D/ship.key" -topic events > "$D/ship.log" 2>&1 &
+	sp=$!; track "$sp"
+	wait_for mark_is "$D" "$R" ship 60 || echo "the shipper did not ship 60"
+	stop_relay "$D" || echo "the relay did not stop"
+	cp -R "$D/root" "$D/root.snap"
+	start_relay "$D" "$R" || { echo "the relay did not restart"; return 1; }
+	"$PS" edgewrite -dir "$E" -seed 500 -sizes "$(sizes 40)" > /dev/null
+	wait_for mark_is "$D" "$R" ship 100 || echo "the shipper did not ship 100"
+	a=$(date +%s)
+	stop_relay "$D" || echo "the relay did not stop"
+	rm -rf "${D:?}/root" && mv "$D/root.snap" "$D/root"
+	start_relay "$D" "$R" || { echo "the relay did not start on the restored root"; return 1; }
+	echo "restored relay: $(streams_masked "$D" "$R" ship)"
+	if [ "$mode" = fast ]; then
+		b=$(date +%s)
+		[ $((b - a)) -le 2 ] || echo "too slow: the restore took $((b - a)) s"
+	else
+		sleep 7
+	fi
+	"$PS" edgewrite -dir "$E" -seed 900 -sizes "$(sizes 10)" > /dev/null
+	wait_for mark_is "$D" "$R" ship 110 || echo "the shipper did not ship 110"
+	sleep 1
+	kill -INT "$sp" 2>/dev/null
+	for i in $(seq 1 100); do kill -0 "$sp" 2>/dev/null || break; sleep 0.1; done
+	kill -0 "$sp" 2>/dev/null && { kill -KILL "$sp" 2>/dev/null; echo "the shipper did not stop on SIGINT"; }
+	wait "$sp" 2>/dev/null; echo "shipper rc=$?"; untrack "$sp"
+	echo "records after the restore: $("$PS" readall -key "$D/rdr.key" -relay "$URL" | wc -l | tr -d ' ')"
+	echo "--- the lines of the shipper above Info, and its gap line"
+	shipnorm "$D" < "$D/ship.log" | grep -E 'level=(WARN|ERROR) |msg="the relay recorded a gap in the stream"' | grep -v 'msg="the relay did not take the records; retrying"' | cut -c1-400
+	stop_relay "$D"
+}
+
+exp_restorerun() {
+	local S R=B raw
+	for S in A B; do
+		raw="$T/out/restorerun-$S.raw"
+		cell_restorerun "$S" "$R" > "$raw" 2>&1 || diverge restore "shipper $(ref $S) kept running through a restore: the cell could not be run" "$raw"
+		check_none restore "$raw" '^the (shipper|relay) did not' "the shipper of $(ref $S) kept running through a restore: every step ran"
+		check_has restore "$raw" "restored relay: " "the shipper of $(ref $S): the relay was restored"
+		if has "$S" A51; then
+			check_has restore "$raw" "records after the restore: 110" "the shipper of $(ref $S) against the relay of $(ref $R): a shipper that was idle while the relay was restored asks for the mark and ships again from it (A5-1)"
+			check_line restore "$raw" "level=WARN msg=\"the relay's mark is below this shipper's offset: the relay lost records it had acknowledged; they are shipped again from the mark if the edge still holds them\" relay_hwm=60 offset=101" "the shipper of $(ref $S): it says the relay's mark is below its offset (A5-1)"
+			check_line restore "$raw" "level=WARN msg=\"shipping again from the relay's mark\" from=61 was=101 records=40" "the shipper of $(ref $S): and that it ships again from the mark, from where, from what offset and how many records (A5-1)"
+			check_none restore "$raw" '^level=INFO msg="the relay recorded a gap in the stream"' "the shipper of $(ref $S): it records no gap, for nothing was lost (A5-1)"
+		else
+			check_has restore "$raw" "records after the restore: 70" "the shipper of $(ref $S) against the relay of $(ref $R): a shipper that only asks at its start sends past the mark, and the relay records the gap"
+			# v0.1.5 writes sequences and before; a later shipper (A3-15) adds held_back, the count of lines held back in the minute
+			check_re restore "$raw" '^level=INFO msg="the relay recorded a gap in the stream" sequences=40 before=101( held_back=0)?$' "the shipper of $(ref $S): it says at Info that the relay recorded a gap of 40 before 101"
+		fi
+	done
+	differs A51 && note_allowed A51 restore
+	exp_restorefast
+	return 0
+}
+
+# The same cell with the restore over within three seconds: the shipper keeps its offset and does not ask, the ten records it sends
+# are told of a gap that begins where its last send ended, and a shipper that has A5-1 says that the relay holds less than it shipped.
+exp_restorefast() {
+	local S R=B raw try
+	for S in A B; do
+		raw="$T/out/restorefast-$S.raw"
+		for try in 1 2 3 4; do
+			cell_restorerun "$S" "$R" fast > "$raw" 2>&1 || diverge restore "shipper $(ref $S) kept running through a restore that was over at once: the cell could not be run" "$raw"
+			grep -q '^too slow' "$raw" || break
+		done
+		if grep -q '^too slow' "$raw"; then
+			diverge restore "the restore took more than two seconds in each of four tries, so the shipper of $(ref $S) asked the relay for its mark before the ten records, and the Warn that the relay holds less could not be provoked (the machine is too loaded?)" "$raw"
+			continue
+		fi
+		check_none restore "$raw" '^the (shipper|relay) did not' "the shipper of $(ref $S) kept running through a restore that was over at once: every step ran"
+		check_has restore "$raw" "records after the restore: 70" "the shipper of $(ref $S) against the relay of $(ref $R): a shipper that did not ask sends past the mark, and the relay records the gap"
+		if has "$S" A51; then
+			check_line restore "$raw" "level=WARN msg=\"the relay holds less than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold them\" from=61 to=100 sequences=40 held_back=0" "the shipper of $(ref $S): it says the relay holds less than it shipped, from where to where and how many sequences (A5-1)"
+			check_none restore "$raw" '^level=INFO msg="the relay recorded a gap in the stream"' "the shipper of $(ref $S): a gap over what it shipped is the Warn, not the Info of a gap over what the edge deleted (A5-1)"
+			check_none restore "$raw" '^level=WARN msg="shipping again from the relay.s mark"' "the shipper of $(ref $S): it did not ask, so it does not ship again from the mark (A5-1)"
+		else
+			check_re restore "$raw" '^level=INFO msg="the relay recorded a gap in the stream" sequences=40 before=101( held_back=0)?$' "the shipper of $(ref $S): it says at Info that the relay recorded a gap of 40 before 101"
+			check_none restore "$raw" 'the relay holds less than this shipper shipped' "the shipper of $(ref $S): it has no Warn that the relay holds less"
+		fi
+	done
 }
 
 # ---------------------------------------------------------------- kill: SIGKILL mid-request, restart under the other ref
@@ -1052,6 +1267,40 @@ exp_upgrade() {
 
 # ---------------------------------------------------------------- enrol: a token issued by one ref's command and redeemed by the other's
 
+# A5-22: the command that has the feature, refused by a 503 busy with a Retry-After, says the token is unspent, removes the key
+# file, and the token enrols later; the command that lacks it says the outcome is unknown, keeps the key file, and the token
+# is not tried again here. The exact new form becomes the exact old one, and nothing else is rewritten.
+rule_A522_enrol() {
+	case $1 in
+	has) sed -E -e 's#^(quill-relay enrol: relay client: )the relay did not process the enrolment, so the token is unspent and can be tried again after <n> seconds \((relay: 503 busy: the relay is at its limit of 1 enrolment attempts a minute)\)$#\1the outcome of the enrolment is unknown: the relay may hold the key in <D>/e.key (\2); run Topics with it, or `enrol list` on the relay, to see whether it does, then remove the file or enrol again with a new token#' \
+		-e 's#^no key file$#the key file was kept#' -e '/^enrolled as prod$/d' ;;
+	*) cat ;;
+	esac
+}
+# cell_enrolbusy RELAY-TAG CLIENT-TAG: a relay that admits one enrolment attempt a minute (the first is spent on a token that
+# is not one) answers the next 503 busy with a Retry-After, before it reads the token. What the command of CLIENT-TAG does with
+# that: its status, its message, whether it kept the key file, and, once the minute is over, whether the same token still enrols.
+cell_enrolbusy() {
+	local R=$1 C=$2 PC D URL PORT tok rc
+	PC=$(probe "$R")
+	clear_minute
+	world "enb-$R$C" "$R" '{"enrol_attempts":1,"enrol_attempts_per_address":100}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	rcli "$R" keygen -out "$D/st.key" -relay "$URL" -pin "$(cat "$D/pin")" > /dev/null || return 1
+	tok=$(rcli "$R" enrol issue -addr "127.0.0.1:$PORT" -key "$D/relay.key" -principal prod -root "$D/root") || return 1
+	"$PC" rawreq -key "$D/st.key" -relay "$URL" -method POST -path /v1/enrol -body '{"secret":"x"}' | sed -E 's/Retry-After="[0-9]+"/Retry-After=<s>/'
+	printf '%s\n' "$tok" | rcli "$C" enrol -out "$D/e.key" - > "$D/e.out" 2>&1; rc=$?
+	echo "status $rc"
+	sed -E -e "s#$D#<D>#g" -e 's/127\.0\.0\.1:[0-9]+/<addr>/g' -e 's/after [0-9]+ seconds/after <n> seconds/' -e 's/[0-9a-f]{64}/<pin>/g' "$D/e.out"
+	if [ -e "$D/e.key" ]; then echo "the key file was kept"; else echo "no key file"; fi
+	if has "$C" A522; then
+		# the token is unspent: when the minute is over it enrols
+		sleep $((61 - 10#$(date +%S)))
+		printf '%s\n' "$tok" | rcli "$C" enrol -out "$D/e2.key" - 2>&1 | sed -E 's/^(enrolled as [a-z]+).*/\1/'
+	fi
+	stop_relay "$D" || echo "the relay did not stop"
+}
+
 exp_enrol() {
 	local R X Y pa pb raw n=0 rc
 	for R in A B; do
@@ -1074,6 +1323,19 @@ exp_enrol() {
 	done
 	say "   $n enrolments issued and redeemed across the refs"
 	for R in A B; do eval "D=\$DIR_$R"; stop_relay "$D"; done
+	# a relay at its enrolment budget, under the command of each ref (the relay of B: both refs answer it the same)
+	for X in A B; do
+		raw="$T/out/enrolbusy-$X.raw"
+		cell_enrolbusy B "$X" > "$raw" 2>&1 || diverge enrol "the command of $(ref $X) against a relay at its enrolment budget: the cell could not be run" "$raw"
+		canon enrol "$X" "$raw" "$T/out/enrolbusy-$X.txt" A522
+		if has "$X" A522; then
+			check_re enrol "$raw" '^status 1$' "$X: a refused enrolment exits 1 (A5-22)"
+			check_re enrol "$raw" '^quill-relay enrol: relay client: the relay did not process the enrolment, so the token is unspent and can be tried again after <n> seconds [(]relay: 503 busy: the relay is at its limit of 1 enrolment attempts a minute[)]$' "$X: an enrolment answered 503 busy says the token is unspent and when to try again (A5-22)"
+			check_re enrol "$raw" '^no key file$' "$X: and leaves no key file (A5-22)"
+			check_re enrol "$raw" '^enrolled as prod$' "$X: and the same token enrols once the minute is over (A5-22)"
+		fi
+	done
+	compare enrol "an enrolment answered 503 busy: the command of $REFA against the command of $REFB" "$T/out/enrolbusy-A.txt" "$T/out/enrolbusy-B.txt"
 }
 
 # ---------------------------------------------------------------- rotate: a key rotated by one ref's command, then by the other's
@@ -1097,6 +1359,7 @@ cell_rotate() { # RELAY-TAG FIRST-CLI-TAG
 	echo "new key: $(topics_word "$D/prod.key" "$R")"
 	echo "key retired by the first rotation, in its grace period: $(topics_word "$D/old0.key" "$R")"
 	echo "key retired by the second rotation, in its grace period: $(topics_word "$D/old1.key" "$R")"
+	echo "key retired by the first rotation, used again in its grace period: $(topics_word "$D/old0.key" "$R")"
 	sleep 5
 	echo "first retired key after the grace period: $(topics_word "$D/old0.key" "$R")"
 	echo "second retired key after the grace period: $(topics_word "$D/old1.key" "$R")"
@@ -1114,11 +1377,25 @@ exp_rotate() {
 		check_has rotate "$raw" "new key: ok" "relay $R: the rotated key authenticates"
 		check_has rotate "$raw" "key retired by the first rotation, in its grace period: ok" "relay $R: the first retired key still authenticates in its grace period"
 		check_has rotate "$raw" "key retired by the second rotation, in its grace period: ok" "relay $R: the second retired key still authenticates in its grace period"
+		check_has rotate "$raw" "key retired by the first rotation, used again in its grace period: ok" "relay $R: the first retired key authenticates again in its grace period"
 		check_has rotate "$raw" "first retired key after the grace period: refused 401" "relay $R: the first retired key is refused after the grace period"
 		check_has rotate "$raw" "second retired key after the grace period: refused 401" "relay $R: the second retired key is refused after the grace period"
 		check_has rotate "$raw" "new key after the grace period: ok" "relay $R: the new key still authenticates after it"
+		# what the relay logged: a retiring key's first use (A5-15), and an ended key's refusal under its principal (A5-16)
+		a5lines "$T/w/rot-$R" > "$T/out/rotate-$R.log"
+		canon rotate "$R" "$T/out/rotate-$R.log" "$T/out/rotate-$R.txt" A33 A515 A516
+		if has "$R" A515; then
+			check_linecount rotate "$T/out/rotate-$R.log" 'level=INFO msg="retiring key in use" principal=prod key=<pin> expires=<time>' 2 "relay $R: each of the two retiring keys is reported at its first use only, with the principal, the key's pin and the time it ends (A5-15)"
+		fi
+		if has "$R" A516; then
+			check_linecount rotate "$T/out/rotate-$R.log" 'level=WARN msg="request refused" principal=prod kind=key_expired held_back=0 addr=127.0.0.1 status=401 cause="the key <pin> has expired"' 1 "relay $R: a key that has expired is refused under its principal, once, saying it has expired (A5-16)"
+		fi
 	done
+	compare rotate "the relay's log of the rotations: relay $REFA against relay $REFB" "$T/out/rotate-A.txt" "$T/out/rotate-B.txt"
 }
+rule_A33_rotate() { rule_A33_logs "$@"; }
+rule_A515_rotate() { rule_A515_logs "$@"; }
+rule_A516_rotate() { rule_A516_logs "$@"; }
 
 # ---------------------------------------------------------------- keyfiles: key files made by one ref used by the other
 
@@ -1232,7 +1509,7 @@ cli_row() { # TAG NAME ARGS... : the row's status and the first lines of what it
 	local t=$1 name=$2 out rc; shift 2
 	out=$(bounded 60 "$(bin "$t")/quill-relay" "$@" 2>&1 < /dev/null); rc=$?
 	printf 'row=%s rc=%s\n' "$name" "$rc"
-	printf '%s\n' "$out" | head -n 3 | sed -E "s#$D#<D>#g; s/[0-9a-f]{32}/<id>/g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/<time>/g; s/127\\.0\\.0\\.1:[0-9]+/<addr>/g; s/	[0-9T:Z-]+	/	<time>	/" | cut -c1-200 | sed 's/^/  /'
+	printf '%s\n' "$out" | head -n 3 | sed -E "s#$D#<D>#g; s/[0-9a-f]{32}/<id>/g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/<time>/g; s/127\\.0\\.0\\.1:[0-9]+/<addr>/g; s/	[0-9T:Z-]+	/	<time>	/; s/qre1_[A-Za-z0-9_-]+/<token>/" | cut -c1-200 | sed 's/^/  /'
 }
 
 cli_table() { # TAG
@@ -1256,6 +1533,9 @@ cli_table() { # TAG
 	cli_row "$t" no-arguments
 	cli_row "$t" unknown-verb frobnicate
 	cli_row "$t" enrol-bad-token enrol -out "$k/never.key" not-a-token
+	cli_row "$t" issue-ipv6 enrol issue -root "$k/root" -key "$k/relay.key" -addr '[::1]:7443' -principal edge
+	cli_row "$t" issue-bracketed-ipv4 enrol issue -root "$k/root" -key "$k/relay.key" -addr '[192.0.2.1]:7443' -principal edge
+	cli_row "$t" issue-bracketed-name enrol issue -root "$k/root" -key "$k/relay.key" -addr '[relay.example]:7443' -principal edge
 	out=$("$(bin "$t")/quill-ship" version 2>&1 < /dev/null); rc=$?
 	printf 'row=ship-version rc=%s first=%s\n' "$rc" "$(printf '%s\n' "$out" | head -n 1 | cut -c1-60)"
 }
@@ -1270,6 +1550,15 @@ rule_A139_cli() {
 	*) sed -E -e 's/^  quill-relay append: the relay has not acknowledged every record; they may or may not be stored: relay: 403 forbidden: .*$/  REFUSED-AND-COUNTED/' \
 		-e 's/^  quill-relay append: [0-9]+ records were appended on stream <id> and the relay has not acknowledged every one; they may or may not be stored: relay: 403 forbidden: .*$/  REFUSED-AND-COUNTED/' ;;
 	esac
+}
+# L2F-1: a token's address that is a bracketed IPv4 address or name is refused by the command that has it (it was issued before, a token
+# that no client could redeem). The two rows are put in one word, the new refusal and the old token each in exactly its form.
+rule_L2F1_cli() {
+	if [ "$1" = has ]; then
+		awk '/^row=issue-bracketed-(ipv4|name) rc=1$/ { name = $1; getline; if ($0 ~ /^  quill-relay enrol issue: -addr: "\[[^]]*\]:7443" is not host:port$/) { print name " FEATURE-GATED"; next } else { print name " rc=1"; print; next } } { print }'
+	else
+		awk '/^row=issue-bracketed-(ipv4|name) rc=0$/ { name = $1; getline; if ($0 == "  <token>") { print name " FEATURE-GATED"; next } else { print name " rc=0"; print; next } } { print }'
+	fi
 }
 rule_A43_cli() {
 	case $1 in
@@ -1286,9 +1575,17 @@ exp_cli() {
 	printf 'a\nbb\nccc\n' > "$D/lines.txt"
 	"$(probe B)" streamappend -key "$D/prod.key" -relay "$URL" -stream $S1 -first 1 -sizes 1,2,3 > /dev/null
 	for t in A B; do cli_table "$t" > "$T/out/cli-$t.raw" 2>&1; done
-	for t in A B; do canon cli "$t" "$T/out/cli-$t.raw" "$T/out/cli-$t.txt" A135 A139 A43; done
+	for t in A B; do canon cli "$t" "$T/out/cli-$t.raw" "$T/out/cli-$t.txt" A135 A139 A43 L2F1; done
 	check_has cli "$T/out/cli-A.raw" "row=read rc=0" "the command of $REFA reads"
 	check_has cli "$T/out/cli-B.raw" "row=read rc=0" "the command of $REFB reads"
+	for t in A B; do
+		check_has cli "$T/out/cli-$t.raw" "row=issue-ipv6 rc=0" "the command of $t issues a token for a bracketed IPv6 address"
+		if has "$t" L2F1; then
+			check_has cli "$T/out/cli-$t.raw" "row=issue-bracketed-ipv4 rc=1" "the command of $t refuses a token for a bracketed IPv4 address (L2F-1)"
+			check_has cli "$T/out/cli-$t.raw" "row=issue-bracketed-name rc=1" "the command of $t refuses a token for a bracketed name (L2F-1)"
+			check_has cli "$T/out/cli-$t.raw" '  quill-relay enrol issue: -addr: "[192.0.2.1]:7443" is not host:port' "the command of $t says the address is not host:port (L2F-1)"
+		fi
+	done
 	compare cli "the commands of $REFA and $REFB against one relay" "$T/out/cli-A.txt" "$T/out/cli-B.txt"
 	stop_relay "$D"
 }
@@ -1324,6 +1621,1204 @@ exp_format() {
 			diverge format "the topic log of the relay of $(ref $t) has no quill.format where this check looks for it"
 		fi
 	done
+}
+
+# ---------------------------------------------------------------- logs: what the relay and the client say when a bound is hit
+
+# The log forms of wave A5 are what an operator reads when the relay degrades. Each is provoked here and its
+# line must have exactly the form below: the allow-list rewrites a new form to the old one only when it has
+# exactly the expected shape, and a relay that has the feature must show it (a presence check on the whole
+# line), so that neither a form that regressed nor one that was removed can pass. A bound is provoked with a
+# small limit and the smallest load that meets it; every scenario runs on a relay of its own, so that the
+# budget of one line a minute is fresh.
+
+# a5norm: a log line with its time, its keys' pins and the time of a key's end masked, so that two runs compare.
+a5norm() {
+	sed -E 's/^time=[^ ]+ //; s/[0-9a-f]{64}/<pin>/g; s/ expires=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/ expires=<time>/'
+}
+# a5lines DIR: the lines of a relay's logs that this experiment reads, in the order written, masked.
+a5lines() {
+	cat "$1"/log.* | grep -E 'level=(WARN|ERROR) |msg="retiring key in use"|msg=("stopping: finishing the requests in flight"|stopped)$' | a5norm | sed "s#$1#<D>#g"
+}
+# check_line EXP FILE LINE DESCRIPTION: the file holds the line, whole.
+check_line() {
+	grep -qxF -- "$3" "$2" || diverge "$1" "expected, and not found: $4 (looked for the line: $3)" "$2"
+}
+# check_linecount EXP FILE LINE N DESCRIPTION: the file holds the line, whole, N times.
+check_linecount() {
+	local n; n=$(grep -cxF -- "$3" "$2")
+	[ "$n" = "$4" ] || diverge "$1" "expected $4 of: $5 (found $n of the line: $3)" "$2"
+}
+# check_seq EXP FILE DESCRIPTION LINE...: the file holds the lines one right after the other.
+check_seq() {
+	local exp=$1 f=$2 d=$3 i=0 n line; shift 3; n=$#
+	local want=("$@")
+	while IFS= read -r line; do
+		if [ "$line" = "${want[$i]}" ]; then i=$((i + 1)); [ "$i" = "$n" ] && return 0
+		elif [ "$line" = "${want[0]}" ]; then i=1
+		else i=0; fi
+	done < "$f"
+	diverge "$exp" "expected, and not found in this order: $d" "$f"
+}
+# scn FILE N...: the part of a cell's output that belongs to the scenarios numbered N (a line "--- N ..." opens one).
+scn() {
+	local f=$1 re; shift
+	re=$(printf '%s|' "$@"); re=${re%|}
+	awk -v re="^($re)$" '/^--- [0-9]+ / { on = ($2 ~ re) } on' "$f"
+}
+# clear_minute: the scenarios that count in a fixed minute do not start in the last seconds of one.
+clear_minute() {
+	local s; s=$(date +%S); s=$((10#$s))
+	[ "$s" -lt 52 ] || sleep $((62 - s))
+}
+# tcp_open FD: a connection to the relay of the world, kept open, that never speaks.
+tcp_open() { eval "exec $1<>\"/dev/tcp/127.0.0.1/\$PORT\""; }
+
+# cell_logs RELAY-TAG: a bound met under each limit that both refs have; the answers and the relay's lines.
+cell_logs() {
+	local R=$1 PC D URL PORT k h1 h2 i
+	PC=$(probe "$R")
+	# One principal (full) meets two bounds of one kind (principal_busy) in a minute: the new relay logs a line for
+	# each, the old one logs the first and counts the second.
+	echo "--- 1 limits.per_principal (full), then limits.concurrent (prod)"
+	world "lg1-$R" "$R" '{"concurrent":2,"per_principal":1,"waiting":1,"waiting_per_principal":1,"wait":"3s"}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; tail -n 5 "$(lastlog "$D")"; return 1; }
+	for k in prod ship full rdr; do mkkey "$D" "$k" "$R" "$k" "$R" || return 1; done
+	bg_probe "$D/s1.out" "$PC" slow -key "$D/full.key" -relay "$URL" -stream $S1 -first 1 -sizes 10 -hold 15s; h1=$BG_PID
+	sleep 1
+	"$PC" rawreq -key "$D/full.key" -relay "$URL" -method GET -path /v1/topics
+	bg_probe "$D/s2.out" "$PC" slow -key "$D/ship.key" -relay "$URL" -stream $S1 -first 1 -sizes 10 -hold 15s; h2=$BG_PID
+	sleep 1
+	"$PC" rawreq -key "$D/prod.key" -relay "$URL" -method GET -path /v1/topics
+	kill "$h1" "$h2" 2>/dev/null; bg_wait "$h1"; bg_wait "$h2"
+	echo "--- 2 limits.waiting_per_principal (full, again), then limits.waiting (rdr)"
+	bg_probe "$D/w1.out" "$PC" rawreq -key "$D/full.key" -relay "$URL" -method GET -path '/v1/topics/events/records?from=1&wait=3000'; h1=$BG_PID
+	sleep 1
+	"$PC" rawreq -key "$D/full.key" -relay "$URL" -method GET -path '/v1/topics/events/records?from=1&wait=3000'
+	"$PC" rawreq -key "$D/rdr.key" -relay "$URL" -method GET -path '/v1/topics/events/records?from=1&wait=3000'
+	bg_wait "$h1"; cat "$D/w1.out"
+	stop_relay "$D" || echo "the relay did not stop"
+	# the two requests cut here, with their bodies half sent, are logged too, in an order that is not fixed
+	echo "--- lines of the relay"; a5lines "$D" | grep -v ' kind=malformed ' | sort
+
+	echo "--- 3 limits.leases_per_principal"
+	world "lg3-$R" "$R" '{"leases_per_principal":1}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" rdr "$R" rdr "$R" || return 1
+	bg_probe "$D/c1.out" "$PC" cons -key "$D/rdr.key" -relay "$URL" -name c1 -n 1 -hold 4s; h1=$BG_PID
+	sleep 1
+	"$PC" cons -key "$D/rdr.key" -relay "$URL" -name c2 -n 1
+	bg_wait "$h1"
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; a5lines "$D"
+
+	echo "--- 4 limits.enrol_attempts_per_address"
+	clear_minute
+	world "lg4-$R" "$R" '{"enrol_attempts":100,"enrol_attempts_per_address":2}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	rcli "$R" keygen -out "$D/st.key" -relay "$URL" -pin "$(cat "$D/pin")" > /dev/null || return 1
+	for i in 1 2 3 4; do "$PC" rawreq -key "$D/st.key" -relay "$URL" -method POST -path /v1/enrol -body '{"secret":"x"}' | sed -E 's/Retry-After="[0-9]+"/Retry-After=<s>/'; done
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; a5lines "$D"
+
+	echo "--- 5 limits.enrol_attempts"
+	clear_minute
+	world "lg5-$R" "$R" '{"enrol_attempts":2,"enrol_attempts_per_address":100}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	rcli "$R" keygen -out "$D/st.key" -relay "$URL" -pin "$(cat "$D/pin")" > /dev/null || return 1
+	for i in 1 2 3 4; do "$PC" rawreq -key "$D/st.key" -relay "$URL" -method POST -path /v1/enrol -body '{"secret":"x"}' | sed -E 's/Retry-After="[0-9]+"/Retry-After=<s>/'; done
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; a5lines "$D"
+
+	echo "--- 6 limits.conns, then limits.auth_timeout"
+	world "lg6-$R" "$R" '{"conns":2,"conns_per_address":100,"auth_timeout":"2s"}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	( tcp_open 7; tcp_open 8; tcp_open 9; sleep 3.5 )
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; a5lines "$D"
+
+	echo "--- 7 limits.conns_per_address"
+	world "lg7-$R" "$R" '{"conns":100,"conns_per_address":1,"auth_timeout":"1m"}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	( tcp_open 7; tcp_open 8; sleep 1 )
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; a5lines "$D"
+
+	# A refusal at a request slot (the principal's, then the relay's) of a request for a topic the relay serves names that topic,
+	# and one for a topic it does not serve names none: the name is the relay's, never the request's (A5-26). Scenario 1 asks
+	# for /v1/topics, which names no topic. A budget of a line a minute is per principal, kind and bound: three principals.
+	echo "--- 8 a refusal at a request slot, for a topic the relay serves and for one it does not"
+	world "lg8s-$R" "$R" '{"concurrent":2,"per_principal":1}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; tail -n 5 "$(lastlog "$D")"; return 1; }
+	for k in prod ship full rdr; do mkkey "$D" "$k" "$R" "$k" "$R" || return 1; done
+	bg_probe "$D/s1.out" "$PC" slow -key "$D/full.key" -relay "$URL" -stream $S1 -first 1 -sizes 10 -hold 15s; h1=$BG_PID
+	bg_probe "$D/s2.out" "$PC" slow -key "$D/ship.key" -relay "$URL" -stream $S1 -first 1 -sizes 10 -hold 15s; h2=$BG_PID
+	sleep 1
+	"$PC" rawreq -key "$D/full.key" -relay "$URL" -method GET -path /v1/topics/events/head
+	"$PC" rawreq -key "$D/prod.key" -relay "$URL" -method GET -path /v1/topics/events/head
+	"$PC" rawreq -key "$D/rdr.key" -relay "$URL" -method GET -path /v1/topics/nosuch/head
+	kill "$h1" "$h2" 2>/dev/null; bg_wait "$h1"; bg_wait "$h2"
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; a5lines "$D" | grep -v ' kind=malformed ' | sort
+}
+
+# cell_drain RELAY-TAG: a stop while a request is in flight for longer than the drain period (30 s): the relay
+# cuts the connection, and the new relay says so.
+cell_drain() {
+	local R=$1 PC D URL PORT hp p i
+	PC=$(probe "$R")
+	world "lg8-$R" "$R" || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" || return 1
+	bg_probe "$D/s.out" "$PC" slow -key "$D/prod.key" -relay "$URL" -stream $S1 -first 1 -sizes 10 -hold 45s; hp=$BG_PID
+	sleep 1
+	p=$(cat "$D/pid"); kill -TERM "$p" 2>/dev/null
+	for i in $(seq 1 450); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+	if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null; echo "the relay did not stop within 45 s"; fi
+	wait "$p" 2>/dev/null; untrack "$p"
+	bg_wait "$hp"
+	echo "--- the request in flight"; cat "$D/s.out"
+	echo "--- lines of the relay"; a5lines "$D"
+}
+
+# cell_renew CLIENT-TAG: a client that holds a consumer's lease while the relay goes away says so, once.
+cell_renew() {
+	local C=$1 PC D URL PORT hp
+	PC=$(probe "$C")
+	world "lg9-$C" "$C" '{"lease":"3s"}' || return 1
+	start_relay "$D" "$C" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" rdr "$C" rdr "$C" || return 1
+	bg_probe "$D/r.out" "$PC" renewlog -key "$D/rdr.key" -relay "$URL" -name c1 -hold 8s; hp=$BG_PID
+	wait_for grep -q '^LEASED' "$D/r.out" || { echo "no lease was taken"; cat "$D/r.out"; return 1; }
+	sleep 0.5
+	kill9_relay "$D"
+	bg_wait "$hp"
+	sed -E 's/ err=.* held_back=/ err=<err> held_back=/' "$D/r.out"
+}
+
+# cell_new RELAY-TAG: what only a relay with the feature can be made to say, and what the other ref says
+# differently for a reason that is not a log form: not compared, only read.
+cell_new() {
+	local R=$1 PC D URL PORT h1
+	PC=$(probe "$R")
+	if has "$R" A37; then
+		echo "--- 1 limits.leases"
+		world "ln1-$R" "$R" '{"leases":1}' || return 1
+		start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+		for k in rdr rdr2; do mkkey "$D" "$k" "$R" "$k" "$R" || return 1; done
+		bg_probe "$D/c1.out" "$PC" cons -key "$D/rdr.key" -relay "$URL" -name c1 -n 1 -hold 4s; h1=$BG_PID
+		sleep 1
+		"$PC" cons -key "$D/rdr2.key" -relay "$URL" -name c2 -n 1
+		bg_wait "$h1"
+		stop_relay "$D" || echo "the relay did not stop"
+		echo "--- lines of the relay"; a5lines "$D"
+	fi
+	if has "$R" A113; then
+		echo "--- 2 key_store: the bindings file is gone"
+		world "ln2-$R" "$R" || return 1
+		start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+		mkkey "$D" prod "$R" prod "$R" || return 1
+		"$PC" rawreq -key "$D/prod.key" -relay "$URL" -method GET -path /v1/topics
+		rm -f "$D/root/.relay/bindings"
+		"$PC" rawreq -key "$D/prod.key" -relay "$URL" -method GET -path /v1/topics
+		stop_relay "$D" || echo "the relay did not stop"
+		echo "--- lines of the relay"; a5lines "$D"
+	fi
+}
+
+# The rules of this experiment. Each rewrites, for the ref that has the feature, the exact new form to the old
+# one (or deletes a line the old ref has no form of), and nothing else. A line a relay prints with a different
+# word, a different bound, a different number or a different order of attributes is left alone, and the two
+# refs then differ. The old and new lines are shown in the comment of each.
+#
+# A3-3: ... held_back=N addr=127.0.0.1 status=...    becomes    ... held_back=N status=...
+rule_A33_logs() {
+	case $1 in
+	has) sed -E 's/^(level=WARN msg="request refused" principal=[^ ]+ kind=[^ ]+ held_back=[0-9]+) addr=127\.0\.0\.1( status=[0-9]+ cause=.*)$/\1\2/' ;;
+	*) cat ;;
+	esac
+}
+# A5-14: a refusal by a bound ends with bound=NAME, and the refusals of the two enrolment budgets carry a cause
+# (the old line had <nil>). Each kind is allowed only with the bounds that answer it, and the enrolment causes
+# with the limit this experiment sets (2). The budget is per bound too: a principal that meets two bounds of one kind
+# in a minute has a line for each, where the old relay had the first and counted the second, so the second line of
+# the one case this experiment makes (full, principal_busy, limits.waiting_per_principal, after limits.per_principal) is
+# deleted, in exactly its form:
+#   kind=busy 503            bound=limits.concurrent | limits.waiting | limits.leases
+#   kind=principal_busy 429  bound=limits.per_principal | limits.leases_per_principal
+#   kind=busy 503, no principal   cause="enrolment attempts have reached 2 a minute in all" bound=limits.enrol_attempts
+#   kind=rate_limited 429, no principal   cause="enrolment attempts from this address have reached 2 a minute"
+#                                         bound=limits.enrol_attempts_per_address
+rule_A514_logs() {
+	case $1 in
+	has)
+		sed -E \
+			-e '/^level=WARN msg="request refused" principal=full kind=principal_busy held_back=0( addr=127\.0\.0\.1)? status=429 cause=<nil> bound=limits\.waiting_per_principal$/d' \
+			-e 's/^(level=WARN msg="request refused" principal=[^ ]+ kind=busy held_back=0( addr=127\.0\.0\.1)? status=503 cause=<nil>) bound=limits\.(concurrent|waiting|leases)$/\1/' \
+			-e 's/^(level=WARN msg="request refused" principal=[^ ]+ kind=principal_busy held_back=0( addr=127\.0\.0\.1)? status=429 cause=<nil>) bound=limits\.(per_principal|leases_per_principal)$/\1/' \
+			-e 's/^(level=WARN msg="request refused" principal="" kind=busy held_back=0( addr=127\.0\.0\.1)? status=503 cause=)"enrolment attempts have reached 2 a minute in all" bound=limits\.enrol_attempts$/\1<nil>/' \
+			-e 's/^(level=WARN msg="request refused" principal="" kind=rate_limited held_back=0( addr=127\.0\.0\.1)? status=429 cause=)"enrolment attempts from this address have reached 2 a minute" bound=limits\.enrol_attempts_per_address$/\1<nil>/'
+		;;
+	*) cat ;;
+	esac
+}
+# A5-26: a refusal at a request slot (kind=busy or principal_busy, bound=limits.concurrent or limits.per_principal, as scenario 8
+# makes them) ends with topic=events when the request was for a topic the relay serves. The line is put in the form it had before,
+# and only in exactly this one: a topic on the line of any other refusal, or another topic, stays.
+rule_A526_logs() {
+	case $1 in
+	has) sed -E 's/^(level=WARN msg="request refused" principal=[^ ]+ kind=(busy|principal_busy) held_back=[0-9]+( addr=127\.0\.0\.1)? status=(503|429) cause=<nil>( bound=limits\.(per_principal|concurrent))?) topic=events$/\1/' ;;
+	*) cat ;;
+	esac
+}
+# A5-16: the request of a key that has expired was counted under the strangers' budget, and is now logged under its
+# principal's (kind=key_expired). The old relay's line for it would be
+#   principal="" kind=unauthenticated ... cause="the key PIN is not enrolled"
+# but the strangers' budget has already spoken in the minute this cell runs in (keygen -relay asks the relay with a key
+# that is not yet bound), so the old relay says nothing for it: it only counts it in a later line's held_back. The new
+# line, of exactly this form, is therefore deleted, and the presence check below requires it.
+rule_A516_logs() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="request refused" principal=[a-z0-9_-]+ kind=key_expired held_back=0( addr=127\.0\.0\.1)? status=401 cause="the key <pin> has expired"$' ;;
+	*) cat ;;
+	esac
+}
+# A5-15, A5-20, A5-27, A5-7: lines that are new and that an old relay (or client) has no form of.
+rule_A515_logs() {
+	case $1 in
+	has) grep -v -E '^level=INFO msg="retiring key in use" principal=[a-z0-9_-]+ key=<pin> expires=<time>$' ;;
+	*) cat ;;
+	esac
+}
+rule_A520_logs() {
+	case $1 in
+	has) grep -v -E -e '^level=WARN msg="connection refused" held_back=[0-9]+ addr=127\.0\.0\.1 bound=limits\.(conns|conns_per_address)$' \
+		-e '^level=WARN msg="connection closed" held_back=[0-9]+ addr=127\.0\.0\.1 bound=limits\.auth_timeout$' ;;
+	*) cat ;;
+	esac
+}
+rule_A527_logs() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="drain expired: the requests still in flight were cut" drain=30s cut=[0-9]+$' ;;
+	*) cat ;;
+	esac
+}
+rule_A57_logs() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="a lease renewal failed: the lease is lost if the relay is not reached within its length" topic=events consumer=c1 err=<err> held_back=[0-9]+$' ;;
+	*) cat ;;
+	esac
+}
+# (a grep that deletes every line leaves status 1; the filters above are used in a pipe whose status is not read.)
+
+# The lines every relay that has the feature must show whole: a rule above only allows a form, it would not
+# notice the form's removal or a bound that moved to another line. A line is looked for as the log writes it.
+ln_refused() { printf 'level=WARN msg="request refused" principal=%s kind=%s held_back=0 addr=127.0.0.1 status=%s cause=%s bound=%s' "$1" "$2" "$3" "$4" "$5"; }
+
+# logs_present RAW-FILE RELAY-TAG: what the relay of that ref must have said in the file, by the features it has. A line
+# is looked for in the scenario that makes it only: two bounds that swapped names would otherwise find each other's.
+logs_present() {
+	local f=$1 R=$2
+	scn "$f" 1 2 > "$f.s12"; scn "$f" 3 > "$f.s3"; scn "$f" 4 > "$f.s4"; scn "$f" 5 > "$f.s5"; scn "$f" 6 > "$f.s6"; scn "$f" 7 > "$f.s7"; scn "$f" 8 > "$f.s8"
+	if has "$R" A514; then
+		check_line logs "$f.s12" "$(ln_refused full principal_busy 429 '<nil>' limits.per_principal)" "$R: a request slot of the principal is full: bound=limits.per_principal (A5-14)"
+		check_line logs "$f.s12" "$(ln_refused prod busy 503 '<nil>' limits.concurrent)" "$R: the relay's request slots are full: bound=limits.concurrent (A5-14)"
+		check_line logs "$f.s12" "$(ln_refused full principal_busy 429 '<nil>' limits.waiting_per_principal)" "$R: the principal's waiting reads are full, a second bound of the same kind in the minute, a line of its own: bound=limits.waiting_per_principal (A5-14)"
+		check_line logs "$f.s12" "$(ln_refused rdr busy 503 '<nil>' limits.waiting)" "$R: the relay's waiting reads are full: bound=limits.waiting (A5-14)"
+		check_line logs "$f.s3" "$(ln_refused rdr principal_busy 429 '<nil>' limits.leases_per_principal)" "$R: the principal's leases on the topic are full: bound=limits.leases_per_principal (A5-14)"
+		check_line logs "$f.s4" "$(ln_refused '""' rate_limited 429 '"enrolment attempts from this address have reached 2 a minute"' limits.enrol_attempts_per_address)" "$R: an address met the enrolment budget: its cause and bound=limits.enrol_attempts_per_address (A5-14)"
+		check_line logs "$f.s5" "$(ln_refused '""' busy 503 '"enrolment attempts have reached 2 a minute in all"' limits.enrol_attempts)" "$R: the relay met the enrolment budget: its cause and bound=limits.enrol_attempts (A5-14)"
+	fi
+	if has "$R" A526 && has "$R" A514; then
+		check_line logs "$f.s8" "$(ln_refused full principal_busy 429 '<nil>' limits.per_principal) topic=events" "$R: the principal's request slots are full and the request is for a topic the relay serves: the line names it (A5-26)"
+		check_line logs "$f.s8" "$(ln_refused prod busy 503 '<nil>' limits.concurrent) topic=events" "$R: the relay's request slots are full and the request is for a topic it serves: the line names it (A5-26)"
+		check_line logs "$f.s8" "$(ln_refused rdr busy 503 '<nil>' limits.concurrent)" "$R: and for a topic it does not serve the line names none, whatever the request said (A5-26)"
+		check_none logs "$f.s12" '^level=WARN msg="request refused" principal=[^ ]+ kind=(busy|principal_busy) .* topic=' "$R: a refusal at a slot of a request that names no topic (/v1/topics), or at a bound that is not a slot, names none (A5-26)"
+	elif has "$R" A514; then
+		check_none logs "$f.s8" ' topic=' "$R: a relay that lacks A5-26 names no topic in a refusal at a slot"
+	fi
+	if has "$R" A520; then
+		check_line logs "$f.s6" 'level=WARN msg="connection refused" held_back=0 addr=127.0.0.1 bound=limits.conns' "$R: a connection refused because the relay is at limits.conns (A5-20)"
+		check_line logs "$f.s6" 'level=WARN msg="connection closed" held_back=0 addr=127.0.0.1 bound=limits.auth_timeout' "$R: a connection closed by limits.auth_timeout (A5-20)"
+		check_line logs "$f.s7" 'level=WARN msg="connection refused" held_back=0 addr=127.0.0.1 bound=limits.conns_per_address' "$R: a connection refused because the address is at limits.conns_per_address (A5-20)"
+	fi
+}
+
+exp_logs() {
+	local R C raw n
+	for R in A B; do
+		raw="$T/out/logs-$R.raw"
+		cell_logs "$R" > "$raw" 2>&1 || diverge logs "relay $(ref $R): the cell could not be run" "$raw"
+		canon logs "$R" "$raw" "$T/out/logs-$R.txt" A526 A33 A514 A520
+		logs_present "$raw" "$R"
+		raw="$T/out/logsnew-$R.raw"
+		cell_new "$R" > "$raw" 2>&1 || diverge logs "relay $(ref $R): the cell of the forms only a new relay shows could not be run" "$raw"
+		if has "$R" A37 && has "$R" A514; then
+			check_line logs "$raw" "$(ln_refused rdr2 busy 503 '<nil>' limits.leases)" "$R: the relay's leases are full: bound=limits.leases (A5-14)"
+		fi
+		if has "$R" A113 && has "$R" A514; then
+			check_has logs "$raw" 'status=503 cause="relay: authentication is unavailable: the key bindings cannot be read: <D>/root/.relay/bindings: the file that was read before is gone" bound=key_store' "$R: the bindings file is gone: kind=busy with the key store's own cause and bound=key_store (A5-14)"
+			check_has logs "$raw" 'level=WARN msg="request refused" principal="" kind=busy held_back=0 addr=127.0.0.1 status=503' "$R: the bindings file is gone: its refusal line (A5-14)"
+		fi
+		C=$R
+		raw="$T/out/logsrenew-$C.raw"
+		cell_renew "$C" > "$raw" 2>&1 || diverge logs "client $(ref $C): the cell of the lease renewal could not be run" "$raw"
+		canon logs "$C" "$raw" "$T/out/logsrenew-$C.txt" A57
+		if has "$C" A57; then
+			check_line logs "$raw" 'level=WARN msg="a lease renewal failed: the lease is lost if the relay is not reached within its length" topic=events consumer=c1 err=<err> held_back=0' "$C: a client that cannot renew its lease says so once, with the topic, the consumer, the error and the count held back (A5-7)"
+		fi
+	done
+	# the stop with a request in flight past the drain period: it takes 30 s under each ref (and not two at once,
+	# which would race on the list of processes)
+	for R in A B; do
+		raw="$T/out/logsdrain-$R.raw"
+		cell_drain "$R" > "$raw" 2>&1 || diverge logs "relay $(ref $R): the cell of the drain could not be run" "$raw"
+		canon logs "$R" "$raw" "$T/out/logsdrain-$R.txt" A33 A527
+		if has "$R" A527; then
+			grep -E '^level=[A-Z]+ msg=("stopping: finishing the requests in flight"|"drain expired: the requests still in flight were cut"|stopped)' "$raw" > "$raw.seq"
+			check_seq logs "$raw.seq" "$R: between 'stopping' and 'stopped', the drain's expiry and the number of requests cut (A5-27)" \
+				'level=INFO msg="stopping: finishing the requests in flight"' \
+				'level=WARN msg="drain expired: the requests still in flight were cut" drain=30s cut=1' \
+				'level=INFO msg=stopped'
+		fi
+	done
+	compare logs "the bounds and the connections: relay $REFA against relay $REFB" "$T/out/logs-A.txt" "$T/out/logs-B.txt"
+	compare logs "a stop with a request in flight past the drain: relay $REFA against relay $REFB" "$T/out/logsdrain-A.txt" "$T/out/logsdrain-B.txt"
+	compare logs "a lease held while the relay goes away: client $REFA against client $REFB" "$T/out/logsrenew-A.txt" "$T/out/logsrenew-B.txt"
+	return 0
+}
+
+# ---------------------------------------------------------------- state: what the relay says of its own state
+
+# The relay's own account of itself is what an operator reads when a guarantee has stopped: the SIGUSR1 dump (a part= line
+# for what the last reload did to access, keys and topics, the connections, and one line a topic), the serving and reloaded
+# lines with what the bindings hold, and the Warns of a topic whose log has a hole, whose checkpoint forgot streams, whose
+# rebuild dropped streams or whose append recorded a gap. Each is provoked on a relay of its own, and the lines of the two
+# refs are compared after the exact-form rules below. A ref that has a form must show it whole: the rules only allow.
+#
+# Not provoked, and why: a topic that does not answer within 2 s at a reload (the reloaded line's topics=unknown and its
+# Warn: it needs a stuck log call), a flush that fails (flush_failing, buffered_records: it needs a disk that fails a write) and
+# the topic line of a stalled fsync (locked_figures=not_read: it needs a log call that does not return). Their attributes are
+# required in every dump of the scenarios below at their healthy values (the table of st_attrs), and the whole line is required.
+# A full disk, a stale consumer and the segments retention dropped under a consumer are provoked by cell_statefaults, which
+# needs no failing disk, and required at their true values.
+#
+# Provoked without a failing disk: a topic whose log fails and cannot be opened again (scenario 8: the lock file is removed
+# and the topic's directory made read-only under the running relay, and an append makes the log notice; it is not run as root,
+# for whom a read-only directory stops nothing), and a relay moved to a key that was not announced as next_key (scenario 7).
+
+# st_norm DIR: a relay's log lines with what differs between runs masked: the time of the line, the directory, the
+# relay's address and pins, the times of a part and of a flush, an age, the id of a stream and the length of the last sync.
+# A line the relay writes again and again while a checkpoint cannot be written is kept once in the whole run, and not once
+# for each run of equal lines: its budget is a line a minute, so the repeat can fall in the next minute or after a dump asked
+# for between the two, and a run that keeps the line a second time reads as a divergence (the first version of this
+# experiment failed on that about half the time). A dump whose topic line says locked_figures=not_read is dropped: Stat
+# gives a topic a quarter of a second to answer, a loaded machine can make a healthy topic miss it once, and st_dump asks
+# again; a relay that says it always has none of the line every dump below requires, whole.
+st_norm() {
+	cat "$1"/log.* | sed -E \
+		-e 's/^time=[^ ]+ //' -e "s#$1#<D>#g" -e 's/[0-9a-f]{64}/<pin>/g' -e 's/127\.0\.0\.1:[0-9]+/<addr>/g' \
+		-e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/<time>/g' \
+		-e 's/ (checkpoint_age|oldest_idle)=[0-9hms.]+/ \1=<age>/' -e 's/[0-9a-f]{32}/<hex>/g' \
+		-e 's/ sync_wait=[0-9a-zµ.]+$/ sync_wait=<dur>/' |
+		grep -v -E '^level=[A-Z]+ msg=state topic=[a-z0-9_-]+ locked_figures=not_read in_flight=[0-9]+ sync_wait=<dur>$' |
+		awk '!(/msg="checkpoint not written"/ && seen[$0]++)'
+}
+
+# st_attrs: the attributes of a topic's line of the dump in the order the relay writes them, as FEATURE:NAME:VALUE, where
+# the feature "-" is one every ref has. A ref's line holds the attributes of the features it has, and no others. The values
+# of A5-3 and A5-5 are those of a healthy topic: nothing here makes a disk full, a flush fail, a protected consumer stale or
+# retention drop a segment under a consumer, so a line that says any of it is not the form expected (and is not rewritten).
+st_attrs() {
+	cat <<'EOF'
+-:head:[0-9]+
+-:first:[0-9]+
+-:bytes:[0-9]+
+A525:records:[0-9]+
+A525:holes:(none|[0-9]+-[0-9]+(,[0-9]+-[0-9]+)*)
+A525:holes_unknown:(true|false)
+-:streams:[0-9]+
+A58:evicted:[0-9]+
+A58:expired:[0-9]+
+A59:gaps:[0-9]+
+A518:checkpoint_age:<age>
+A518:checkpoint_failing:(true|false)
+-:reopening:(true|false)
+-:reopens:[0-9]+
+-:dedup_incomplete:(true|false)
+-:resets:[0-9]+
+A53:disk_full:false
+A53:flush_failing:false
+A53:buffered_records:0
+A53:last_flush_ok:(none|<time>)
+A55:stale_consumers:none
+A55:dropped_segments:0
+A526:locked_figures:read
+A526:in_flight:0
+A526:sync_wait:<dur>
+EOF
+}
+# st_set NAME DEFAULT: the pattern of the attribute NAME in the line being asked for: the healthy one of st_attrs, unless the
+# caller named a state it provoked, in ST_SET (space-separated NAME=PATTERN; a pattern holds no space).
+st_set() {
+	local kv
+	for kv in ${ST_SET:-}; do
+		[ "${kv%%=*}" = "$1" ] && { echo "${kv#*=}"; return; }
+	done
+	echo "$2"
+}
+# st_topic_re TAG LEVEL [reopen]: the whole line of a topic in the dump, as the ref TAG writes it at LEVEL. With "reopen", the
+# line of a topic whose log is being reopened: a ref that has A5-11 leaves head, first, bytes, records and holes out, and one
+# that lacks it writes the zeros of a log that is not there.
+st_topic_re() {
+	local re="^level=$2 msg=state topic=[a-z0-9_-]+" f n v
+	while IFS=: read -r f n v; do
+		v=$(st_set "$n" "$v")
+		if [ "$f" = - ] || has "$1" "$f"; then
+			if [ "${3:-}" = reopen ]; then
+				case $n in
+				head | first | bytes) has "$1" A511 && continue; v=0 ;;
+				records | holes) continue ;;
+				reopening) v=true ;;
+				esac
+			fi
+			re="$re $n=$v"
+		fi
+	done < <(st_attrs)
+	echo "$re\$"
+}
+ST_CONN_RE='msg=state connections=[0-9]+ connections_refused=[0-9]+ refusals=map\[[^]]*\]$'
+ST_PART_C='applied_at=(never|<time>) last_attempt=<time> ok=(true|false) err=(none|"[^"]*")'
+ST_PART_RE="msg=state part=(access|keys) $ST_PART_C\$"
+# st_part1_re TAG LEVEL NAME: the whole line of the part NAME (access or keys) of the dump, as the ref TAG writes it at LEVEL: the
+# keys part of a ref that has A5-12 ends with the key it announces as next, a pin or none.
+st_part1_re() {
+	local k=""
+	[ "$3" = keys ] && has "$1" A512 && k=" next_key=(<pin>|none)"
+	echo "^level=$2 msg=state part=$3 $ST_PART_C$k\$"
+}
+ST_PARTT_RE='msg=state part=topics applied_at=(never|<time>) last_attempt=<time> ok=(true|false) err=(none|"[^"]*") topics=[a-z0-9_,-]+ limits="\{BodyBytes:[^}]*WriteTimeout:[^ }]+ IdleTimeout:[^ }]+\}"$'
+# st_dump_re TAG LEVEL: every line of the dump, as the ref TAG writes it at LEVEL.
+st_dump_re() {
+	local re="^level=$2 $ST_CONN_RE|$(st_topic_re "$1" "$2")"
+	has "$1" A517b && re="$re|$(st_part1_re "$1" "$2" access)|$(st_part1_re "$1" "$2" keys)|^level=$2 $ST_PARTT_RE"
+	echo "$re"
+}
+
+# st_canon TAG IN OUT: the topic's line of the dump, in the form of a relay that lacks the attributes of the features
+# the other ref lacks. A line is rewritten only when it has, whole, the form the ref TAG is expected to write: an attribute
+# that was removed, renamed, moved or given another kind of value leaves the line as it is, and the refs differ.
+st_canon() { # TAG IN OUT [LEVEL, INFO if none]
+	local tag=$1 drop="" ins="" f n v lv=${4:-INFO}
+	while IFS=: read -r f n v; do
+		if [ "$f" != - ] && has "$tag" "$f" && differs "$f"; then drop="$drop $n"; fi
+	done < <(st_attrs)
+	# the line of a topic being reopened: the ref that has A5-11 is put in the old form, the zeros a ref without it writes
+	if has "$tag" A511 && differs A511; then ins=" head=0 first=0 bytes=0"; fi
+	if [ -z "$drop" ] && [ -z "$ins" ]; then cp "$2" "$3"; return; fi
+	awk -v re="$(st_topic_re "$tag" "$lv")" -v re2="$(st_topic_re "$tag" "$lv" reopen)" -v ins="$ins" -v drop="$drop " '
+		$0 ~ re2 {
+			n = split($0, a, " "); out = a[1] " " a[2] " " a[3] ins
+			for (i = 4; i <= n; i++) { k = a[i]; sub(/=.*/, "", k); if (index(drop, " " k " ") == 0) out = out " " a[i] }
+			print out; next
+		}
+		$0 ~ re {
+			n = split($0, a, " "); out = a[1]
+			for (i = 2; i <= n; i++) { k = a[i]; sub(/=.*/, "", k); if (index(drop, " " k " ") == 0) out = out " " a[i] }
+			print out; next
+		}
+		{ print }' "$2" > "$3"
+	cmp -s "$2" "$3" || while IFS=: read -r f n v; do
+		if [ "$f" != - ] && has "$tag" "$f" && differs "$f"; then note_allowed "$f" state; fi
+	done < <(st_attrs)
+	if [ -n "$ins" ] && ! cmp -s "$2" "$3"; then note_allowed A511 state; fi
+}
+
+# The rules of this experiment. Each is for the ref that has the feature, rewrites the exact new form to the old one (or
+# deletes a line the old ref has no form of) and nothing else. The attributes of a topic's line are st_canon's.
+#
+# A5-17: the dump starts with a part= line for each of access, keys and topics (the topics line also names the topics
+# served and the limits the relay runs on).
+rule_A517b_state() {
+	case $1 in
+	has) grep -v -E -e "^level=INFO $ST_PART_RE" -e "^level=INFO $ST_PARTT_RE" ;;
+	*) cat ;;
+	esac
+}
+# A5-8: a checkpoint that forgot streams unused for stream_ttl, and a rebuild that dropped streams to make room, are a Warn each.
+rule_A58_state() {
+	case $1 in
+	has) grep -v -E -e '^level=WARN msg="a checkpoint forgot streams unused for stream_ttl; a retry for one is stored again" topic=[a-z0-9_-]+ expired=[0-9]+ oldest_idle=<age>$' \
+		-e '^level=WARN msg="the rebuild dropped streams to make room for newer ones; a retry for one is stored again" topic=[a-z0-9_-]+ evicted=[0-9]+ streams_per_principal=[0-9]+$' |
+		sed -E -e 's/^(stat body \([a-z]+\): STATUS 200 body=\{"bytes":[0-9]+),"evicted":[0-9]+(,.*)$/\1\2/' \
+		-e 's/^(stat body \([a-z]+\): STATUS 200 body=\{.*),"expired":[0-9]+(,.*)$/\1\2/' ;;
+	*) cat ;;
+	esac
+}
+# A5-18: the stat answer of a topic whose checkpoint cannot be written has the age of the checkpoint and the flag.
+rule_A518_state() {
+	case $1 in
+	has) sed -E 's/^(stat body \([a-z]+\): STATUS 200 body=\{.*),"checkpoint_age":<n>,"checkpoint_failing":true(,.*)$/\1\2/' ;;
+	*) cat ;;
+	esac
+}
+# A5-9: an append that records a gap is a Warn (the line does not name the stream).
+rule_A59_state() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="stream gap recorded" principal=[a-z0-9_-]+ kind=stream_gap held_back=[0-9]+ topic=[a-z0-9_-]+ range=[0-9]+-[0-9]+ addr=127\.0\.0\.1$' ;;
+	*) cat ;;
+	esac
+}
+# A5-25: a hole in a topic's log is a Warn when the log opens, and the 416 refusal of a read of it ends with its range.
+rule_A525_state() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="the topic.s log has a hole: a read of it is refused 416 gap" topic=[a-z0-9_-]+ from=[0-9]+ to=[0-9]+$' |
+		sed -E 's/^(level=WARN msg="request refused" principal=[^ ]+ kind=gap held_back=[0-9]+( addr=127\.0\.0\.1)? status=416 cause=<nil>) from=[0-9]+ to=[0-9]+$/\1/' ;;
+	*) cat ;;
+	esac
+}
+# A1-36: a reload that moves the relay to a key that was not announced as next_key first is a Warn and the reloaded line says so.
+rule_A136_state() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="reload: the relay.s key changed to a key that was not announced as next_key first; a client that has made no request since holds only the old key and will not accept the relay until it is given the new one" was=<pin> now=<pin>$' |
+		sed -E 's/^(level=INFO msg=reloaded complete=(true|false) topics=[0-9]+ key=<pin>) key_announced=false( .*)?$/\1\3/' ;;
+	*) cat ;;
+	esac
+}
+# A5-12: the serving and reloaded lines and the keys part of the dump name the key announced as next (next_key=PIN or none),
+# and the reload that moves the relay to the key it had announced is a Warn. Each is rewritten to the old form only when it
+# has, whole, the form the ref is expected to write, next_key where it is written; a presence check in state_present requires
+# each of them in the scenario that makes it (7 and 9).
+rule_A512_state() {
+	case $1 in
+	has) grep -v -E '^level=WARN msg="reload: the relay.s key changed to the key announced as next_key; a client that has made no request since the announcement holds only the old key and will not accept the relay until it is given the new one" was=<pin> now=<pin>$' |
+		sed -E -e "s#^(level=INFO msg=state part=keys $ST_PART_C) next_key=(<pin>|none)\$#\\1#" \
+			-e 's#^(level=INFO msg=serving version=[^ ]+ addr=<addr> root=<D>/root topics=[0-9]+ key=<pin>) next_key=(<pin>|none)( .*)?$#\1\3#' \
+			-e 's#^(level=INFO msg=reloaded complete=(true|false) topics=[0-9]+ key=<pin>( key_announced=false)?) next_key=(<pin>|none)( .*)?$#\1\5#' ;;
+	*) cat ;;
+	esac
+}
+# The same at the level of the dump of the statelevel cell (STLEVEL): only the keys part, which is the one line of the dump that
+# A5-12 changes and that A5-10 leaves in the log when both refs have A5-10.
+rule_A512_statelevel() {
+	case $1 in
+	has) sed -E "s#^(level=$STLEVEL msg=state part=keys $ST_PART_C) next_key=(<pin>|none)\$#\\1#" ;;
+	*) cat ;;
+	esac
+}
+# A5-11: the stat answer of a topic whose log was reopened has its count. (The topic's line of the dump is st_canon's.)
+rule_A511_state() {
+	case $1 in
+	has) sed -E 's/^(stat body \([a-z]+\): STATUS 200 body=\{.*),"reopens":[0-9]+(,.*|\})$/\1\2/' ;;
+	*) cat ;;
+	esac
+}
+# A5-21: the serving and reloaded lines end with what the bindings hold, or why they cannot be read; a start or a reload that
+# finds no bindings file says so, and one that cannot read them is a Warn.
+rule_A521_state() {
+	case $1 in
+	has) grep -v -E -e '^level=INFO msg="no bindings file found: no key is bound and no token is pending"$' \
+		-e '^level=WARN msg="the bindings cannot be read: every request is answered 503 until they can" err=.*$' |
+		sed -E -e 's#^(level=INFO msg=serving version=[^ ]+ addr=<addr> root=<D>/root topics=[0-9]+ key=<pin>) bound_keys=[0-9]+ pending_tokens=[0-9]+$#\1#' \
+		-e 's#^(level=INFO msg=serving version=[^ ]+ addr=<addr> root=<D>/root topics=[0-9]+ key=<pin>) bindings_err=.*$#\1#' \
+		-e 's#^(level=INFO msg=reloaded complete=(true|false) topics=[0-9]+ key=<pin>( key_announced=false)?) bound_keys=[0-9]+ pending_tokens=[0-9]+$#\1#' \
+		-e 's#^(level=INFO msg=reloaded complete=(true|false) topics=[0-9]+ key=<pin>( key_announced=false)?) bindings_err=.*$#\1#' ;;
+	*) cat ;;
+	esac
+}
+rule_A33_state() { rule_A33_logs "$@"; }
+# A5-10: at log_level warn or error a relay that has the feature writes the dump at that level, and one that lacks it
+# writes nothing (the cell of the level, see exp_state): the dump's lines are deleted in exactly the form the ref writes.
+rule_A510_statelevel() {
+	case $1 in
+	has) grep -v -E "$(st_dump_re "$MASK_TAG" "$STLEVEL")" ;;
+	*) cat ;;
+	esac
+}
+
+st_wait() { # DIR PATTERN COUNT: until the logs of the relay hold more than COUNT lines with the pattern
+	local i
+	for i in $(seq 1 100); do
+		[ "$(cat "$1"/log.* | grep -c -- "$2")" -gt "$3" ] && return 0
+		sleep 0.1
+	done
+	echo "the relay did not log ($2) in 10 s"; return 1
+}
+st_count() { cat "$1"/log.* | grep -c -- "$2"; }
+st_dump() { # DIR: SIGUSR1, and wait for the dump; asked again (up to 3 times) if the topic's line says its figures were not read
+	local n i
+	for i in 1 2 3 4; do
+		n=$(st_count "$1" 'msg=state topic=')
+		kill -USR1 "$(cat "$1/pid")" && st_wait "$1" 'msg=state topic=' "$n" || return 1
+		cat "$1"/log.* | tail -n 3 | grep -q 'msg=state topic=[a-z0-9_-]* locked_figures=not_read' || return 0
+	done
+	return 0
+}
+st_reload() { # DIR: SIGHUP, and wait for the line that says what the reload did
+	local n; n=$(st_count "$1" 'msg=reloaded ')
+	kill -HUP "$(cat "$1/pid")" && st_wait "$1" 'msg=reloaded ' "$n"
+}
+# cfg_top DIR TEXT: TEXT (fields of the configuration, with a trailing comma) first in the relay's configuration.
+cfg_top() { sed "s|^{|{$2|" "$1/relay.json" > "$1/relay.json.n" && mv "$1/relay.json.n" "$1/relay.json"; }
+# stat_body DIR PROBE-TAG NAME: the relay's stat answer as the bytes it sent, the age of a checkpoint masked.
+stat_body() {
+	echo "stat body ($3): $("$(probe "$2")" rawreq -key "$1/rdr.key" -relay "$URL" -path /v1/topics/events/stat 2>&1 | sed -E 's/"checkpoint_age":[0-9]+/"checkpoint_age":<n>/')"
+}
+# stat_both DIR RELAY-TAG NAME: what each ref's command prints of the relay's stat, kept in files for the comparison.
+stat_both() {
+	local x
+	for x in A B; do rcli "$x" stat -identity "$1/rdr.key" -topic events > "$1/stat.$3.$x" 2>&1; echo "stat $3 by the command of $x: rc=$?"; done
+}
+
+# cell_state RELAY-TAG: the scenarios, one relay each. Every scenario ends with "--- lines of the relay": the log, masked.
+cell_state() {
+	local R=$1 PC D URL PORT p
+	PC=$(probe "$R")
+
+	echo "--- 1 start with no bindings, two keys bound and a reload for each, a gap, the dump"
+	world "st1-$R" "$R" "" 200ms || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; tail -n 5 "$(lastlog "$D")"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && st_reload "$D" || return 1
+	mkkey "$D" rdr "$R" rdr "$R" && st_reload "$D" || return 1
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $S1 -first 1 -sizes 10,10
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $S1 -first 10 -sizes 5,5
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" healthy
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	echo "--- 2 a reload that adds a topic, then a reload with the bindings file gone"
+	world "st2-$R" "$R" || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && st_reload "$D" || return 1
+	sed 's/"events":{}/"events":{},"t2":{}/' "$D/relay.json" > "$D/relay.json.n" && mv "$D/relay.json.n" "$D/relay.json"
+	st_reload "$D" || return 1
+	rm -f "$D/root/.relay/bindings"
+	st_reload "$D" || return 1
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	echo "--- 3 a full stream table drops a stream; killed, the rebuild drops one again"
+	world "st3-$R" "$R" "" 1h || return 1
+	cfg_top "$D" '"streams_per_principal":2,"stream_idle":"1s",'
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 11000000000000000000000000000000 -first 1 -sizes 10
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 22000000000000000000000000000000 -first 1 -sizes 10
+	sleep 2
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 33000000000000000000000000000000 -first 1 -sizes 10
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" evicted
+	stat_both "$D" "$R" evicted
+	kill9_relay "$D"
+	start_relay "$D" "$R" || { echo "the relay did not start again"; return 1; }
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" rebuilt
+	stat_both "$D" "$R" rebuilt
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	echo "--- 4 a checkpoint forgets a stream unused for stream_ttl"
+	world "st4-$R" "$R" "" 200ms || return 1
+	cfg_top "$D" '"stream_ttl":"2s",'
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 11000000000000000000000000000000 -first 1 -sizes 10
+	sleep 3
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 22000000000000000000000000000000 -first 1 -sizes 10
+	if has "$R" A58; then st_wait "$D" 'msg="a checkpoint forgot streams' 0 || return 1; else sleep 1.5; fi
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" expired
+	stat_both "$D" "$R" expired
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	echo "--- 5 a segment is gone from the middle of a log that is closed; the relay starts and a read of the hole is 416"
+	world "st5-$R" "$R" '' '' '{"segment_bytes":4096}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+	local i
+	for i in 1 2 3 4 5 6 7 8 9; do
+		"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $S1 -first $(((i - 1) * 4 + 1)) -sizes 1000,1000,1000,1000 | sed -n 1p
+	done
+	stop_relay "$D" || echo "the relay did not stop"
+	rm -f "$(ls "$D"/root/events/*.log | sed -n 2p)"
+	start_relay "$D" "$R" || { echo "the relay did not start on the log with a hole"; tail -n 5 "$(lastlog "$D")"; return 1; }
+	rcli "$R" read -identity "$D/rdr.key" -topic events -from 5 -limit 3 2>&1 | cut -c1-100 | sed -n 1p
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" hole
+	stat_both "$D" "$R" hole
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	echo "--- 6 a checkpoint cannot be written (a directory is where its file goes), then can again"
+	world "st6-$R" "$R" "" 200ms || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 11000000000000000000000000000000 -first 1 -sizes 10
+	sleep 1
+	rm -rf "$D/root/.relay/events.checkpoint" && mkdir -p "$D/root/.relay/events.checkpoint/d" || return 1
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 22000000000000000000000000000000 -first 1 -sizes 10
+	st_wait "$D" 'msg="checkpoint not written"' 0 || return 1
+	sleep 1
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" failing
+	stat_both "$D" "$R" failing
+	rm -rf "$D/root/.relay/events.checkpoint"
+	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream 33000000000000000000000000000000 -first 1 -sizes 10
+	sleep 1
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" recovered
+	stat_both "$D" "$R" recovered
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	# A key that was announced as next_key first is the planned step: no Warn and no key_announced. One that was not is a Warn
+	# and key_announced=false on the reloaded line, once; the next reload, with the key unchanged, is as before.
+	echo "--- 7 a key announced as next_key and then moved to, a key moved to that was not announced, and a reload for each"
+	world "st7-$R" "$R" || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" || return 1
+	rcli "$R" keygen -out "$D/k2.key" > /dev/null && rcli "$R" keygen -out "$D/k3.key" > /dev/null || return 1
+	cfg_top "$D" "\"next_key\":\"$D/k2.key\","
+	st_reload "$D" || return 1
+	st_dump "$D" || return 1
+	sed -e "s|\"key\":\"$D/relay.key\"|\"key\":\"$D/k2.key\"|" -e "s|\"next_key\":\"$D/k2.key\",||" "$D/relay.json" > "$D/relay.json.n" && mv "$D/relay.json.n" "$D/relay.json"
+	st_reload "$D" || return 1
+	st_dump "$D" || return 1
+	sed "s|\"key\":\"$D/k2.key\"|\"key\":\"$D/k3.key\"|" "$D/relay.json" > "$D/relay.json.n" && mv "$D/relay.json.n" "$D/relay.json"
+	st_reload "$D" || return 1
+	st_reload "$D" || return 1
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	# A topic's log that fails under the running relay and cannot be opened again: its directory is made read-only and its lock
+	# file removed (the log notices at the next append, which is refused), so the relay keeps running with the topic reopening.
+	if [ "$(id -u)" = 0 ]; then
+		echo "--- 8 not run: a read-only directory stops nothing for root"
+	else
+		echo "--- 8 a topic's log fails and cannot be opened again, then can"
+		world "st8-$R" "$R" || return 1
+		start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+		mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+		"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $S1 -first 1 -sizes 10,10
+		rm -f "$D/root/events/quill.lock" && chmod 555 "$D/root/events" || return 1
+		"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $S1 -first 3 -sizes 10 > /dev/null 2>&1
+		st_wait "$D" 'msg="reopening the topic log"' 0 || { chmod 755 "$D/root/events"; return 1; }
+		st_dump "$D" || { chmod 755 "$D/root/events"; return 1; }
+		chmod 755 "$D/root/events"
+		st_wait "$D" 'msg="topic log reopened"' 0 || return 1
+		st_dump "$D" || return 1
+		stat_body "$D" "$R" reopened
+		stat_both "$D" "$R" reopened
+		stop_relay "$D" || echo "the relay did not stop"
+		# the retries and the checkpoints that could not be written while it was reopening are as many as the time took: each is kept once
+		# (the lines of the dump keep their order, and the others, which race with one another, are sorted)
+		st_norm "$D" | sed -E -e 's/ retry_in=[0-9.hms]+$/ retry_in=<wait>/' -e 's/ refusals=map\[[^]]*\]/ refusals=map[<counts>]/' > "$D/norm"
+		echo "--- lines of the relay"; grep -v 'msg=state ' "$D/norm" | sort -u; grep 'msg=state ' "$D/norm"
+	fi
+
+	# A relay started with a next_key in its file announces that key from the start: the serving line and the dump say which, and
+	# the reload that moves it to that key is the planned step 2 (A5-12).
+	echo "--- 9 a relay started with a next_key, the dump, and the move to that key"
+	world "st9-$R" "$R" || return 1
+	rcli "$R" keygen -out "$D/k2.key" > /dev/null || return 1
+	cfg_top "$D" "\"next_key\":\"$D/k2.key\","
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	st_dump "$D" || return 1
+	sed -e "s|\"key\":\"$D/relay.key\"|\"key\":\"$D/k2.key\"|" -e "s|\"next_key\":\"$D/k2.key\",||" "$D/relay.json" > "$D/relay.json.n" && mv "$D/relay.json.n" "$D/relay.json"
+	st_reload "$D" || return 1
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+}
+
+# start_quiet DIR TAG: starts that ref's relay and waits until it listens, for a relay whose level keeps its serving line out.
+start_quiet() {
+	local d=$1 tag=$2 n p i
+	n=$(ls "$d" | grep -c '^log\.')
+	"$(bin "$tag")/quill-relayd" -config "$d/relay.json" 2> "$d/log.$n" &
+	p=$!; echo "$p" > "$d/pid"; track "$p"
+	for i in $(seq 1 100); do
+		(exec 9<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && return 0
+		kill -0 "$p" 2>/dev/null || break
+		sleep 0.1
+	done
+	return 1
+}
+# cell_statelevel RELAY-TAG LEVEL: the dump of a relay whose log_level is warn or error, which logs nothing else here.
+cell_statelevel() {
+	local R=$1 lv=$2 D URL PORT
+	world "stl-$lv-$R" "$R" || return 1
+	cfg_top "$D" "\"log_level\":\"$lv\","
+	start_quiet "$D" "$R" || { echo "the relay did not start"; tail -n 5 "$(lastlog "$D")"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" || return 1
+	kill -USR1 "$(cat "$D/pid")"
+	sleep 1.5
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay at log_level $lv"; st_norm "$D"
+}
+
+# check_re EXP FILE REGEX DESCRIPTION: the file holds a line of exactly this form (the regex is anchored by its caller).
+check_re() {
+	grep -qE -- "$3" "$2" || diverge "$1" "expected, and not found: $4 (looked for a line of the form: $3)" "$2"
+}
+# check_none EXP FILE REGEX DESCRIPTION: the file holds no line of this form.
+check_none() {
+	if grep -qE -- "$3" "$2"; then diverge "$1" "found, and not expected: $4 (a line of the form: $3)" "$2"; fi
+	return 0
+}
+# check_seqre EXP FILE DESCRIPTION REGEX...: the file holds lines of these forms, one right after the other.
+check_seqre() {
+	local exp=$1 f=$2 d=$3 i=0 n line; shift 3; n=$#
+	local want=("$@")
+	while IFS= read -r line; do
+		if printf '%s\n' "$line" | grep -qE -- "${want[$i]}"; then i=$((i + 1)); [ "$i" = "$n" ] && return 0
+		elif printf '%s\n' "$line" | grep -qE -- "${want[0]}"; then i=1
+		else i=0; fi
+	done < "$f"
+	diverge "$exp" "expected, and not found in this order: $d" "$f"
+}
+
+# The stat of a relay with a member set, as the command of each ref prints it: the line a command that has the feature adds
+# for a member that is set, and only then (an older command ignores the member, and reads the rest as it always did).
+rule_A58_stat() {
+	case $1 in
+	has) grep -v -E -e "^streams evicted: [0-9]+: dropped to make room for a new stream, since the relay opened this topic's log; a retry for one is stored again$" \
+		-e "^streams expired: [0-9]+: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again$" ;;
+	*) cat ;;
+	esac
+}
+rule_A518_stat() {
+	case $1 in
+	has) grep -v -E "^checkpoint failing: the relay cannot write this topic's checkpoint, so a crash or a restart now loses what it keeps beyond the log(; the checkpoint is <age> old)?$" ;;
+	*) cat ;;
+	esac
+}
+# every line a command that has a feature of A5 adds to the stat: none of them is printed for a healthy topic
+rule_A511_stat() {
+	case $1 in
+	has) grep -v -E "^reopens: [0-9]+: the log of this topic failed and was reopened, since the relay began serving it; each one refused every request with 503 reopening for a moment$" ;;
+	*) cat ;;
+	esac
+}
+ST_STATLINES="^(disk full|flush failing|stale consumers|streams evicted|streams expired|checkpoint failing|reopens|holes unknown|dropped segments)"
+
+# state_present RAW RELAY-TAG: what the relay of that ref must have said, by the features it has. Each is looked for in the
+# scenario that makes it, whole: a rule above only allows a form, it would not notice the form's removal.
+state_present() {
+	local f=$1 R=$2 n x r d nk="" wstep="level=WARN msg=\"reload: the relay's key changed to the key announced as next_key; a client that has made no request since the announcement holds only the old key and will not accept the relay until it is given the new one\" was=<pin> now=<pin>"
+	has "$R" A512 && nk=" next_key=none"
+	for n in 1 2 3 4 5 6 7 8 9; do scn "$f" "$n" > "$f.n$n"; done
+	if has "$R" A521; then
+		check_line state "$f.n1" 'level=INFO msg="no bindings file found: no key is bound and no token is pending"' "$R: a start that finds no bindings file says so (A5-21)"
+		check_re state "$f.n1" '^level=INFO msg=serving version=[^ ]+ addr=<addr> root=<D>/root topics=1 key=<pin>'"$nk"' bound_keys=0 pending_tokens=0$' "$R: the serving line ends with bound_keys and pending_tokens (A5-21)"
+		check_line state "$f.n1" "level=INFO msg=reloaded complete=true topics=1 key=<pin>$nk bound_keys=1 pending_tokens=0" "$R: the reloaded line after one key was bound ends with bound_keys=1 and pending_tokens=0 (A5-21, A5-17)"
+		check_line state "$f.n1" "level=INFO msg=reloaded complete=true topics=1 key=<pin>$nk bound_keys=2 pending_tokens=0" "$R: and with bound_keys=2 after a second (A5-21, A5-17)"
+		check_line state "$f.n2" "level=INFO msg=reloaded complete=true topics=2 key=<pin>$nk bound_keys=1 pending_tokens=0" "$R: a reload that added a topic counts the two topics served (A5-17)"
+		check_re state "$f.n2" '^level=WARN msg="the bindings cannot be read: every request is answered 503 until they can" err=.+$' "$R: bindings that cannot be read are a Warn with the error (A5-21)"
+		check_re state "$f.n2" "^level=INFO msg=reloaded complete=true topics=2 key=<pin>$nk bindings_err=.+\$" "$R: and the reloaded line says why instead of bound_keys and pending_tokens (A5-21)"
+	fi
+	if has "$R" A136; then
+		x=; has "$R" A521 && x=' bound_keys=1 pending_tokens=0'
+		check_line state "$f.n7" "level=WARN msg=\"reload: the relay's key changed to a key that was not announced as next_key first; a client that has made no request since holds only the old key and will not accept the relay until it is given the new one\" was=<pin> now=<pin>" "$R: a reload that moves the relay to a key that was not announced is a Warn (A1-36)"
+		check_linecount state "$f.n7" "level=INFO msg=reloaded complete=true topics=1 key=<pin> key_announced=false$nk$x" 1 "$R: and its reloaded line says key_announced=false, once (A1-36)"
+		if has "$R" A512; then
+			check_linecount state "$f.n7" "level=INFO msg=reloaded complete=true topics=1 key=<pin> next_key=<pin>$x" 1 "$R: the reload that announces a key says which, and says nothing of keys beyond it (A5-12, A1-36)"
+			check_linecount state "$f.n7" "level=INFO msg=reloaded complete=true topics=1 key=<pin> next_key=none$x" 2 "$R: the reload that moves to the announced key and the reload after it say next_key=none, and no key_announced (A5-12, A1-36)"
+		else
+			check_linecount state "$f.n7" "level=INFO msg=reloaded complete=true topics=1 key=<pin>$x" 3 "$R: the three reloads that moved to no unannounced key say nothing of it: the key announced as next_key and moved to, and the reload after (A1-36)"
+		fi
+		check_linecount state "$f.n7" "level=WARN msg=\"reload: the relay's key changed to a key that was not announced as next_key first; a client that has made no request since holds only the old key and will not accept the relay until it is given the new one\" was=<pin> now=<pin>" 1 "$R: the Warn of the key that was not announced is one, and the key that was announced is not one (A1-36)"
+	fi
+	if has "$R" A512; then
+		check_linecount state "$f.n7" "$wstep" 1 "$R: the reload that completes a key change that was announced is one Warn, that a client which made no request since the announcement will not accept the relay, and the swap that was not announced does not add one (A5-12)"
+		check_linecount state "$f.n7" "level=INFO msg=state part=keys applied_at=<time> last_attempt=<time> ok=true err=none next_key=<pin>" 1 "$R: the keys part of the dump names the key announced, after the reload that announced it (A5-12)"
+		check_linecount state "$f.n7" "level=INFO msg=state part=keys applied_at=<time> last_attempt=<time> ok=true err=none next_key=none" 1 "$R: and says none after the reload that moved to it (A5-12)"
+		check_re state "$f.n9" '^level=INFO msg=serving version=[^ ]+ addr=<addr> root=<D>/root topics=1 key=<pin> next_key=<pin> bound_keys=0 pending_tokens=0$' "$R: the serving line of a relay started with a next_key names it (A5-12)"
+		check_line state "$f.n9" "level=INFO msg=state part=keys applied_at=<time> last_attempt=<time> ok=true err=none next_key=<pin>" "$R: and so does the dump (A5-12)"
+		check_linecount state "$f.n9" "$wstep" 1 "$R: the reload that moves a relay started with a next_key to it is the planned step 2, one Warn (A5-12)"
+		check_line state "$f.n9" "level=INFO msg=reloaded complete=true topics=1 key=<pin> next_key=none bound_keys=0 pending_tokens=0" "$R: whose reloaded line says next_key=none (A5-12)"
+	fi
+	# the dump of the first scenario: every line of it, one right after the other, in the order the relay writes them
+	if has "$R" A517b; then
+		check_seqre state "$f.n1" "$R: the dump starts with the part of access, keys and topics, then the connections, then the topic (A5-17)" \
+			"$(st_part1_re "$R" INFO access)" "$(st_part1_re "$R" INFO keys)" "^level=INFO $ST_PARTT_RE" "^level=INFO $ST_CONN_RE" "$(st_topic_re "$R" INFO)"
+		check_re state "$f.n1" '^level=INFO msg=state part=topics applied_at=<time> last_attempt=<time> ok=true err=none topics=events limits="\{BodyBytes:' "$R: the topics part names the topics served and the limits the relay runs on (A5-17)"
+	else
+		check_seqre state "$f.n1" "$R: the dump is the connections, then the topic" "^level=INFO $ST_CONN_RE" "$(st_topic_re "$R" INFO)"
+	fi
+	check_re state "$f.n1" "$(st_topic_re "$R" INFO)" "$R: the topic's line of the dump has every attribute of the features the relay has, in order, and nothing else"
+	if has "$R" A59; then
+		check_has state "$f.n1" ' gaps=1 ' "$R: the dump counts the gap the first scenario made (A5-9)"
+		check_line state "$f.n1" 'level=WARN msg="stream gap recorded" principal=prod kind=stream_gap held_back=0 topic=events range=3-9 addr=127.0.0.1' "$R: an append that records a gap is a Warn, without the stream (A5-9)"
+	fi
+	if has "$R" A58; then
+		check_line state "$f.n3" 'level=WARN msg="the rebuild dropped streams to make room for newer ones; a retry for one is stored again" topic=events evicted=1 streams_per_principal=2' "$R: a rebuild that dropped a stream says so, with how many and the limit (A5-8)"
+		check_count state "$f.n3" ' streams=2 evicted=1 expired=0 ' 2 "$R: the dump counts the stream a full table dropped, and after the restart the one the rebuild dropped (A5-8)"
+		check_line state "$f.n4" 'level=WARN msg="a checkpoint forgot streams unused for stream_ttl; a retry for one is stored again" topic=events expired=1 oldest_idle=<age>' "$R: a checkpoint that forgot a stream says so, with how many and how idle (A5-8)"
+		check_has state "$f.n4" ' evicted=0 expired=1 ' "$R: the dump counts the stream a checkpoint forgot (A5-8)"
+	fi
+	if has "$R" A525; then
+		check_line state "$f.n5" "level=WARN msg=\"the topic's log has a hole: a read of it is refused 416 gap\" topic=events from=5 to=8" "$R: a hole in the log is a Warn when it opens (A5-25)"
+		check_line state "$f.n5" 'level=WARN msg="request refused" principal=rdr kind=gap held_back=0 addr=127.0.0.1 status=416 cause=<nil> from=5 to=8' "$R: the 416 of a read of the hole ends with its range (A5-25)"
+		check_has state "$f.n5" ' records=32 holes=5-8 holes_unknown=false ' "$R: the dump says how many records and which hole (A5-25)"
+	fi
+	if has "$R" A518; then
+		check_has state "$f.n6" ' checkpoint_failing=true ' "$R: the dump says a checkpoint cannot be written (A5-18)"
+		check_has state "$f.n6" ' checkpoint_failing=false ' "$R: and that it can again (A5-18)"
+	fi
+	check_has state "$f.n6" 'level=WARN msg="checkpoint not written" topic=events err=' "$R: the Warn of a checkpoint that cannot be written (it is the old relay's too)"
+	if ! grep -q '^--- 8 not run' "$f.n8"; then
+		check_re state "$f.n8" "$(st_topic_re "$R" INFO reopen)" "$R: the dump of a topic whose log is being reopened: the line of a ref that has A5-11 has no head, first or bytes, and the line of one that lacks it has their zeros (A5-11)"
+		check_re state "$f.n8" "$(st_topic_re "$R" INFO | sed 's/reopening=(true|false) reopens=\[0-9\]+/reopening=false reopens=1/')" "$R: and once the log is open again the line is whole and says reopens=1 (A5-11)"
+		check_line state "$f.n8" 'level=INFO msg="topic log reopened" topic=events' "$R: the log is open again"
+		check_re state "$f.n8" '^level=ERROR msg="topic log failed; reopening" topic=events cause=' "$R: a topic whose log failed says so"
+		if has "$R" A511; then
+			check_none state "$f.n8" "^level=INFO msg=state topic=events( head| first| bytes| records| holes=).* reopening=true " "$R: a line of a topic being reopened with a head, a first, bytes, records or holes (A5-11)"
+		fi
+	fi
+	# the bytes of the stat answer: a member is named as docs/protocol.md names it when it is set, and is not there when it is not
+	check_none state "$f" '^stat body \((healthy|hole|recovered)\): .*"(evicted|expired|checkpoint_age|checkpoint_failing|disk_full|flush_failing|buffered_records|last_flush_ok|stale_consumers|dropped_segments|reopens|holes_unknown)"' "$R: the stat answer of a healthy topic has no member of A5"
+	if has "$R" A58; then
+		check_re state "$f" '^stat body \(evicted\): STATUS 200 body=\{.*"evicted":1[,}]' "$R: the stat answer names the streams a full table dropped (A5-8)"
+		check_re state "$f" '^stat body \(rebuilt\): STATUS 200 body=\{.*"evicted":1[,}]' "$R: and the one a rebuild dropped (A5-8)"
+		check_re state "$f" '^stat body \(expired\): STATUS 200 body=\{.*"expired":1[,}]' "$R: and the stream a checkpoint forgot (A5-8)"
+	fi
+	if has "$R" A518; then
+		check_re state "$f" '^stat body \(failing\): STATUS 200 body=\{.*"checkpoint_age":<n>,"checkpoint_failing":true[,}]' "$R: the stat answer says a checkpoint cannot be written and how old it is (A5-18)"
+	fi
+	# a healthy topic's stat adds no line for the A5 members; a topic whose member is set adds it, for the commands that know it
+	for x in A B; do
+		for d in "st5 hole" "st6 recovered"; do
+			set -- $d
+			check_none state "$T/w/$1-$R/stat.$2.$x" "$ST_STATLINES" "the command of $x against the relay of $R, a healthy topic ($2): no line for a member of A5"
+		done
+		if has "$x" A58 && has "$R" A58; then
+			check_has state "$T/w/st3-$R/stat.evicted.$x" "streams evicted: 1: dropped to make room for a new stream, since the relay opened this topic's log; a retry for one is stored again" "the command of $x against the relay of $R: a stream a full table dropped is in stat (A5-8)"
+			check_has state "$T/w/st3-$R/stat.rebuilt.$x" "streams evicted: 1: " "the command of $x against the relay of $R: and the one a rebuild dropped (A5-8)"
+			check_has state "$T/w/st4-$R/stat.expired.$x" "streams expired: 1: unused for stream_ttl, since the relay opened this topic's log; a retry for one is stored again" "the command of $x against the relay of $R: a stream a checkpoint forgot is in stat (A5-8)"
+		fi
+		if has "$x" A518 && has "$R" A518; then
+			check_re state "$T/w/st6-$R/stat.failing.$x" "^checkpoint failing: the relay cannot write this topic's checkpoint, so a crash or a restart now loses what it keeps beyond the log(; the checkpoint is [0-9hms.]+ old)?$" "the command of $x against the relay of $R: a checkpoint that cannot be written is in stat (A5-18)"
+		fi
+	done
+}
+
+# What the relay says of a topic that is in trouble, which nothing above provokes: the disk of a topic is full (disk_full), and
+# a protected consumer is stale and the retention has deleted segments below a consumer (stale_consumers, dropped_segments), the
+# attributes of A5-3 and A5-5 at other than their healthy values. Neither needs a failing disk: a floor on the free space that
+# no disk meets makes the log find its disk full at its first pass, and a protected consumer that is behind, with a
+# consumer_ttl that has run out, is stale at a pass and has what it had not read deleted by retention. Each runs on a relay of
+# its own, with the retention at 2 s so that the pass of the log (min(retention, 1 minute), at least a second) is every two.
+# The counts and ages depend on the pass that was last, so the number of dropped segments is only required to be above zero
+# and the head, first and the other figures of the line are the patterns of a line of any topic.
+
+# cell_statefaults RELAY-TAG: the dump, the stat answer and what each ref's command prints of it, in each of the two states.
+cell_statefaults() {
+	local R=$1 PC D URL PORT i
+	PC=$(probe "$R")
+
+	echo "--- 1 a topic whose disk is full (a floor of free space that no disk meets), the dump, the stat"
+	world "stf1-$R" "$R" '' '' '{"retention":"2s","min_free_bytes":1152921504606846976}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; tail -n 5 "$(lastlog "$D")"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+	st_wait "$D" 'free space below MinFreeBytes with nothing left to delete' 0 || return 1
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" full
+	stat_both "$D" "$R" full
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+
+	echo "--- 2 a protected consumer that is stale, and segments retention deleted while it was below them"
+	world "stf2-$R" "$R" '' '' '{"retention":"2s","segment_bytes":4096,"segment_max_age":"1s","protected_consumers":["keeper"],"consumer_ttl":"2s"}' || return 1
+	start_relay "$D" "$R" || { echo "the relay did not start"; return 1; }
+	mkkey "$D" prod "$R" prod "$R" && mkkey "$D" rdr "$R" rdr "$R" || return 1
+	for i in 1 2 3 4 5 6 7 8; do
+		"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream "0011223344556677889900112233445$i" -first 1 -sizes 1000,1000,1000,1000 > /dev/null
+	done
+	st_wait "$D" 'consumer is stale and no longer protects segments' 0 || return 1
+	st_wait "$D" "deleted segment past a consumer's offset" 0 || return 1
+	st_dump "$D" || return 1
+	stat_body "$D" "$R" stale
+	stat_both "$D" "$R" stale
+	stop_relay "$D" || echo "the relay did not stop"
+	echo "--- lines of the relay"; st_norm "$D"
+}
+
+# statefaults_present RAW RELAY-TAG: what the relay of that ref must have said in each of the two states, by the features it has,
+# and what the command of each ref prints of it (a command that lacks the feature prints nothing of the member and reads the rest).
+statefaults_present() {
+	local f=$1 R=$2 x
+	scn "$f" 1 > "$f.f1"; scn "$f" 2 > "$f.f2"
+	check_re state "$f.f1" "$(ST_SET='disk_full=true' st_topic_re "$R" INFO)" "$R: the dump of a topic whose disk is full says disk_full=true, with the rest of the line as it is for any topic (A5-3)"
+	check_re state "$f.f2" "$(ST_SET='stale_consumers=keeper dropped_segments=[1-9][0-9]*' st_topic_re "$R" INFO)" "$R: the dump of a topic with a stale consumer names it in stale_consumers and counts the segments deleted below a consumer in dropped_segments (A5-5)"
+	if has "$R" A53; then
+		check_re state "$f.f1" '^stat body \(full\): STATUS 200 body=\{.*"disk_full":true[,}]' "$R: the stat answer of a topic whose disk is full names disk_full (A5-3)"
+	else
+		check_none state "$f.f1" '^stat body \(full\): .*"disk_full"' "$R: a relay that lacks A5-3 says nothing of disk_full in its stat"
+	fi
+	if has "$R" A55; then
+		check_re state "$f.f2" '^stat body \(stale\): STATUS 200 body=\{.*"dropped_segments":[1-9][0-9]*[,}]' "$R: the stat answer counts the segments deleted below a consumer (A5-5)"
+		check_re state "$f.f2" '^stat body \(stale\): STATUS 200 body=\{.*"stale_consumers":\["keeper"\][,}]' "$R: and names the stale consumer (A5-5)"
+	else
+		check_none state "$f.f2" '^stat body \(stale\): .*"(stale_consumers|dropped_segments)"' "$R: a relay that lacks A5-5 says nothing of them in its stat"
+	fi
+	for x in A B; do
+		check_re state "$T/w/stf1-$R/stat.full.$x" '^head ' "the command of $x against the relay of $R, a topic whose disk is full: it reads the stat"
+		check_re state "$T/w/stf2-$R/stat.stale.$x" '^head ' "the command of $x against the relay of $R, a topic with a stale consumer: it reads the stat"
+		if has "$x" A53 && has "$R" A53; then
+			check_re state "$T/w/stf1-$R/stat.full.$x" "^disk full: the topic's free space is below its floor and every append is refused(; last write [0-9T:Z-]+)?\$" "the command of $x against the relay of $R: a disk that is full is in stat (A5-3)"
+		else
+			check_none state "$T/w/stf1-$R/stat.full.$x" '^disk full' "the command of $x against the relay of $R: no line for a disk that is full (the command or the relay lacks A5-3)"
+		fi
+		if has "$x" A55 && has "$R" A55; then
+			check_re state "$T/w/stf2-$R/stat.stale.$x" '^stale consumers: keeper: consumer_ttl has ended their protection, so retention deletes what they have not read$' "the command of $x against the relay of $R: the stale consumer is in stat (A5-5)"
+			check_re state "$T/w/stf2-$R/stat.stale.$x" '^dropped segments: [1-9][0-9]*: deleted while a consumer was still below them, since the relay opened this topic.s log$' "the command of $x against the relay of $R: and the segments deleted below it (A5-5)"
+		else
+			check_none state "$T/w/stf2-$R/stat.stale.$x" '^(stale consumers|dropped segments)' "the command of $x against the relay of $R: no line for them (the command or the relay lacks A5-5)"
+		fi
+	done
+}
+
+# stat_text FILE TAG OUT: a command's stat, with the age of a checkpoint masked, through the rules of the command's ref.
+stat_text() {
+	sed -E 's/(the checkpoint is )[0-9hms.]+ old/\1<age> old/' "$1" > "$3.in"
+	canon stat "$2" "$3.in" "$3" A58 A518 A511
+	rm -f "$3.in"
+}
+
+ST_STATS="st3:evicted st3:rebuilt st4:expired st5:hole st6:failing st6:recovered"
+[ "$(id -u)" = 0 ] || ST_STATS="$ST_STATS st8:reopened"
+
+exp_state() {
+	local R X raw n w d lv
+	for R in A B; do
+		raw="$T/out/state-$R.raw"
+		cell_state "$R" > "$raw" 2>&1 || diverge state "relay $(ref $R): the cell could not be run" "$raw"
+		st_canon "$R" "$raw" "$raw.0"
+		canon state "$R" "$raw.0" "$T/out/state-$R.txt" A512 A517b A58 A518 A59 A525 A511 A136 A521 A33
+		state_present "$raw" "$R"
+		for d in $ST_STATS; do
+			for X in A B; do
+				if [ -f "$T/w/${d%%:*}-$R/stat.${d##*:}.$X" ]; then
+					stat_text "$T/w/${d%%:*}-$R/stat.${d##*:}.$X" "$X" "$T/out/state-$R-${d##*:}-$X.stat"
+				else
+					diverge state "no stat of the relay of $R in scenario ${d##*:}, by the command of $X"; : > "$T/out/state-$R-${d##*:}-$X.stat"
+				fi
+			done
+			compare state "scenario ${d##*:}: the stat of the relay of $(ref $R), by the command of $REFA against the command of $REFB" "$T/out/state-$R-${d##*:}-A.stat" "$T/out/state-$R-${d##*:}-B.stat"
+		done
+	done
+	compare state "the relay's account of itself (the dump, the serving and reloaded lines, the Warns of a hole, a checkpoint, a rebuild and a gap): relay $REFA against relay $REFB" "$T/out/state-A.txt" "$T/out/state-B.txt"
+	for d in $ST_STATS; do
+		compare state "scenario ${d##*:}: the stat by the command of $REFB, relay $REFA against relay $REFB" "$T/out/state-A-${d##*:}-B.stat" "$T/out/state-B-${d##*:}-B.stat"
+	done
+	# the level: at warn and at error a relay that has A5-10 writes the dump at that level, one that lacks it writes none
+	for R in A B; do
+		raw="$T/out/statefaults-$R.raw"
+		cell_statefaults "$R" > "$raw" 2>&1 || diverge state "relay $(ref $R): the cell of a full disk and a stale consumer could not be run" "$raw"
+		statefaults_present "$raw" "$R"
+	done
+	for lv in warn error; do
+		STLEVEL=$(echo "$lv" | tr a-z A-Z)
+		for R in A B; do
+			raw="$T/out/statelevel-$lv-$R.raw"
+			cell_statelevel "$R" "$lv" > "$raw" 2>&1 || diverge state "relay $(ref $R) at log_level $lv: the cell could not be run" "$raw"
+			# A5-10 first, in the full form the ref writes (a ref that has it, when the other lacks it, has the lines deleted), then
+			# the attributes of the topic's line of the features that differ, then A5-12's keys part
+			canon statelevel "$R" "$raw" "$T/out/statelevel-$lv-$R.a" A510
+			st_canon "$R" "$T/out/statelevel-$lv-$R.a" "$T/out/statelevel-$lv-$R.b" "$STLEVEL"
+			canon statelevel "$R" "$T/out/statelevel-$lv-$R.b" "$T/out/statelevel-$lv-$R.txt" A512
+			n=$(grep -c 'msg=state ' "$raw")
+			if has "$R" A510; then
+				w=2; has "$R" A517b && w=5
+				if [ "$n" != "$w" ] || [ "$(grep -cE "$(st_dump_re "$R" "$STLEVEL")" "$raw")" != "$w" ]; then
+					diverge state "$R at log_level $lv: expected the $w lines of the dump, each at $STLEVEL and whole (A5-10); found $n lines with msg=state" "$raw"
+				fi
+			elif [ "$n" != 0 ]; then
+				diverge state "$R at log_level $lv: a relay without A5-10 was expected to write no state; found $n lines" "$raw"
+			fi
+		done
+		compare state "log_level $lv: what the relay logs besides its dump, relay $REFA against relay $REFB" "$T/out/statelevel-$lv-A.txt" "$T/out/statelevel-$lv-B.txt"
+	done
+	return 0
+}
+
+# ---------------------------------------------------------------- stall: a relay whose stderr nobody reads
+
+# A5-4 and A5-19: the relay's lines go through a queue of 1024 that never blocks the relay, keeps the Warns and Errors when it is
+# full, and says what it dropped, at Warn, with a count at each level. The count at each level is nondeterministic by nature, so
+# what is required is the whole line with its five attributes and the window, that the five add up, that the flood (all Info) is
+# what was dropped, that a Warn written while the queue was full is kept and that the relay answered while it was stalled and
+# stopped when asked. Requests cannot make the flood: every line the relay writes for one is under a budget of one a minute for
+# its key. What an operator can make it write on demand is the SIGUSR1 dump, one line a topic, so the relay serves 60 topics, its
+# stderr is a pipe that is not read, and the dump is asked for 60 times (about 4000 lines, and the pipe holds a few hundred): the
+# queue is full within the first ten. Then the pipe is read and the relay stopped. It takes about ten seconds; it needs the relay
+# to have A5-4 (without it the relay's own lines block on the pipe, which is the defect) and A5-19 (the line).
+
+# cell_stall RELAY-TAG: a subshell, because it holds a descriptor on the pipe.
+cell_stall() (
+	local R=$1 PC D URL PORT more i rd p
+	PC=$(probe "$R")
+	more=""
+	for i in $(seq 1 60); do more="$more,\"t$i\":{}"; done
+	world "stall-$R" "$R" "" "" "{}$more" || exit 1
+	rcli "$R" keygen -out "$D/stranger.key" -relay "$URL" -pin "$(cat "$D/pin")" > /dev/null || exit 1
+	mkfifo "$D/fifo" || exit 1
+	exec 5<>"$D/fifo"
+	cat "$D/fifo" 5>&- > "$D/log.0" &
+	rd=$!; track "$rd"
+	"$(bin "$R")/quill-relayd" -config "$D/relay.json" 2> "$D/fifo" 5>&- &
+	p=$!; echo "$p" > "$D/pid"; track "$p"
+	for i in $(seq 1 100); do grep -q 'msg=serving' "$D/log.0" 2>/dev/null && break; kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+	grep -q 'msg=serving' "$D/log.0" || { echo "the relay did not start"; exit 1; }
+	# the reader goes away: from here the pipe fills and the relay's writer blocks on it
+	kill -TERM "$rd" 2>/dev/null; wait "$rd" 2>/dev/null; untrack "$rd"
+	echo "--- 1 the dump asked for 60 times with 60 topics and nobody reading"
+	for i in $(seq 1 60); do kill -USR1 "$p"; sleep 0.05; done
+	sleep 1
+	echo "--- 2 two requests of a key nobody bound, while the queue is full"
+	"$PC" rawreq -key "$D/stranger.key" -relay "$URL" -method GET -path /v1/topics
+	"$PC" rawreq -key "$D/stranger.key" -relay "$URL" -method GET -path /v1/topics
+	echo "--- 3 the pipe is read again, the relay stopped"
+	cat "$D/fifo" 5>&- > "$D/log.1" &
+	rd=$!; track "$rd"
+	sleep 1
+	stop_relay "$D" || echo "the relay did not stop within 15 s"
+	exec 5>&-
+	for i in $(seq 1 50); do kill -0 "$rd" 2>/dev/null || break; sleep 0.1; done
+	kill -0 "$rd" 2>/dev/null && { kill -TERM "$rd" 2>/dev/null; echo "the pipe did not reach its end"; }
+	wait "$rd" 2>/dev/null; untrack "$rd"
+	echo "--- the lines above Info, and the end of the stop"
+	cat "$D/log.0" "$D/log.1" | grep -E 'level=(WARN|ERROR) |msg=stopped$' | sed -E 's/^time=[^ ]+ //; s/[0-9a-f]{64}/<pin>/g'
+	echo "--- the lines of the relay in all: $(cat "$D/log.0" "$D/log.1" | wc -l | tr -d ' ')"
+)
+
+exp_stall() {
+	local R raw ran=0 line
+	for R in A B; do
+		if ! { has "$R" A54 && has "$R" A519; }; then
+			say "   not run for the relay of $(ref $R): it lacks A5-4 or A5-19, and with a stderr nobody reads its own lines would block"
+			continue
+		fi
+		ran=1
+		raw="$T/out/stall-$R.raw"
+		cell_stall "$R" > "$raw" 2>&1 || diverge stall "relay $(ref $R): the cell could not be run" "$raw"
+		check_count stall "$raw" "STATUS 401 code=unauthenticated members=code,message,version" 2 "$R: the relay answered two requests while its stderr was stalled (A5-4)"
+		check_none stall "$raw" '^the relay did not stop' "$R: the relay stopped when asked, with its stderr stalled (A5-4)"
+		check_none stall "$raw" '^the pipe did not reach its end' "$R: the relay ended (the pipe reached its end)"
+		check_re stall "$raw" '^level=WARN msg="request refused" principal="" kind=unauthenticated held_back=0 addr=127\.0\.0\.1 status=401 cause="the key <pin> is not enrolled"$' "$R: a Warn written while the queue was full is kept (A5-19)"
+		line=$(grep -E '^level=WARN msg="log records dropped: the log.s output was not keeping up" dropped=[0-9]+ dropped_debug=[0-9]+ dropped_info=[0-9]+ dropped_warn=[0-9]+ dropped_error=[0-9]+ window=[0-9hmsµ.]+$' "$raw" | head -n 1)
+		if [ -z "$line" ]; then
+			diverge stall "$R: expected, and not found: the line that says what was dropped, with its total, a count at each of the four levels and the window (A5-19)" "$raw"
+		else
+			echo "$line" | awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+				exit !(v["dropped"] > 0 && v["dropped"] == v["dropped_debug"] + v["dropped_info"] + v["dropped_warn"] + v["dropped_error"] && v["dropped_info"] > 0 && v["dropped_debug"] == 0 && v["dropped_warn"] == 0 && v["dropped_error"] == 0) }' ||
+				diverge stall "$R: the counts of the dropped line do not add up, or are not those of a flood of Info (A5-19): $line" "$raw"
+		fi
+	done
+	[ "$ran" = 1 ] || say "   neither ref has A5-4 and A5-19: nothing to check"
+	return 0
 }
 
 # ---------------------------------------------------------------- the experiments are appended below
@@ -1375,6 +2870,9 @@ run_exp keyfiles "key files made by one ref used by the other"
 run_exp config "the daemon's -check on a table of configuration and access files"
 run_exp cli "command lines against one relay under both refs' commands"
 run_exp format "a log whose quill format is newer than the build"
+run_exp logs "the log forms of wave A5: a bound hit, a key used or expired, a connection closed, a drain that expired"
+run_exp state "the relay's account of itself: the dump, the serving and reloaded lines, a hole, a checkpoint, a rebuild, a gap"
+run_exp stall "a relay whose stderr nobody reads: it answers and stops, keeps a Warn, and says what it dropped"
 
 # ---------------------------------------------------------------- report
 
@@ -1386,7 +2884,13 @@ if [ -s "$T/allowed.log" ]; then
 fi
 say "deliberate and listed, not exercised by this run: decision 86 (limits.concurrent default), decision 92 (the client's soft"
 say "limit after a timeout), enrol -init (usage text), keygen's wording onto an existing file (A1-27), a 64-hex principal"
-say "name, the rotation rules of A1-11 and A1-20"
+say "name, the rotation rules of A1-11 and A1-20; of A5: the order and moment of the relay's own lines in the log queue (A5-4),"
+say "bound=closing (A5-14), topics=unknown on a reload and its Warn (A5-17), a failing flush at other"
+say "than their healthy values (A5-3: flush_failing, buffered_records), the topic line of a stalled fsync and in_flight above 0"
+say "(A5-26: locked_figures=not_read), holes_unknown=true, dedup_incomplete=true, the Error of a rewound edge log at the new points"
+say "(A5-1), and the errors a client names for a retried answer (A5-6); and the wording of an error body on the wire, which the wire"
+say "experiment does not compare (it reads status, code and member names)"
+[ "$(id -u)" = 0 ] && say "not run, as root: the topic whose log cannot be opened again (A5-11), which needs a read-only directory to stop a writer"
 if [ -s "$T/fails.log" ]; then
 	say ""
 	say "DIVERGENCE: $(grep -c '^== \[' "$T/fails.log") found between $REFA and $REFB:"

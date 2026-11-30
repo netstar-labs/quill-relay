@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -343,8 +344,9 @@ func leaseWalk(a args) error {
 	return nil
 }
 
-// slow declares a body of declen bytes and sends sendlen of them, then waits for the relay's answer.
-func slow(keyfile, relay, topic string, body []byte, declen, sendlen int) error {
+// slow declares a body of declen bytes and sends sendlen of them, then waits for the relay's answer, for
+// 20 seconds or for hold if that is longer.
+func slow(keyfile, relay, topic string, body []byte, declen, sendlen int, hold time.Duration) error {
 	tc, err := tlsConfig(keyfile)
 	if err != nil {
 		return err
@@ -364,7 +366,7 @@ func slow(keyfile, relay, topic string, body []byte, declen, sendlen int) error 
 	if _, err := conn.Write(body[:sendlen]); err != nil {
 		return err
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(max(20*time.Second, hold)))
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
 		fmt.Println("ERR connection closed without an answer")
@@ -471,13 +473,15 @@ func run(cmd string, a args) error {
 		if err != nil {
 			return err
 		}
-		return slow(a.key, a.relay, a.topic, appendBody(id, a.first, sz, a.seed), a.declen, a.sendlen)
+		return slow(a.key, a.relay, a.topic, appendBody(id, a.first, sz, a.seed), a.declen, a.sendlen, a.hold)
 	case "streamappend":
 		return streamAppend(a, sz)
 	case "readall":
 		return readAll(a)
 	case "cons":
 		return consume(a)
+	case "renewlog":
+		return renewLog(a)
 	case "verify":
 		return verify(a)
 	case "records":
@@ -614,6 +618,32 @@ func consume(a args) error {
 		fmt.Println("CONS commit", next, "err", cs.Commit(next))
 	}
 	time.Sleep(a.hold)
+	return nil
+}
+
+// renewLog takes a consumer's lease through a client whose Logger prints to standard output, with the time
+// left out, and holds it for hold: what the client says while the relay it holds the lease on goes away is
+// what an operator of the client sees. The hold is the script's to cut short by stopping the relay.
+func renewLog(a args) error {
+	h := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ReplaceAttr: func(groups []string, at slog.Attr) slog.Attr {
+		if len(groups) == 0 && at.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return at
+	}})
+	c, err := client.Dial(client.Options{Identity: a.key, Endpoint: a.relay, Logger: slog.New(h)})
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	cs, err := c.Reader(a.topic).Consumer(a.name, quill.ConsumerOptions{Protect: quill.ProtectOn})
+	if err != nil {
+		fmt.Println("CONSERR", err)
+		return nil
+	}
+	fmt.Println("LEASED")
+	time.Sleep(a.hold)
+	_ = cs.Close()
 	return nil
 }
 
