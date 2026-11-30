@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -88,7 +87,7 @@ func TestALogThatNumbersABatchOtherwiseThanTheTableExpectsIsReopened(t *testing.
 			h.mu.Lock()
 			h.appendOnce = func(inner topicLog, payloads [][]byte) (uint64, error) { return script(t, inner, payloads) }
 			h.mu.Unlock()
-			ack, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 11, 10))
+			ack, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 11, 10))
 			if !errors.Is(err, errStorage) || errors.Is(err, errTooLarge) {
 				t.Fatalf("the request returned %v (ack %+v), want a storage error and no acknowledgement", err, ack)
 			}
@@ -111,7 +110,7 @@ func TestALogThatRefusesABatchAsTooLargeIsNotFailed(t *testing.T) {
 	h.mu.Lock()
 	h.appendOnce = func(topicLog, [][]byte) (uint64, error) { return 0, quill.ErrPayloadTooLarge }
 	h.mu.Unlock()
-	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 11, 10)); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 11, 10)); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
 		t.Fatalf("a batch the log refused as too large returned %v", err)
 	}
 	retryAfterReopen(t, s, cfg.Root, 0)
@@ -130,7 +129,7 @@ func TestAnEarlierBatchOfARequestThatFailsTheLogReopensIt(t *testing.T) {
 	s := start(t, cfg)
 
 	f.arm(appendFail) // the first of the request's batches
-	_, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 1, 100))
+	_, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 1, 100))
 	if !errors.Is(err, errStorage) {
 		t.Fatalf("the failed request returned %v, want a storage error", err)
 	}
@@ -166,7 +165,7 @@ func TestTheTooLargeBoundIsExactAndCountsThePrincipal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = s.append(context.Background(), principal, noAddr, testTopic, &q)
+				_, err = s.append(testCtx(t), principal, noAddr, testTopic, &q)
 				return err
 			}
 			if err := send(1, fit); err != nil {
@@ -196,7 +195,7 @@ func TestALongPrincipalsOversizedRecordRefusesTheWholeRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.append(context.Background(), principal, noAddr, testTopic, &q); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
+	if _, err := s.append(testCtx(t), principal, noAddr, testTopic, &q); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
 		t.Fatalf("a second record over the bound by the principal's length: %v", err)
 	}
 	if st := s.Stat().Topics[testTopic]; st.Log.Head != 0 || st.Log.BufferedRecords != 0 || st.Streams != 0 {
@@ -222,7 +221,7 @@ func TestADuplicateAboveALoweredBoundIsNotRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s.append(context.Background(), "edge", noAddr, testTopic, &q)
+		return s.append(testCtx(t), "edge", noAddr, testTopic, &q)
 	}
 	if _, err := send(s, 1); err != nil {
 		t.Fatal(err)

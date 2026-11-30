@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -21,7 +20,7 @@ func TestAnEndedKeyIsLoggedUnderItsPrincipalsOwnBudget(t *testing.T) {
 	retiredPath, retiredID := k.client("edge-07")
 	retired := certOf(t, retiredPath)
 	retiredPin := retiredID.String()
-	if err := client.Rotate(context.Background(), retiredPath); err != nil {
+	if err := client.Rotate(testCtx(t), retiredPath); err != nil {
 		t.Fatal(err)
 	}
 	k.clock.Advance(3600) // the test's grace is an hour

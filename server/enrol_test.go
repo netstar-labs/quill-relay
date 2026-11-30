@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -46,7 +45,7 @@ func missing(path string) bool {
 // principal. The token works once, and not after it has expired.
 func TestEnrolmentByToken(t *testing.T) {
 	k := startKeyed(t, `{"edge-07":`+everything+`}`, roomy)
-	ctx := context.Background()
+	ctx := testCtx(t)
 	dir := t.TempDir()
 	token := k.token("edge-07", time.Hour)
 	path := filepath.Join(dir, "edge.key")
@@ -195,12 +194,13 @@ func TestConcurrentEnrolmentsBindExactlyOneKey(t *testing.T) {
 			wg  sync.WaitGroup
 			won atomic.Int32
 		)
+		ctx := testCtx(t)
 		for i := range racers {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				path := filepath.Join(dir, fmt.Sprintf("r%d-c%d.key", round, i))
-				_, err := client.Enrol(context.Background(), token, path)
+				_, err := client.Enrol(ctx, token, path)
 				switch {
 				case err == nil:
 					won.Add(1)
@@ -279,7 +279,7 @@ func TestATokenForAnotherRelayKeyIsNotSentToThisOne(t *testing.T) {
 	elsewhere := keystest.NewRelay(t.TempDir())
 	forged := keys.Token{Addr: k.addr, Pin: elsewhere.Pin, Secret: real.Secret}.String()
 	path := filepath.Join(t.TempDir(), "edge.key")
-	if _, err := client.Enrol(context.Background(), forged, path); !errors.Is(err, client.ErrPin) {
+	if _, err := client.Enrol(testCtx(t), forged, path); !errors.Is(err, client.ErrPin) {
 		t.Fatalf("Enrol at a relay with another key: %v", err)
 	}
 	if !missing(path) {
@@ -290,7 +290,7 @@ func TestATokenForAnotherRelayKeyIsNotSentToThisOne(t *testing.T) {
 		t.Fatalf("a request reached the relay: %v\n%s", st.Refusals, k.log.String())
 	}
 	// The secret was not spent: the real token still works.
-	if _, err := client.Enrol(context.Background(), real.String(), path); err != nil {
+	if _, err := client.Enrol(testCtx(t), real.String(), path); err != nil {
 		t.Fatalf("the real token, afterwards: %v", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestAMissingKeyFileIsAnErrorNotANewKey(t *testing.T) {
 	if _, err := client.Dial(client.Options{Endpoint: "https://relay.example:1"}); !errors.Is(err, client.ErrConfig) {
 		t.Fatalf("Dial with no key file: %v", err)
 	}
-	if err := client.Rotate(context.Background(), path); !errors.Is(err, os.ErrNotExist) {
+	if err := client.Rotate(testCtx(t), path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Rotate with a missing key file: %v", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -318,7 +318,7 @@ func TestAMissingKeyFileIsAnErrorNotANewKey(t *testing.T) {
 // the grace period, to the second.
 func TestAClientRotatesItsKey(t *testing.T) {
 	k := startKeyed(t, `{"edge-07":`+everything+`}`, roomy) // grace: one hour
-	ctx := context.Background()
+	ctx := testCtx(t)
 	path, oldID := k.client("edge-07")
 	before, _ := keys.Load(path)
 	oldCert := certOf(t, path)
@@ -462,7 +462,7 @@ func TestTheEnrolmentRateLimit(t *testing.T) {
 	k := startKeyed(t, `{"edge-07":`+everything+`}`, func(c *Config, _ *KeysConfig) {
 		c.Limits.EnrolAttemptsPerAddress = 3
 	})
-	ctx := context.Background()
+	ctx := testCtx(t)
 	dir := t.TempDir()
 	attempt := func(token string) (int, string, time.Duration) {
 		path := filepath.Join(dir, "try.key")
@@ -548,7 +548,7 @@ func TestAKeyInItsGraceCannotStartARotation(t *testing.T) {
 	k := startKeyed(t, `{"edge-07":`+everything+`}`, roomy) // grace: one hour
 	path, _ := k.client("edge-07")
 	oldCert := certOf(t, path)
-	if err := client.Rotate(context.Background(), path); err != nil {
+	if err := client.Rotate(testCtx(t), path); err != nil {
 		t.Fatal(err)
 	}
 	k.clock.Advance(1800)
@@ -655,7 +655,7 @@ func TestAPlaintextRequestToEnrolSpendsNoBudget(t *testing.T) {
 			t.Fatalf("plaintext enrol %d: %d, want 401", i, resp.StatusCode)
 		}
 	}
-	if _, err := client.Enrol(context.Background(), k.token("edge-07", time.Hour), filepath.Join(t.TempDir(), "k.key")); err != nil {
+	if _, err := client.Enrol(testCtx(t), k.token("edge-07", time.Hour), filepath.Join(t.TempDir(), "k.key")); err != nil {
 		t.Fatalf("an enrolment after the plaintext requests: %v", err)
 	}
 }

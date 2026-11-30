@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net"
 	"os"
@@ -18,7 +17,7 @@ import (
 // working file is kept, so that running Rotate again finishes it.
 func TestARotationThatCannotWriteTheKeyFileKeepsTheBoundKey(t *testing.T) {
 	k := startKeyed(t, `{"edge-07":`+everything+`}`, roomy)
-	ctx := context.Background()
+	ctx := testCtx(t)
 	path, _ := k.client("edge-07")
 	before, err := keys.Load(path)
 	if err != nil {
@@ -71,7 +70,7 @@ func TestARotationThatCannotWriteTheKeyFileKeepsTheBoundKey(t *testing.T) {
 // file is not a key file, the working file is not, or the relay cannot be reached.
 func TestARotationThatCannotStartChangesNothing(t *testing.T) {
 	const down = "https://127.0.0.1:1" // nothing listens there
-	ctx := context.Background()
+	ctx := testCtx(t)
 	made := func(t *testing.T, relay string) string {
 		// The key file pins a relay key, as an enrolled one does; nothing answers to it.
 		pin, err := keys.Create(filepath.Join(t.TempDir(), "pin.key"), "", nil)

@@ -539,8 +539,9 @@ func TestAReadDoesNotStopAnAppend(t *testing.T) {
 
 			// The read is in Scan. An append by another principal must not wait for it.
 			appended := make(chan error, 1)
+			ctx := testCtx(t)
 			go func() {
-				_, err := s.append(context.Background(), "other", noAddr, testTopic, request(t, sid(2), 1, 1))
+				_, err := s.append(ctx, "other", noAddr, testTopic, request(t, sid(2), 1, 1))
 				appended <- err
 			}()
 			select {

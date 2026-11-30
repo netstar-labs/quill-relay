@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -162,7 +161,7 @@ func TestTheEnrolmentBudgetRefusalsCarryACauseAndTheirBound(t *testing.T) {
 		t.Helper()
 		bad := keys.Token{Addr: k.addr, Pin: k.relay.Pin, Secret: never}.String()
 		path := filepath.Join(t.TempDir(), "try.key")
-		_, err := client.Enrol(context.Background(), bad, path)
+		_, err := client.Enrol(testCtx(t), bad, path)
 		os.Remove(path)
 		if err == nil {
 			t.Fatal("a token nobody issued enrolled")

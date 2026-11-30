@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -25,7 +24,7 @@ func TestAReopenedLogShowsItsCountInTheStatAnswer(t *testing.T) {
 	next := uint64(6)
 	for flap := uint64(1); flap <= 2; flap++ {
 		f.arm(syncFailLose)
-		_, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), next, 5))
+		_, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), next, 5))
 		if !errors.Is(err, errStorage) {
 			t.Fatalf("flap %d: the failed request returned %v, want a storage error", flap, err)
 		}

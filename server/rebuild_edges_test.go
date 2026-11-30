@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"os"
 	"sync/atomic"
@@ -135,7 +134,7 @@ func TestAReopenEndsHolesUnknown(t *testing.T) {
 		t.Fatal("a gap the log does not list did not mark the topic")
 	}
 	f.arm(syncFailLose)
-	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 6, 1)); !errors.Is(err, errStorage) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 6, 1)); !errors.Is(err, errStorage) {
 		t.Fatalf("the append whose flush failed returned %v, want a storage error", err)
 	}
 	waitFor(t, "the topic to be back in service", func() bool { return !s.Stat().Topics[testTopic].Reopening })

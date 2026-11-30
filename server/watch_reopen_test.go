@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -23,7 +22,7 @@ func TestWatchLeavesATopicAloneWhileItsLogIsBeingReopened(t *testing.T) {
 	tp := s.topic(testTopic)
 
 	f.arm(syncFailLose)
-	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 6, 5)); !errors.Is(err, errStorage) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 6, 5)); !errors.Is(err, errStorage) {
 		t.Fatalf("the append that met the failure returned %v", err)
 	}
 	if st := s.Stat().Topics[testTopic]; !st.Reopening || st.Reopens != 1 {

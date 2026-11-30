@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -28,7 +27,7 @@ func TestTheFirstUseOfARetiringKeyIsLoggedOnce(t *testing.T) {
 	k := startKeyed(t, `{"edge-07":`+everything+`}`, roomy)
 	path, oldID := k.client("edge-07")
 	oldCert := certOf(t, path)
-	if err := client.Rotate(context.Background(), path); err != nil {
+	if err := client.Rotate(testCtx(t), path); err != nil {
 		t.Fatal(err)
 	}
 	after, err := keys.Load(path)

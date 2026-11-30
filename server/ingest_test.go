@@ -37,7 +37,7 @@ func TestAppendStoresAcknowledgesAndCountsGaps(t *testing.T) {
 	if ack := mustAppend(t, s, "web", sid(1), 1, 1); ack.Accepted != 1 || ack.FirstCentral != 7 {
 		t.Fatalf("another principal: %+v", ack)
 	}
-	if _, err := s.append(context.Background(), "edge", noAddr, "nope", request(t, sid(1), 1, 1)); !errors.Is(err, errUnknownTopic) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, "nope", request(t, sid(1), 1, 1)); !errors.Is(err, errUnknownTopic) {
 		t.Fatalf("unknown topic: %v", err)
 	}
 	st := s.Stat().Topics[testTopic]
@@ -50,7 +50,7 @@ func TestAppendStoresAcknowledgesAndCountsGaps(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 11, 1)); !errors.Is(err, errClosed) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 11, 1)); !errors.Is(err, errClosed) {
 		t.Fatalf("append after Close: %v", err)
 	}
 	got := stored(t, cfg.Root)
@@ -122,7 +122,7 @@ func TestARecordTooLargeForTheTopicIsRefusedWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, &q); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, &q); !errors.Is(err, errTooLarge) || errors.Is(err, errStorage) {
 		t.Fatalf("an oversized third record: %v", err)
 	}
 	if st := s.Stat().Topics[testTopic]; st.Log.Head != 0 || st.Log.BufferedRecords != 0 || st.Streams != 0 {
@@ -154,7 +154,7 @@ func TestAStorageFailureBetweenAppendAndSyncStoresOnce(t *testing.T) {
 			mustAppend(t, s, "edge", sid(1), 1, 10)
 
 			f.arm(c.fault)
-			_, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(1), 11, 10))
+			_, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(1), 11, 10))
 			if !errors.Is(err, errStorage) {
 				t.Fatalf("the failed request returned %v, want a storage error", err)
 			}
@@ -199,9 +199,10 @@ func TestAFailedLogIsReopenedAndRetriesAreStoredOnce(t *testing.T) {
 		f.arm(fault)
 		var wg sync.WaitGroup
 		errs := make([]error, streams)
+		ctx := testCtx(t)
 		for i := range streams {
 			wg.Go(func() {
-				_, errs[i] = s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(byte(i)), 6, 5))
+				_, errs[i] = s.append(ctx, "edge", noAddr, testTopic, request(t, sid(byte(i)), 6, 5))
 			})
 		}
 		wg.Wait()
@@ -227,7 +228,7 @@ func TestAFailedLogIsReopenedAndRetriesAreStoredOnce(t *testing.T) {
 		if st := s.Stat().Topics[testTopic]; !st.Reopening || st.Reopens != 1 {
 			t.Fatalf("fault %d: while the reopen is held: %+v", fault, st)
 		}
-		if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(0), 6, 5)); !errors.Is(err, errReopening) {
+		if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(0), 6, 5)); !errors.Is(err, errReopening) {
 			t.Fatalf("fault %d: an append during the reopen returned %v", fault, err)
 		}
 		release()
@@ -330,7 +331,7 @@ func TestAFullStreamTableEvictsOnlyIdleStreams(t *testing.T) {
 		clock.Advance(10 * 60)
 	}
 	// 40 minutes on, the first stream has been unused for 40 minutes: not idle.
-	if _, err := s.append(context.Background(), "edge", noAddr, testTopic, request(t, sid(9), 1, 1)); !errors.Is(err, errStreamsFull) {
+	if _, err := s.append(testCtx(t), "edge", noAddr, testTopic, request(t, sid(9), 1, 1)); !errors.Is(err, errStreamsFull) {
 		t.Fatalf("a fifth stream with none idle: %v", err)
 	}
 	mustAppend(t, s, "web", sid(9), 1, 1)

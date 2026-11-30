@@ -99,12 +99,33 @@ func closeWithin(t testing.TB, s *Server, d time.Duration) {
 	})
 }
 
+// testCtxTimeout bounds the calls a test makes with testCtx. A call of these
+// tests takes milliseconds on an idle machine; 15 seconds is some thousand times
+// that, so a loaded machine does not trip it. It is also short enough that
+// a regression that hangs several tests ends them each in a failure line well
+// inside the 90 seconds in which the reproductions of this package are run.
+const testCtxTimeout = 15 * time.Second
+
+// testCtx is the context of a test's calls into the relay and its client. A
+// call that never returns (a table or a lock a regression left in a state
+// nothing leaves) ends with the context's error after testCtxTimeout, which
+// the test's own assertion reports, instead of holding the whole package to its
+// timeout with no assertion line. It is cancelled when the test ends, before
+// the relay's Close if it was made after start. A test that needs a context
+// that is never cancelled, or one that it cancels itself, does not use it.
+func testCtx(t testing.TB) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testCtxTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // noAddr is the source of an append that did not come over a connection.
 var noAddr netip.Addr
 
 func mustAppend(t testing.TB, s *Server, principal string, id envelope.StreamID, first uint64, n int) wire.Ack {
 	t.Helper()
-	ack, err := s.append(context.Background(), principal, noAddr, testTopic, request(t, id, first, n))
+	ack, err := s.append(testCtx(t), principal, noAddr, testTopic, request(t, id, first, n))
 	if err != nil {
 		t.Fatalf("append %s %x %d+%d: %v", principal, id[:2], first, n, err)
 	}

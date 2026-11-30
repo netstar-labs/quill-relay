@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -626,7 +625,7 @@ func TestRevocationNeedsNoRestart(t *testing.T) {
 	path8, _ := k.client("edge-08")
 	c7, c8 := k.dial(path7), k.dial(path8)
 	appendOne := func(c *client.Client, seq uint64) error {
-		_, err := c.Stream(testTopic, sid(byte(seq))).Append(context.Background(), 1, []client.StreamRecord{{Payload: []byte("x")}})
+		_, err := c.Stream(testTopic, sid(byte(seq))).Append(testCtx(t), 1, []client.StreamRecord{{Payload: []byte("x")}})
 		return err
 	}
 	status := func(err error) int {
@@ -694,7 +693,7 @@ func TestUnenrolledKeysAreRefusedAlikeAndLoggedUnderABudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	retired := certOf(t, retiredPath)
-	if err := client.Rotate(context.Background(), retiredPath); err != nil {
+	if err := client.Rotate(testCtx(t), retiredPath); err != nil {
 		t.Fatal(err)
 	}
 	k.clock.Advance(3600)
@@ -816,7 +815,7 @@ func TestAKeyedPrincipalSeesOnlyItsOwnStreamsAndTopics(t *testing.T) {
 	pathA, _ := k.client("edge-a")
 	pathB, _ := k.client("edge-b")
 	a, b := k.dial(pathA), k.dial(pathB)
-	ctx := context.Background()
+	ctx := testCtx(t)
 	records := func(id byte, n int) []client.StreamRecord {
 		out := make([]client.StreamRecord, n)
 		for i := range out {
