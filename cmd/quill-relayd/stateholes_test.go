@@ -69,7 +69,7 @@ func TestTheStateLineCarriesRecordsAndHoles(t *testing.T) {
 		t.Fatalf("the opened log lists %d holes, want 1", len(holes))
 	}
 	var out keystest.Buffer
-	logState(slog.New(slog.NewTextHandler(&out, nil)), s)
+	logState(slog.New(slog.NewTextHandler(&out, nil)), s, "")
 	lines := map[string]string{}
 	for _, l := range strings.Split(out.String(), "\n") {
 		for _, name := range []string{"holey", "whole"} {

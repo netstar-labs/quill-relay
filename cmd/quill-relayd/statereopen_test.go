@@ -44,7 +44,7 @@ func TestTheStateLineOfATopicBeingReopenedLeavesOutWhatTheAbsentLogCannotSay(t *
 		return st.Reopening && st.Reopens > 0
 	})
 	var out keystest.Buffer
-	logState(slog.New(slog.NewTextHandler(&out, nil)), s)
+	logState(slog.New(slog.NewTextHandler(&out, nil)), s, "")
 	lines := map[string]string{}
 	for _, l := range strings.Split(out.String(), "\n") {
 		for _, name := range []string{"stuck", "fine"} {

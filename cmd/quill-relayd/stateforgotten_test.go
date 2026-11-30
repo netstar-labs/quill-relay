@@ -24,7 +24,7 @@ func TestTheStateLineOfATopicCountsTheStreamsItForgot(t *testing.T) {
 	}
 	defer s.Close()
 	var out keystest.Buffer
-	logState(slog.New(slog.NewTextHandler(&out, nil)), s)
+	logState(slog.New(slog.NewTextHandler(&out, nil)), s, "")
 	for _, w := range []string{"evicted=0", "expired=0"} {
 		if l := out.String(); !strings.Contains(l, w) {
 			t.Errorf("the state line of a topic has no %q:\n%s", w, l)
@@ -45,7 +45,7 @@ func TestTheStateLineOfATopicCountsTheGapsItRecorded(t *testing.T) {
 	}
 	defer s.Close()
 	var out keystest.Buffer
-	logState(slog.New(slog.NewTextHandler(&out, nil)), s)
+	logState(slog.New(slog.NewTextHandler(&out, nil)), s, "")
 	if l := out.String(); !strings.Contains(l, "gaps=0") {
 		t.Errorf("the state line of a topic has no gaps=0:\n%s", l)
 	}

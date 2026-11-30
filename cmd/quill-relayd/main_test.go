@@ -396,9 +396,29 @@ func TestAReloadSaysTheValueInForceForASettingTheRunningFileLeftOut(t *testing.T
 // is not refused, since it may be deliberate, but it must not look like the
 // planned step: it warns that clients holding only the old key will not accept
 // the relay, and its summary says so.
+//
+// The planned step 2 warns as well, once, that a client which made no request
+// since the announcement will not accept the relay (the relay does not know
+// which have), and the serving and reloaded lines and the SIGUSR1 dump say which
+// key is announced as next (A5-12): never two warnings for one change of key.
 func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
 	const topics = `"topics":{"events":{"retention":"-1s"}}`
 	const warning = "was not announced as next_key"
+	const stepTwo = "the relay's key changed to the key announced as next_key; a client that has made no request since the announcement"
+	warns := func(log string) int { return strings.Count(log, "level=WARN") }
+	dumped := func(d *daemon) string {
+		t.Helper()
+		d.log.Reset()
+		d.signals <- syscall.SIGUSR1
+		d.wait("topic=events ")
+		for _, l := range strings.Split(d.log.String(), "\n") {
+			if strings.Contains(l, "msg=state part=keys ") {
+				return l
+			}
+		}
+		t.Fatalf("the dump has no keys line:\n%s", d.log.String())
+		return ""
+	}
 	reloaded := func(d *daemon, want string) string {
 		t.Helper()
 		d.log.Reset()
@@ -410,11 +430,18 @@ func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
 		s := newSite(t)
 		d := s.start()
 		d.wait("serving")
+		if log := d.log.String(); !strings.Contains(log, " next_key=none") {
+			t.Fatalf("the serving line of a relay with no next key:\n%s", log)
+		}
 		s.relay = keystest.NewRelay(t.TempDir())
 		s.write(topics)
 		log := reloaded(d, "reloaded complete=true")
-		if !strings.Contains(log, "level=WARN") || !strings.Contains(log, warning) || !strings.Contains(log, "key_announced=false") || !strings.Contains(log, "key="+s.relay.Pin.String()) {
+		if !strings.Contains(log, "level=WARN") || !strings.Contains(log, warning) || !strings.Contains(log, "key_announced=false") || !strings.Contains(log, " key="+s.relay.Pin.String()) {
 			t.Fatalf("a key that was not announced:\n%s", log)
+		}
+		// One warning for the one event: the planned step's is not added to it.
+		if n := warns(log); n != 1 || strings.Contains(log, stepTwo) || !strings.Contains(log, " next_key=none") {
+			t.Fatalf("a swap that was not announced: %d warnings, want 1 (the one above), and next_key=none:\n%s", n, log)
 		}
 	})
 	t.Run("the two steps", func(t *testing.T) {
@@ -423,17 +450,28 @@ func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
 		d.wait("serving")
 		next := keystest.NewRelay(t.TempDir())
 		s.write(fmt.Sprintf(`%s,"next_key":%q`, topics, next.KeyFile))
-		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) {
-			t.Fatalf("announcing the next key warns:\n%s", log)
+		log := reloaded(d, "reloaded complete=true")
+		if strings.Contains(log, warning) || warns(log) != 0 || !strings.Contains(log, " next_key="+next.Pin.String()) {
+			t.Fatalf("announcing the next key warns, or the reloaded line does not name it:\n%s", log)
+		}
+		if l := dumped(d); !strings.Contains(l, " next_key="+next.Pin.String()) {
+			t.Fatalf("the dump does not name the next key:\n%s", l)
 		}
 		s.relay = next
 		s.write(topics)
-		log := reloaded(d, "reloaded complete=true")
-		if strings.Contains(log, warning) || strings.Contains(log, "key_announced") || !strings.Contains(log, "key="+next.Pin.String()) {
+		log = reloaded(d, "reloaded complete=true")
+		if strings.Contains(log, warning) || strings.Contains(log, "key_announced") || !strings.Contains(log, " key="+next.Pin.String()) {
 			t.Fatalf("moving to the key that was announced:\n%s", log)
 		}
+		// The planned step 2 warns, once, and the lines say that nothing is announced now.
+		if n := warns(log); n != 1 || !strings.Contains(log, stepTwo) || !strings.Contains(log, " next_key=none") {
+			t.Fatalf("step 2: %d warnings, want 1 (that a client which made no request since the announcement will not accept the relay), and next_key=none:\n%s", n, log)
+		}
+		if l := dumped(d); !strings.Contains(l, " next_key=none") {
+			t.Fatalf("the dump after step 2:\n%s", l)
+		}
 		// A reload that changes no key says nothing about keys.
-		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) {
+		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) || warns(log) != 0 {
 			t.Fatalf("a reload with the same key warns:\n%s", log)
 		}
 	})
@@ -443,10 +481,17 @@ func TestAReloadToAKeyThatWasNotAnnouncedWarns(t *testing.T) {
 		s.write(fmt.Sprintf(`%s,"next_key":%q`, topics, next.KeyFile))
 		d := s.start()
 		d.wait("serving")
+		if log := d.log.String(); !strings.Contains(log, " next_key="+next.Pin.String()) {
+			t.Fatalf("the serving line does not name the next key from the file:\n%s", log)
+		}
 		s.relay = next
 		s.write(topics)
-		if log := reloaded(d, "reloaded complete=true"); strings.Contains(log, warning) {
+		log := reloaded(d, "reloaded complete=true")
+		if strings.Contains(log, warning) {
 			t.Fatalf("moving to the key that was announced before the start:\n%s", log)
+		}
+		if n := warns(log); n != 1 || !strings.Contains(log, stepTwo) {
+			t.Fatalf("step 2 of a rotation announced before the start: %d warnings, want 1:\n%s", n, log)
 		}
 	})
 }

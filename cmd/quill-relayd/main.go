@@ -210,7 +210,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 		s.Close()
 		return fail("listening", err)
 	}
-	logger.Info("serving", append([]any{"version", version, "addr", ln.Addr().String(), "root", cfg.Root, "topics", len(cfg.Topics), "key", auth.Pin()}, bindingsState(logger, auth)...)...)
+	logger.Info("serving", append([]any{"version", version, "addr", ln.Addr().String(), "root", cfg.Root, "topics", len(cfg.Topics), "key", auth.Pin(), "next_key", nextKey(announced)}, bindingsState(logger, auth)...)...)
 	served := make(chan error, 1)
 	go func() { served <- s.Serve(ln) }()
 	if serving != nil {
@@ -249,7 +249,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, signals <-chan os
 			reloading = nil
 		case sig := <-in:
 			if sig == stateSignal {
-				logState(logger, s)
+				logState(logger, s, announced)
 				continue
 			}
 			reloading = make(chan struct{})
@@ -326,15 +326,24 @@ func reload(logger *slog.Logger, path string, was *config.File, s *server.Server
 	step(partKeys, "the relay's keys were", rekeyed)
 	summary := []any{"complete", nil, "topics", 0, "key", auth.Pin()}
 	if rekeyed == nil {
-		if pin := auth.Pin(); pin != pinWas && pin != *announced {
-			// Not refused: a swap after a compromise is deliberate. But it is not the
-			// planned step, and the operator should hear what it costs.
-			logger.Warn("reload: the relay's key changed to a key that was not announced as next_key first; a client that has made no request since holds only the old key and will not accept the relay until it is given the new one",
-				"was", pinWas, "now", pin)
-			summary = append(summary, "key_announced", false)
+		if pin := auth.Pin(); pin != pinWas {
+			// One Warn for a change of key, whichever it is: both say what it costs.
+			if pin != *announced {
+				// Not refused: a swap after a compromise is deliberate. But it is not the
+				// planned step, and the operator should hear what it costs.
+				logger.Warn("reload: the relay's key changed to a key that was not announced as next_key first; a client that has made no request since holds only the old key and will not accept the relay until it is given the new one",
+					"was", pinWas, "now", pin)
+				summary = append(summary, "key_announced", false)
+			} else {
+				// The planned step 2. The relay does not know which clients have made a
+				// request since the announcement, so it says what the step costs those.
+				logger.Warn("reload: the relay's key changed to the key announced as next_key; a client that has made no request since the announcement holds only the old key and will not accept the relay until it is given the new one",
+					"was", pinWas, "now", pin)
+			}
 		}
 		*announced = nextPin(cfg.NextKey)
 	}
+	summary = append(summary, "next_key", nextKey(*announced))
 	step(partTopics, "the topics and limits were", s.Reload(cfg.ServerTopics(quillLogger), cfg.ServerLimits()))
 	// topics is what the relay serves now, which is not what the file declares
 	// when the topics and limits could not be applied. Stat waits for every
@@ -379,6 +388,15 @@ func servedTopics(logger *slog.Logger, s *server.Server) any {
 		logger.Warn("reload: the topics served could not be counted: a topic did not answer; topics is unknown", "waited", statBound.String())
 		return "unknown"
 	}
+}
+
+// nextKey is how a log line names the next key the relay announces: its pin, or
+// "none" when no next key is announced.
+func nextKey(announced string) string {
+	if announced == "" {
+		return "none"
+	}
+	return announced
 }
 
 // nextPin returns the pin of the key in file, "" if file is empty or cannot be read.
@@ -431,8 +449,9 @@ func changedAtRestart(was, now *config.File) []setting {
 // and Error that the log's level lets through: the state is what the signal
 // asks for, so it is not hidden by a level that keeps only warnings or errors,
 // and it is not raised to Error beyond what the level needs, where an alert on
-// errors would take it for a fault.
-func logState(logger *slog.Logger, s *server.Server) {
+// errors would take it for a fault. announced is the pin of the next key the
+// relay announces, "" for none.
+func logState(logger *slog.Logger, s *server.Server, announced string) {
 	ctx := context.Background()
 	level := slog.LevelError
 	for _, l := range []slog.Level{slog.LevelInfo, slog.LevelWarn} {
@@ -456,6 +475,9 @@ func logState(logger *slog.Logger, s *server.Server) {
 			errText = p.Err
 		}
 		attrs := []any{"part", p.Name, "applied_at", appliedAt, "last_attempt", p.LastAttempt.UTC().Format(time.RFC3339), "ok", p.OK, "err", errText}
+		if p.Name == partKeys {
+			attrs = append(attrs, "next_key", nextKey(announced))
+		}
 		if p.Name == partTopics {
 			// The limits are the ones the relay runs on: the four timeouts are
 			// the listener's own, which a reload does not change.

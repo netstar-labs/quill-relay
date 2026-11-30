@@ -129,7 +129,7 @@ func TestTheDumpOfAServerWithNoReloadRecordHasNoReloadLine(t *testing.T) {
 	}
 	defer s.Close()
 	var out keystest.Buffer
-	logState(slog.New(slog.NewTextHandler(&out, nil)), s)
+	logState(slog.New(slog.NewTextHandler(&out, nil)), s, "")
 	if strings.Contains(out.String(), "part=") {
 		t.Fatalf("a reload line for a server with no record:\n%s", out.String())
 	}

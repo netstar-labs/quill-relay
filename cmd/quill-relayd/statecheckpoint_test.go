@@ -40,7 +40,7 @@ func TestTheStateLineOfATopicSaysWhetherItsCheckpointIsFailing(t *testing.T) {
 		return strings.Contains(logged.String(), "checkpoint not written")
 	})
 	var out keystest.Buffer
-	logState(slog.New(slog.NewTextHandler(&out, nil)), s)
+	logState(slog.New(slog.NewTextHandler(&out, nil)), s, "")
 	lines := map[string]string{}
 	for _, l := range strings.Split(out.String(), "\n") {
 		for _, name := range []string{"broken", "fine"} {

@@ -815,6 +815,18 @@ A relay that is moved to a key it had not announced as `next_key` is not refused
 but a `SIGHUP` that does it logs a warning and its summary line carries `key_announced=false`. The relay
 remembers what it announced only while it runs and from the file at its start.
 
+The relay says where the change stands. The `serving` line and every `reloaded` line carry `key=`, the pin of the key
+the relay uses now, and `next_key=`, the pin it announces as next, or `none`; the `part=keys` line of the `SIGUSR1`
+dump carries `next_key=` too. After step 1 they read `next_key=<the new pin>`; after step 2, `key=<the new pin>
+next_key=none`. The `SIGHUP` that does step 2 always logs one warning: a client that made no request since the
+announcement holds only the old key and will not accept the relay. A move to a key that was not announced logs the
+other warning, above, and not this one: one warning for one change of key.
+
+The relay gives no count of the clients that are behind, and the warning cannot say whether any is. It sees every
+authenticated request but keeps no record of which key made one since the announcement, and a record kept in memory
+would be lost at a restart, after which it would say that nobody is behind when many are. How long to wait between the
+steps is yours to judge by how often your clients make a request; the relay does not know it and does not time it.
+
 A client that made no request between the two steps no longer accepts the relay. Give it the new key by hand
 (make its key file again with `keygen -pin`, and bind it) or enrol it again.
 
