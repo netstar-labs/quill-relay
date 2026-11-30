@@ -6,9 +6,13 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"math"
+	"math/big"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
+	"unicode/utf8"
 )
 
 // FormatSum and ParseSum are the one encoding of StreamInfo.LastSum: exactly
@@ -177,6 +181,153 @@ func FuzzDecodeControl(f *testing.F) {
 			t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, c, again, err)
 		}
 	})
+}
+
+// T2 (G9), L2F-5: the two request bodies FuzzDecodeControl does not reach. An
+// EnrolRequest is the one body the relay reads before the caller has a principal;
+// a ResetRequest names the one number (the new high-water mark) a body may not
+// leave out. Each goes through the same DecodeControl, and what it accepts is held
+// to the same strictness (strictlyRead) and, beyond it, to its values: read again
+// by encoding/json and math/big, which share no code with the decoder, the member
+// "secret" is the string the request holds (or empty when the member is absent or
+// null), "to" is nil exactly when the member is absent or null and otherwise the
+// integer the JSON number is, and "reason" is as "secret" is. What it accepts
+// survives a round trip. And the other way: a body that is plainly one of these
+// requests (one JSON object whose members are all the type's own, each a value
+// of its kind written in the simple form) is accepted, so a decoder that refuses
+// what the protocol gives fails here and not only one that takes too much.
+func FuzzDecodeRequests(f *testing.F) {
+	f.Add([]byte(`{"secret":"00ff"}`))
+	f.Add([]byte(`{"secret":"` + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + `"}`))
+	f.Add([]byte(`{"secret":null}`))
+	f.Add([]byte(`{"Secret":"00"}`))
+	f.Add([]byte(`{"secret":"00","secret":"01"}`))
+	f.Add([]byte(`{"secret":"00","key":"ab"}`))
+	f.Add([]byte(`{"secret":"\u00e9\ud800"}`))
+	f.Add([]byte(`{"to":40,"reason":"edge restored from backup"}`))
+	f.Add([]byte(`{"to":0,"reason":"r"}`))
+	f.Add([]byte(`{"to":18446744073709551615,"reason":"r"}`))
+	f.Add([]byte(`{"to":18446744073709551616,"reason":"r"}`))
+	f.Add([]byte(`{"to":-1,"reason":"r"}`))
+	f.Add([]byte(`{"to":1e2,"reason":"r"}`))
+	f.Add([]byte(`{"to":1.5,"reason":"r"}`))
+	f.Add([]byte(`{"to":"5","reason":"r"}`))
+	f.Add([]byte(`{"to":null,"reason":"r"}`))
+	f.Add([]byte(`{"reason":"r"}`))
+	f.Add([]byte(`{"to":5,"reason":7}`))
+	f.Add([]byte(`{"to":5,"to":6,"reason":"r"}`))
+	f.Add([]byte(`{"to":5,"reason":"r"} {}`))
+	f.Add([]byte(`null`))
+	f.Add([]byte(`[]`))
+	f.Add([]byte(``))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		e, err := DecodeControl[EnrolRequest](b)
+		if err != nil {
+			typed(t, err)
+			if plainRequest(b, map[string]func(json.RawMessage) bool{"secret": plainString}) {
+				t.Fatalf("refused %q, which is an enrolment request: %v", b, err)
+			}
+		} else {
+			strictlyRead(t, b, "secret")
+			m := memberValues(b)
+			if want := stringMember(t, b, m["secret"]); e.Secret != want {
+				t.Fatalf("accepted %q with secret %q, the member reads %q", b, e.Secret, want)
+			}
+			if again, err := DecodeControl[EnrolRequest](EncodeControl(e)); err != nil || again != e {
+				t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, e, again, err)
+			}
+		}
+		r, err := DecodeControl[ResetRequest](b)
+		if err != nil {
+			typed(t, err)
+			if plainRequest(b, map[string]func(json.RawMessage) bool{"to": plainCount, "reason": plainString}) {
+				t.Fatalf("refused %q, which is a reset request: %v", b, err)
+			}
+			return
+		}
+		strictlyRead(t, b, "to", "reason")
+		m := memberValues(b)
+		if want := stringMember(t, b, m["reason"]); r.Reason != want {
+			t.Fatalf("accepted %q with reason %q, the member reads %q", b, r.Reason, want)
+		}
+		switch raw := m["to"]; {
+		case len(raw) == 0 || string(raw) == "null":
+			if r.To != nil {
+				t.Fatalf("accepted %q with to %d, but the member is absent or null", b, *r.To)
+			}
+		case r.To == nil:
+			t.Fatalf("accepted %q with no to, but the member is %s", b, raw)
+		default:
+			// The number as an exact rational: an integer from 0 to 2^64-1 and this one.
+			q, ok := new(big.Rat).SetString(string(raw))
+			if !ok || !q.IsInt() || q.Sign() < 0 || q.Num().Cmp(new(big.Int).SetUint64(math.MaxUint64)) > 0 ||
+				q.Num().Cmp(new(big.Int).SetUint64(*r.To)) != 0 {
+				t.Fatalf("accepted %q with to %d, the member is %s", b, *r.To, raw)
+			}
+		}
+		if again, err := DecodeControl[ResetRequest](EncodeControl(r)); err != nil || !reflect.DeepEqual(again, r) {
+			t.Fatalf("accepted %q as %+v, re-decoded as %+v, %v", b, r, again, err)
+		}
+	})
+}
+
+// plainRequest reports whether b is, in the simple spellings, a request whose
+// members are among kinds, each by name with the test of its value: one JSON value
+// (jsontext, which refuses a name twice and text that is not UTF-8) with nothing
+// after it, which is null or an object.
+func plainRequest(b []byte, kinds map[string]func(json.RawMessage) bool) bool {
+	d := jsontext.NewDecoder(bytes.NewReader(b))
+	if _, err := d.ReadValue(); err != nil {
+		return false
+	}
+	if _, err := d.ReadToken(); !errors.Is(err, io.EOF) {
+		return false
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return false
+	}
+	for name, raw := range m {
+		ok := kinds[name]
+		if ok == nil || !(string(raw) == "null" || ok(raw)) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainString is a JSON string with no escape in it.
+func plainString(raw json.RawMessage) bool {
+	return len(raw) >= 2 && raw[0] == '"' && !bytes.ContainsRune(raw, '\\') && utf8.Valid(raw)
+}
+
+// plainCount is an integer of 64 bits in decimal digits, with no sign, fraction or exponent.
+func plainCount(raw json.RawMessage) bool {
+	n, err := strconv.ParseUint(string(raw), 10, 64)
+	return err == nil && strconv.FormatUint(n, 10) == string(raw)
+}
+
+// memberValues is the members of an accepted body (which strictlyRead has shown to
+// be null or an object) by exact name, each as the JSON text of its value; absent
+// for a null body.
+func memberValues(b []byte) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	json.Unmarshal(b, &m)
+	return m
+}
+
+// stringMember is the string a member holds: empty if it is absent or null, and a
+// failure if it is anything but a string.
+func stringMember(t *testing.T, b []byte, raw json.RawMessage) string {
+	t.Helper()
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("accepted %q, whose member %s is not a string: %v", b, raw, err)
+	}
+	return s
 }
 
 func check[T comparable](t *testing.T, b []byte, _ T, names ...string) {
