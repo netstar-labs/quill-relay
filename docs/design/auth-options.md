@@ -74,7 +74,7 @@ is set by the access rules, not by the credential.
 - **Storage.** The operator owns the access *rules* (decision 18). The relay owns the key *bindings*, which it
   writes (temp file, fsync, rename) to `<root>/.relay/bindings` (decision 24), so the two never write the same
   file. Revocation removes a binding through `quill-relay enrol revoke <principal|key>` and takes effect
-  immediately.
+  for every request that starts after it (a request already admitted is not cut: decision 66).
 - **Keys on clients.** A key is created only by `keygen` or `enrol`. A missing or wrongly-moded key file is an
   error, never a new identity. The reference relay silently minted a new key when the path was mistyped
   (review.md).

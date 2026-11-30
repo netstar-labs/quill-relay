@@ -46,7 +46,8 @@ type KeysConfig struct {
 //
 // A key is looked up on every request, after the handshake has proved the
 // client holds it, and the bindings are read again whenever their file has
-// been replaced: a revoked key is refused on its next request.
+// been replaced: a revoked key is refused on every request that starts after the
+// revocation; a request already admitted is not cut.
 type Keys struct {
 	cfg   KeysConfig
 	store *keys.Store

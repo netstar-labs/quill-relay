@@ -249,7 +249,7 @@ produce a finding are in section 8 and in the pass record, not here.
 - **Authorization before the topic lookup** [B6]. A principal with no grant (append on `events` only) got 403 `forbidden` for head, stat,
   streams, consumers, lease and delete on an existing topic, on the granted topic's routes it may not use, and on a non-existent topic, with
   identical body bytes.
-- **Revoked key** [B3]. After `enrol revoke`, the old key got 401 on the next request; a rebind under a fresh key worked.
+- **Revoked key** [B3]. After `enrol revoke`, the old key got 401 on the next request, for a request that starts after it; a rebind under a fresh key worked.
 - **Path and name edges** [B3, B6, B8], with a `*` grant and with ordinary principals: `%2f` in a topic, `%2e%2e`, a double slash, an upper-case
   topic name, `%00`, a trailing slash, an encoded slash before `head`, `%65` for `e` (the same decoded name is used for authorization and
   lookup), an encoded, upper-case or NUL consumer name (400 `malformed` before 403), prefix edges for `b-*` (`b` and `bb` get 403, `b-` is
@@ -345,7 +345,7 @@ produce a finding are in section 8 and in the pass record, not here.
 - **An unknown record in a topic** [B10]. A quill record that is not an envelope, written while the relay was stopped: the relay refuses to
   start, naming the record, and the other topic does not start either. This is decision 43 as written; the whole relay, not one topic, is down
   (confirmed independently by A3-records-as-input).
-- **Revocation takes effect on the next request** [B3], including while the file is replaced by rename (`enrol revoke` then rc 1 and 401).
+- **Revocation takes effect on the next request** [B3], for a request that starts after it, including while the file is replaced by rename (`enrol revoke` then rc 1 and 401).
 - **Atomic replace** [B11]. `atomicfile.WriteFile` writes 0600 and uses a unique temporary name; `keys.Create` links a synced temporary file to
   the target and refuses an existing path, symlinks included, so a planted link makes it fail rather than be followed (read:
   `internal/keys/file.go:125-163`). Not run against a second user.
