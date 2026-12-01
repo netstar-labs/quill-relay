@@ -87,8 +87,11 @@
 # of a stalled fsync (A5-26: locked_figures=not_read, which needs a log call that does not return, and in_flight and sync_wait
 # above their idle values, which need a request that is inside the topic when the dump is asked for: the dump requires
 # in_flight=0, and the length of the last sync is masked), holes_unknown=true, dedup_incomplete=true and a reset
-# stream (the dump requires their healthy forms), and the Error of a rewound edge log at the new points (A5-1), and the text
-# of the errors a client names for a retried answer (A5-6). Provoked, and so no longer in this list: disk_full, stale_consumers
+# stream (the dump requires their healthy forms), and the Error of a rewound edge log at the new points (A5-1), the text
+# of the errors a client names for a retried answer (A5-6), and three lines of the shipper that no experiment provokes and whose
+# wording on the newer ref is therefore not compared: the Info "the relay recorded a gap in the stream" (it is checked only
+# on a ref that lacks A5-1, and as absent on one that has it), the Warn "the edge log deleted records before they were shipped;
+# they are lost" and the Warn "the relay's record at the mark is not available". Provoked, and so no longer in this list: disk_full, stale_consumers
 # and dropped_segments at their true values (A5-3, A5-5, in the state experiment: a floor of free space no disk meets, and a
 # protected consumer whose consumer_ttl has run out under a retention of 2 s), the Warn that the relay holds less than a shipper
 # shipped (A5-1, in the restore experiment: the restore over within three seconds, repeated when the machine is too slow
@@ -2888,7 +2891,8 @@ say "name, the rotation rules of A1-11 and A1-20; of A5: the order and moment of
 say "bound=closing (A5-14), topics=unknown on a reload and its Warn (A5-17), a failing flush at other"
 say "than their healthy values (A5-3: flush_failing, buffered_records), the topic line of a stalled fsync and in_flight above 0"
 say "(A5-26: locked_figures=not_read), holes_unknown=true, dedup_incomplete=true, the Error of a rewound edge log at the new points"
-say "(A5-1), and the errors a client names for a retried answer (A5-6); and the wording of an error body on the wire, which the wire"
+say "(A5-1), the errors a client names for a retried answer (A5-6), the shipper's Info \"the relay recorded a gap in the stream\" on the newer ref,"
+say "its Warn \"the edge log deleted records before they were shipped\" and its Warn \"the relay's record at the mark is not available\"; and the wording of an error body on the wire, which the wire"
 say "experiment does not compare (it reads status, code and member names)"
 [ "$(id -u)" = 0 ] && say "not run, as root: the topic whose log cannot be opened again (A5-11), which needs a read-only directory to stop a writer"
 if [ -s "$T/fails.log" ]; then
