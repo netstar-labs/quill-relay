@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The release build: refuses a dirty tree, or one not on an annotated v0.y.z tag, cross-compiles
-# the three commands with the version stamped in, and writes release archives, checksums and an
-# SBOM into build/install/ (wiped each run, not tracked).
+# The release build: refuses a dirty tree, one not on an annotated v0.y.z tag, or a module cache
+# that does not match go.sum (go mod verify); cross-compiles the three commands with the version
+# stamped in, and writes release archives, checksums and an SBOM into build/install/ (wiped each
+# run, not tracked).
 #
 #   build/quill-relay          a release build of the tag the tree sits on
 #   build/quill-relay --dev    a development build of the working tree (version "dev-<sha>")
@@ -64,6 +65,15 @@ else
 	dirty=""
 	[ -z "$(git status --porcelain)" ] || dirty=-dirty
 	version="dev-$(git rev-parse --short HEAD)$dirty"
+fi
+
+# Go trusts a module directory that is already extracted in the module cache: go.sum is checked
+# against the zip that was downloaded, not against the tree the compiler reads. So a cache that
+# was altered after the download builds without a word. Check the cache against go.sum.
+if ! verified=$(go mod verify 2>&1); then
+	echo "build/quill-relay: go mod verify failed: the module cache ($(go env GOMODCACHE)) does not match go.sum, so the build would not be of the pinned dependency:" >&2
+	echo "$verified" >&2
+	exit 1
 fi
 
 out=build/install

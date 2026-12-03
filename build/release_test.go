@@ -8,17 +8,21 @@ package build
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -84,8 +88,10 @@ func runScript(t *testing.T, goenv, tag string, annotated bool, env ...string) r
 		}
 	}
 	write("build/quill-relay", string(script), 0o755)
-	write("go.mod", "module example.test/relay\n\ngo 1.27\ntoolchain "+runtime.Version()+"\n", 0o644)
-	write("go.sum", "", 0o644)
+	// One dependency, which is in the module cache the script is given (below), so that
+	// `go mod verify` has something to check and needs no network.
+	write("go.mod", "module example.test/relay\n\ngo 1.27\ntoolchain "+runtime.Version()+"\n\nrequire "+fixtureModule+" "+fixtureVersion+"\n", 0o644)
+	write("go.sum", fixtureGoSum(), 0o644)
 	write("README.md", "readme\n", 0o644)
 	mktar, err := os.ReadFile(filepath.Join("mktar", "main.go"))
 	if err != nil {
@@ -137,7 +143,8 @@ exec ` + realGo + ` "$@"
 	}
 
 	environ := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "RECORD="+record,
-		"GOWORK=off", "GOFLAGS=", "GOEXPERIMENT=", "GOFIPS140=", "GOENV=")
+		"GOWORK=off", "GOFLAGS=", "GOEXPERIMENT=", "GOFIPS140=", "GOENV=",
+		"GOMODCACHE="+fixtureCache(t), "GOPROXY=off")
 	if goenv != "" {
 		file := filepath.Join(t.TempDir(), "env")
 		if err := os.WriteFile(file, []byte(goenv), 0o644); err != nil {
@@ -160,6 +167,83 @@ exec ` + realGo + ` "$@"
 	out, err := cmd.CombinedOutput()
 	b, _ := os.ReadFile(record)
 	return release{out: string(out), err: err, builds: string(b), repo: repo}
+}
+
+const (
+	fixtureModule  = "example.test/dep"
+	fixtureVersion = "v1.0.0"
+	fixtureGoMod   = "module example.test/dep\n\ngo 1.27\n"
+	fixtureSource  = "package dep\n"
+)
+
+// h1 is the hash go.sum records (golang.org/x/mod/sumdb/dirhash, Hash1) of files, a map of
+// name to content.
+func h1(files map[string]string) string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	for _, name := range names {
+		fmt.Fprintf(h, "%x  %s\n", sha256.Sum256([]byte(files[name])), name)
+	}
+	return "h1:" + base64.StdEncoding.EncodeToString(h.Sum(nil))
+}
+
+func fixtureFiles() map[string]string {
+	prefix := fixtureModule + "@" + fixtureVersion + "/"
+	return map[string]string{prefix + "go.mod": fixtureGoMod, prefix + "dep.go": fixtureSource}
+}
+
+func fixtureGoSum() string {
+	return fixtureModule + " " + fixtureVersion + " " + h1(fixtureFiles()) + "\n" +
+		fixtureModule + " " + fixtureVersion + "/go.mod " + h1(map[string]string{"go.mod": fixtureGoMod}) + "\n"
+}
+
+// fixtureCache writes a module cache that holds the one dependency of the throwaway
+// repository, as `go mod download` would have left it: the zip and its hash under
+// cache/download, and the extracted tree. The tree is the part Go trusts without looking.
+func fixtureCache(t *testing.T) string {
+	t.Helper()
+	cache := t.TempDir()
+	dl := filepath.Join(cache, "cache", "download", filepath.FromSlash(fixtureModule), "@v")
+	tree := filepath.Join(cache, filepath.FromSlash(fixtureModule)+"@"+fixtureVersion)
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	for name, content := range fixtureFiles() {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(w, content)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		fixtureVersion + ".zip":     zipped.String(),
+		fixtureVersion + ".ziphash": h1(fixtureFiles()),
+		fixtureVersion + ".mod":     fixtureGoMod,
+		fixtureVersion + ".info":    `{"Version":"` + fixtureVersion + `"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dl, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"go.mod", "dep.go"} {
+		content := fixtureFiles()[fixtureModule+"@"+fixtureVersion+"/"+name]
+		if err := os.WriteFile(filepath.Join(tree, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cache
 }
 
 // every checks that each of the settings has the same value in every recorded build.
@@ -212,6 +296,39 @@ func TestReleaseRefusesBuilderSettings(t *testing.T) {
 			}
 			if !strings.Contains(r.out, tc.name) {
 				t.Errorf("the refusal does not name %s:\n%s", tc.name, r.out)
+			}
+			if r.builds != "" || strings.Contains(r.out, "==>") {
+				t.Errorf("a build started before the refusal:\n%s", r.out)
+			}
+		})
+	}
+}
+
+func TestReleaseRefusesAModuleCacheThatDoesNotMatchGoSum(t *testing.T) {
+	// Go trusts a module directory that is already extracted: go.sum is checked against the
+	// zip that was downloaded, not against the tree the compiler reads. So a module cache with
+	// one altered or added file builds without a word, unless the script runs `go mod verify`.
+	// The first run, on a cache as the toolchain leaves it, shows the fixture is sound.
+	r := runRelease(t, "")
+	if r.err != nil || !strings.Contains(r.out, "==>") {
+		t.Fatalf("the build with an intact module cache did not run: %v\n%s", r.err, r.out)
+	}
+	for _, tc := range []struct{ name, file, content string }{
+		{"altered", "dep.go", "package dep\n\nfunc init() { println(\"poisoned\") }\n"},
+		{"added", "zz_poison.go", "package dep\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := fixtureCache(t)
+			tree := filepath.Join(cache, filepath.FromSlash(fixtureModule)+"@"+fixtureVersion)
+			if err := os.WriteFile(filepath.Join(tree, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := runRelease(t, "", "GOMODCACHE="+cache)
+			if r.err == nil {
+				t.Fatalf("the build succeeded on a module cache that does not match go.sum; want a refusal\n%s", r.out)
+			}
+			if !strings.Contains(r.out, "go mod verify") || !strings.Contains(r.out, fixtureModule) {
+				t.Errorf("the refusal does not say that verification failed, and for which module:\n%s", r.out)
 			}
 			if r.builds != "" || strings.Contains(r.out, "==>") {
 				t.Errorf("a build started before the refusal:\n%s", r.out)
