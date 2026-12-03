@@ -4,12 +4,13 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: built and audited** (the tags are in `git tag`; the latest is named in [the second pass](docs/audits/passes/a1-rounds-2-and-3/audit-second-pass.md)). All seven phases of the
-> [build prompt](docs/design/build-prompt.md) are done, every gate is green, and the adversarial audit has run:
-> 48 findings fixed, 2 deferred (both fixed since), 12 refuted ([the ledger](docs/audits/passes/a1-round1/audit-findings.md), and what was left
-> open in [the followups](docs/audits/passes/a1-round1/audit-followups.md)); a second pass over the code the first did not read has
-> fixed the rest it could verify and recorded the two decisions it left to the owner ([the second pass](docs/audits/passes/a1-rounds-2-and-3/audit-second-pass.md)). The benchmark figures are from the build machine;
-> the first run on a relay's own host is recorded beside them as it is made (decision 82).
+> **Status: v0.2.0, the first release meant for publication.** All seven phases of the
+> [build prompt](docs/design/build-prompt.md) are done and every gate is green. The code has had two earlier adversarial audits and the stage 2
+> pre-release audit (the records are in [docs/audits/](docs/audits/README.md), and the owner's answer to each item it held in
+> [docs/audits/decisions/](docs/audits/decisions/README.md)). What changed since `v0.1.0`, what has and has not been run, and the steps for
+> upgrading or going back are in [the release notes](docs/audits/release-v0.2.0.md). Licence: Apache-2.0 ([LICENSE](LICENSE), with
+> [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)); security reports: [SECURITY.md](SECURITY.md); contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+> The benchmark figures are from the build machine; the first run on a relay's own host is recorded beside them as it is made (decision 82).
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
