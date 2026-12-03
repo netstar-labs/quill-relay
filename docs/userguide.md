@@ -82,6 +82,13 @@ the relay without waiting for them; one during a reload stops that reload after 
 If standard error has stopped draining, the stop still happens; it waits at most 2 seconds for the queued
 lines, and the ones not written by then are lost.
 
+**Under a supervisor** (a service manager, a container runtime), give the stop a timeout above 32 seconds, the 30
+seconds a request in flight may take plus the 2 seconds for the queued lines: a supervisor that kills the process
+sooner cuts requests the relay would have finished (inferred from those two figures). To see which binary is
+running, read the `serving` line, written at Info once the relay is listening: it carries `version=`, the release
+the binary was built as (`dev` for one built with a plain `go build`). `quill-relayd -check` prints no version, and
+`quill-relayd` has no `version` verb.
+
 ## Enrolling a client
 
 Every client, whether it sends, ships or reads, is a key bound to a principal. What it may do is the access
@@ -99,6 +106,10 @@ quill-relay enrol issue -root /var/lib/quill-relay -key /etc/quill-relay/relay.k
 bindings that no relay reads), so start the relay first. To enrol keys **before** the relay's first start (a
 deployment that seeds its bindings), give `bind` or `issue` `-init`: it makes `.relay` in `-root` (mode 0700, as the
 relay does) and the root itself must already exist.
+
+A principal name of 64 hex digits that read as a key is legal in the access file, but `enrol issue` and `enrol bind`
+refuse it, because `enrol revoke` would read it as a key and could never reach the principal by name; choose another
+name.
 
 It prints a token, good once and for an hour (`-ttl`). Hand it to the client, which gives it to `enrol` on
 standard input (the `-` at the end):
@@ -174,7 +185,8 @@ under 4 MiB: the command's own reader refuses a line of 4 MiB or more, and the r
 in the error how many are stored and on which stream, so that a retry of the whole input does not store them
 twice. When the relay refuses for good (a 403 or a 413, for example), the error reads "N of M records are stored
 on stream S; the rest were refused", with the relay's answer: N is what the relay acknowledged, and nothing of a
-refused request was stored, so the records after the first N are the ones to send again. When the relay cannot be
+refused request was stored, so the records after the first N are the ones to send again; but records of an
+earlier request whose answer was lost may be stored and not counted in N (see `Producer.Acked` below). When the relay cannot be
 reached or is not answering, the command cannot know, and says that the records appended "may or may not be
 stored"; where the relay answered with a 5xx or a 429 that it still gives, the message ends with
 `(the relay's last answer: relay: 500 storage: ...)` after the context's error, so that a relay that is failing
@@ -232,7 +244,9 @@ What to know:
 - **A refusal no retry can change stops the producer.** When the relay answers a request with a status
   that is permanent (a 4xx other than 408 and 429: the key is revoked, the access file does not allow the topic), the producer
   stops, and `Append` and `Sync` return that error. `Producer.Acked()` then says how many records of the stream
-  the relay stored (those up to that sequence; a refused request stored nothing). The records it still held were not delivered:
+  the relay has acknowledged (those up to that sequence; a refused request stored nothing). It counts only what
+  the relay acknowledged: records of an earlier request that the relay stored but whose answer was lost are not
+  counted until a later answer covers them, so after a refusal it can be lower than the number stored. The records it still held were not delivered:
   `Close` returns the error joined with an `ErrUndelivered` that says how many and from which sequence, so
   `errors.Is(err, ErrUndelivered)` and `errors.As(err, &statusErr)` both hold. The next call of
   `Client.Topic` for that topic returns a **new producer on a new stream**, so a fixed relay (a key enrolled
@@ -501,7 +515,8 @@ can be found out later without the log. One line for each of `access`, `keys` an
 if it never was), `last_attempt=` when a reload last tried it, `ok=` whether that try applied it, and `err=` why not (`none`
 when it did). A configuration that cannot be read or validated fails every part, since none was tried: all three say
 `ok=false` with that error. The `topics` line also names the topics served, `topics=a,b`, and has `limits=`, the limits
-the relay runs on, with the defaults applied: the old ones while `ok=false`. The four timeouts (`header_timeout`,
+the relay runs on, with the defaults applied: the old ones while `ok=false`. It prints the Go field names, not the
+configuration names (`BodyBytes` is `limits.body_bytes`, `EnrolAttempts` is `limits.enrol_attempts`). The four timeouts (`header_timeout`,
 `read_timeout`, `write_timeout` and `idle_timeout`) are the ones the listener started with, which a reload does not change:
 after a reload that edits one, `limits=` still shows the old value until the relay restarts. `ok=false` on a part means the
 file on disk is not what the relay runs on; fix the file and send `SIGHUP` again. The reload lines come first in the dump, and
@@ -554,6 +569,16 @@ comes at start: a relay that is stopped and cannot start is down. The order belo
    does not know a field it has never had and refuses the whole file, so a setting added before the upgrade, or
    kept when you go back, is a relay that does not start.
 
+   Read the `serving` line's `version=` to see which binary runs (`-check` prints no version).
+
+Wire version 1 and envelope version 1 are the same in v0.1.x and v0.2.0, and in the skew runs any order of
+upgrading the relay, the shippers and the clients worked: no stored or wire format was found that one version
+writes and the other reads wrongly, in a comparison of v0.1.0 with a tree after v0.1.5 and in a run of v0.1.5
+against the tree at commit `43cca7f` (21 experiments), which differs from the v0.2.0 tag in two Go files, by text
+only. Neither is a run of the v0.2.0 tag itself, and v0.1.0 against v0.2.0 was not run. A client that meets an
+answer it cannot read sends again (see "An answer in a version the client does not know is retried"). The order
+matters going back: stop the shippers first (see below).
+
 **Going back**
 
 1. Put back the copy of the configuration the older release ran, or take out what it does not know. Do this
@@ -583,7 +608,10 @@ same file.
   not a count of records; a rebuild of the log does not add the gaps it meets) and whether its checkpoint is being
   written (`checkpoint_failing`, true when the last attempt to write it failed, and `checkpoint_age`, how long it is
   since the file was last known to hold the topic's stream table: at most about `checkpoint_interval` on a topic
-  that writes, growing without bound while the writes fail; since the relay began serving the topic if none has
+  that writes, growing without bound while the writes fail, and growing past the interval while the checkpointer
+  is blocked (it is one goroutine that goes through the topics in turn, so a topic whose log is in a stalled
+  fsync holds it there, and every topic's age grows; `checkpoint_failing` says only that the last attempt failed,
+  and does not rise while no attempt has ended); since the relay began serving the topic if none has
   been written) and how many times its log has failed and been reopened (`reopens`, since the relay began serving the
   topic, so a restart starts it at 0: each one was a moment of 503 `reopening` for every request of the topic, and a
   count that keeps rising is a log that keeps failing; the line of a topic whose log is being reopened at that moment
@@ -591,7 +619,11 @@ same file.
   in service has all five: `records` is the retained records with the holes left out, and `holes` the runs of
   sequences missing from the middle of the log as `from-to`, comma-separated, `none` if there are none) and whether
   a read has met a gap the log does not list (`holes_unknown`, true from the first read that did, since the log was
-  opened; see `quill-relay stat` below) and, for a slow disk, how many appends are inside the topic (`in_flight`,
+  opened; see `quill-relay stat` below) and whether a rebuild has left its deduplication incomplete
+  (`dedup_incomplete`, true until `stream_ttl` has passed since a rebuild met records that retention had deleted:
+  the "dedup incomplete" of `quill-relay stat`, a retry of older records may be stored twice) and how many stream
+  resets it lists (`resets`, the most recent ones, at most 16, since the relay began serving the topic) and, for
+  a slow disk, how many appends are inside the topic (`in_flight`,
   counted from the moment an append starts to the moment it ends) and how long the appends waiting for the
   flush have waited (`sync_wait`: the time since the current stretch of waiting began, the last moment when no append
   waited, so it grows while a flush stalls, is never shorter than the oldest wait still going, and is longer than any
@@ -688,6 +720,17 @@ same file.
   or Error is dropped only when the queue holds nothing lower. When the output moves again one Warn line says what
   was dropped: `dropped` (the total), `dropped_debug`, `dropped_info`, `dropped_warn`, `dropped_error`, and
   `window`, the time from the first drop to the line.
+- **A request whose handler panicked** is one Error line, `request handler panicked`, with `principal`, `path`,
+  `panic` and the `stack`. The client was answered 500 `storage` and nothing of the request was written. It is a
+  defect in the relay (or, in a program that embeds the server, in its own authenticator or authorizer): keep the
+  line, with the stack, and report it as SECURITY.md describes.
+- **A log that failed is reopened with one line for each step.** `topic log failed; reopening` (Error, with `topic`
+  and `cause`) takes the topic's log out of service: every request of the topic is 503 `reopening` until `topic log
+  reopened`. If closing the failed log returns an error, one Warn, `closing the failed topic log`, says so (`topic`
+  and `err`) and the reopening goes on. A try that fails is a Warn, `reopening the topic log`, with `topic`, `err`
+  (why it failed) and `retry_in`, the wait before the next try, which doubles from 50 ms to 5 s; the tries go on
+  until one works or the topic is removed. Fix what `err` says; no restart should be needed (inferred from the
+  loop that retries).
 - Any quill tool works on a topic's directory: it is an ordinary log.
 
 ### Sizing
@@ -701,8 +744,13 @@ same file.
   held to `limits.read_bytes` (4 MiB) in the same way. The relay's peak
   resident size in the measured runs was under 50 MB. Lower `limits.body_bytes` or `limits.concurrent` on a
   host that cannot spare 1 GiB. The relay sets no Go memory limit, so its resident size rides above the live
-  data until the garbage collector runs (about 1.7 GiB of heap with 256 large reads in flight, against 1.07 GiB
-  live); on a host with little memory to spare set `GOMEMLIMIT` for the daemon (for example `GOMEMLIMIT=1500MiB`).
+  data until the garbage collector runs. The live heap recorded with 256 stalled 4 MiB bodies was 1,048 MiB, measured
+  once on a macOS arm64 machine, and with 256 stalled reads about 1.07 GiB (decision 90); the collector lets
+  the heap run above the live data, with Go's default to about twice it (the runtime's documented rule, not
+  measured on this relay), so leave room above 1 GiB, and on a host with little memory to spare set `GOMEMLIMIT`
+  for the daemon (for example `GOMEMLIMIT=1500MiB`). An older figure of this guide, about 1.7 GiB of heap with 256
+  large reads in flight, was measured in a test harness, not on the daemon, on the code from before decision 90;
+  it does not describe this release.
 - **Records per request**: a request holds its topic's lock while its records are validated and stored, so one sender's large
   request makes every other sender on that topic wait. The time grows with the records, about 0.14 microseconds a record on
   the one machine measured: 65,536 records (the default of `limits.records`, and the most a default client sends in a request)
@@ -723,6 +771,25 @@ same file.
   request over 2 s in the same runs.
 - **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
   them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
+  - A record is stored as an envelope inside a quill frame: about 36 bytes, plus the principal's name, plus the
+    payload, with small sequence numbers, and a byte more for each byte its varints (the lengths, the sequences,
+    the times) grow by. Five records of 5 bytes from a principal named `edge`, 4 characters, were 225 bytes in the
+    log: 45 each. The rule is derived from the envelope and the frame, and checked against that one run; it is not
+    measured for each principal name.
+  - A topic's checkpoint is rewritten whole each `checkpoint_interval` while its stream table changes. Its size is
+    28 bytes plus, for each stream, 33 bytes plus the length of the principal's name, and more for large marks and
+    for the up to 16 gaps a stream records (the same run: one stream of `edge`, 65 bytes). It grows with the
+    number of streams, which `streams_per_principal` bounds for each principal and topic. The memory of the
+    table in the process has not been measured.
+  - **`max_bytes` is not a ceiling on what a topic writes.** With it set, a topic's segment bytes stay within
+    `max_bytes` + `segment_bytes` + the 8 MiB buffer + the larger of `max_batch_bytes` and `max_payload_bytes` + 34
+    (quill's rule; the last term is about 64 MiB at the defaults, an upper bound), and `max_bytes` must be at
+    least twice `segment_bytes` (a smaller one is refused when the relay starts). Topics on one volume share no
+    budget: add their bounds together, and leave the volume more than the sum.
+  - An example, arithmetic and not a measurement: 30,000 records a second with 256-byte payloads from principals
+    named like `edge-07` is about 300 bytes stored a record (256 + 36 + 7 + a byte), so 27.6 GB an hour of
+    payload and about 32 GB an hour on disk. A `max_bytes` of 100 GiB (the example configuration) holds about
+    3.3 hours of that: the example's `retention` of 168h is never reached, and the cap decides what is kept.
 - **Connections per address**: `limits.conns_per_address` (128) is shared by everything behind one source address, an IPv4
   address or an IPv6 /64, whatever principal it is: the count is taken before the handshake tells the relay who is
   calling. Where the clients behind one address (a NAT, a shared host, a /64) may together hold more than 128
@@ -750,6 +817,10 @@ final checkpoint could not be written exits 0 all the same.
   A stream is used by any request that names it, including a retry of records the relay already holds, and
   the checkpoint keeps that, so a restart does not make a stream look idle (only the last few seconds before a
   crash can be lost, while checkpoint writes succeed).
+  A stream's age is the wall clock the relay read at its start plus the time since, by the monotonic clock, so a
+  step of the clock while the relay runs changes nothing; a relay started while the host's clock is wrong by days
+  can see remembered streams as idle and forget them, and a retry is then stored again (decision 89). Keep the
+  host on a synchronised clock.
 - A principal's table holds `streams_per_principal` streams (1024) for each topic. When it is full, a new
   stream takes the place of the one unused longest, if that has been unused for `stream_idle` (1 hour); if
   none has, the new stream is refused with 503. A retry from the evicted stream is stored again, well
@@ -790,6 +861,15 @@ final checkpoint could not be written exits 0 all the same.
 
 ### Backing up and restoring a relay
 
+- **Back up with the relay stopped, by copying the root.** `SIGTERM` writes each topic's checkpoint and closes
+  the logs (see Setting up a relay); a copy of a stopped root served every record and accepted new ones in a test
+  (one run, five records). A copy taken while the relay runs has not been tried. What is known of it: a checkpoint
+  newer than the copied log is ignored and removed, with nothing lost, but a consumer's file copied after the
+  segments can be ahead of the log (see "A copy of a live edge directory can leave the consumer ahead of the
+  log" under "When an edge log is restored from a backup", and the restore rules below).
+- **The relay's key, the access file and the configuration are outside the root.** A copy of the root does not
+  hold them: back them up as well. The key file is the relay's identity, every client pins it, and a lost one
+  cannot be recovered: every client then needs the new pin by hand (see "If the relay's key is lost or compromised").
 - **Restore the root directory as a whole**, the topic logs and `.relay/` together. Records acknowledged after
   the backup are gone from the relay. Stop every shipper of the topic before the relay is restored, so that each
   is started after it and finds the relay's mark at start. A shipper that finds the relay's mark below its own
@@ -866,6 +946,45 @@ steps is yours to judge by how often your clients make a request; the relay does
 A client that made no request between the two steps no longer accepts the relay. Give it the new key by hand
 (make its key file again with `keygen -pin`, and bind it) or enrol it again.
 
+### If the relay's key is lost or compromised
+
+"Changing the relay's key", above, needs the old key to be serving, so that it can tell the clients the new one.
+When the key file is lost, or the key must not be trusted any more, every client still pins the old key and has to
+be given the new one by hand. The relay never makes a key itself: with the file missing, `quill-relayd -check` says
+`key file: open ...: no such file or directory` and exits 1. The bindings are in the root and survive.
+
+1. On the relay host, make the new key at the path `key` names, with `quill-relay keygen -out KEYFILE`. It prints
+   the new pin and writes the file at mode 0600; keep a copy outside the root. An existing key file is never
+   overwritten (`key file: open ...: file already exists`): give `keygen -out` a new path, or move the old file
+   away first. Run `quill-relayd -check`, then start the relay, and read the `serving` line: `key=` is the new
+   pin, and `bound_keys=` is the number you expect. If the line before it says `no bindings file found`, the root
+   or the volume is wrong: stop (see "Changing things without a restart").
+2. Give each client the new pin. The client makes a key file again, at a new path, knowing the new key:
+   `quill-relay keygen -out NEW.key -pin NEW_PIN -relay https://relay.example:7443`. On the relay host, bind the
+   key it prints to the same principal, `quill-relay enrol bind -root ROOT -principal NAME CLIENT_KEY`; put NEW.key
+   where the program reads its key; and revoke the old client key, `quill-relay enrol revoke -root ROOT OLD_CLIENT_KEY`.
+   Or issue a new token with the new relay key (`enrol issue -key NEW_RELAY_KEY_FILE ...`) and redeem it with
+   `enrol -out FILE -`, which makes a new identity; the principal must stay in the access file.
+3. A token issued before the change carries the old pin: `enrol -out FILE -` with it fails at once with `the relay's
+   key is not pinned`, and the token stays pending in `enrol list`. Issue it again, or `enrol revoke NAME` to drop
+   it.
+4. Restart every running client program and shipper after its key file is replaced: a program reads its pins once,
+   when it starts (inferred from the client's code: a running program was not tried after its file changed).
+5. Check each client with `quill-relay stat -identity FILE -topic TOPIC`: it names the pin the relay showed. A 401
+   means that key is not bound; a 403 means the access file.
+
+A client that has the wrong pin is not told by the relay, which logs nothing for a refused handshake at its default
+level. `stat` and `enrol` fail at once and say `the relay's key is not pinned: it showed PIN`, and the shipper logs
+a Warn, `the relay did not take the records; retrying`, with the same text, at most one a minute. `append`, and a
+program that uses the library's producer with no logger, retry without output until their context ends: an
+`append` run for 6 seconds said nothing, and when interrupted ended with `the relay has not acknowledged every one;
+they may or may not be stored`, which does not name the pin.
+
+If the key is **compromised**, the steps are the same, with this difference: treat every client that still pins the
+old key as open to impersonation (inferred: whoever holds the key can present as the relay to a client that pins
+it), and do not rely on the announcement of a next key to move clients, which the relay sends only to an
+authenticated client: hand each client the new pin by another channel.
+
 ### Revoking
 
 ```sh
@@ -909,7 +1028,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 401 | The key is not enrolled, was revoked, or has expired | Enrol |
 | 403 | The access file does not allow it. A topic that does not exist answers the same | Edit the access file, `SIGHUP` |
 | 403 `enrol_refused` | The token was never issued, has expired or was already used | Issue another |
-| 404 | No such topic, consumer or route, for a principal allowed to know | |
+| 404 | No such topic, consumer or route, for a principal allowed to know. `unknown_topic`: the access file grants a topic the configuration does not declare | Declare the topic and `SIGHUP`, or remove the grant. For a consumer or a route, fix the caller |
 | 405 `method_not_allowed` | The path exists, for another method; `Allow` names it | Fix the caller |
 | 409 `lease_held` | Another client holds the consumer | Wait until the time given |
 | 409 `lease_lost` | The lease ran out, or the relay restarted | Take the consumer again |
