@@ -2239,6 +2239,8 @@ Each item below is open after the closeout of 2026-11-30 and is the owner's, bec
 
 A4-7 (whether to rewrite the four attribution commits before a public flip; see its entry) was decided on 2026-12-01 as recommended: accept the history as it is.
 
+**Documents against code, 2026-12-02.** Three read-only skeptics checked the user guide, the README, the protocol, the reference and the design documents against the code (about 830 statements; no wrong byte layout, status, error code, header, member, limit or default). On the owner's instruction of that day ("do the fixes"; approved: rows 51 and 11 fixed, rows 52 and 83 made to agree, row 39 updated, row 87 as appropriate) the documents were corrected, and the decision rows it names, with 14, 31 and 50 read as part of the same instruction, carry an amendment note dated 2026-12-02. Row 52 no longer says its amendment awaits the owner: decision 83, which carries F48, was Accepted on 2026-11-16. Row 87's commit `c4b5291` was on a branch that no longer exists; it is kept as `docs/audits/reference/rejected-busy-retry-jitter.patch`. Not changed: rows 28, 29, 30 and 88 (minor, stale history), and `docs/design/build-prompt.md:5`, which still calls the authentication choice open. The pass record's section 21 has the rest.
+
 ---
 
 ## Coverage statement (wave 4, L2)

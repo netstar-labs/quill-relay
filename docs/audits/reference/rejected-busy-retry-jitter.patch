@@ -1,0 +1,120 @@
+From c4b529142bf11b41ba0861a52bdae2e5bbdb706c Mon Sep 17 00:00:00 2001
+From: zxdev <24780673+zxdev@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 16:28:35 -0700
+Subject: [PATCH] fix(server): a request refused at the limit of requests in
+ flight is told Retry-After 1 or 2, at random, so the refused senders do not
+ return together
+
+---
+ docs/protocol.md    |  2 +-
+ server/http.go      | 12 +++++++++++-
+ server/http_test.go | 34 +++++++++++++++++++++++++++++++++-
+ 3 files changed, 45 insertions(+), 3 deletions(-)
+
+diff --git a/docs/protocol.md b/docs/protocol.md
+index e85bf24..a39de23 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -514,7 +514,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error
+ | 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys | Retry with backoff |
+ | 429 | `rate_limited` | Too many enrolment attempts from this address this minute; `Retry-After` | Retry after `Retry-After` |
+ | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
+-| 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After` | Retry after `Retry-After` |
++| 503 | `busy` | The relay has too many requests in flight, reads waiting or enrolment attempts this minute, cannot read its key bindings, or is shutting down. `Retry-After`: 1 or 2, chosen at random, when the relay is at its limit of requests in flight or of reads waiting (so refused senders do not all return in the same second); the other causes keep their own value | Retry after `Retry-After` |
+ | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
+ | 503 | `consumers_full` | The topic is at its limit of consumer names, and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
+ | 503 | `reopening` | The topic's log is being reopened after a failure. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
+diff --git a/server/http.go b/server/http.go
+index 6ec7bc2..e52711a 100644
+--- a/server/http.go
++++ b/server/http.go
+@@ -7,6 +7,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"maps"
++	"math/rand/v2"
+ 	"net/http"
+ 	"path"
+ 	"runtime/debug"
+@@ -87,11 +88,20 @@ const (
+ // What Retry-After says for each 503, in seconds.
+ const (
+ 	retryBusy          = 1
++	retryBusySpread    = 2 // a relay at its limit says 1 or 2: see busyRetry
+ 	retryReopening     = 1
+ 	retryStreamsFull   = 60
+ 	retryConsumersFull = 60
+ )
+ 
++// busyRetry is what Retry-After says to a request refused because the relay is
++// at a limit of requests in flight or reads waiting: retryBusy or one second
++// more, at random. A client waits at least what it is told, so one fixed value
++// brings every refused sender back in the same second, to meet the limit
++// together again. Retry-After is whole seconds, so this is the finest spread
++// the header allows; a refusal for any other cause keeps retryBusy.
++func busyRetry() int { return retryBusy + rand.IntN(retryBusySpread) }
++
+ func (l *Limits) withDefaults() error {
+ 	if l.BodyBytes < 0 || l.Records < 0 || l.Concurrent < 0 || l.PerPrincipal < 0 || l.Conns < 0 ||
+ 		l.HeaderTimeout < 0 || l.ReadTimeout < 0 || l.WriteTimeout < 0 || l.IdleTimeout < 0 ||
+@@ -140,7 +150,7 @@ func (s *slots) take(principal string, perPrincipal, total int, what string) *re
+ 		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "more than %d %s for this principal", perPrincipal, what)
+ 	case s.total >= total:
+ 		busy := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay is at its limit of %d %s", total, what)
+-		busy.retry = retryBusy
++		busy.retry = busyRetry()
+ 		return busy
+ 	}
+ 	if s.byPrincipal == nil {
+diff --git a/server/http_test.go b/server/http_test.go
+index 8ec948f..4a91ea4 100644
+--- a/server/http_test.go
++++ b/server/http_test.go
+@@ -291,7 +291,12 @@ func TestConcurrencyBounds(t *testing.T) {
+ 	inflight("edge", 2)
+ 	want{429, wire.CodePrincipalBusy, ""}.check(t, "429 a third request of one principal", post(t, ts, "edge", encoded(sid(3), 1, 1)))
+ 	inflight("web", 1) // another principal still gets in
+-	want{503, wire.CodeBusy, "1"}.check(t, "503 a fourth request overall", post(t, ts, "other", encoded(sid(1), 1, 1)))
++	// Its Retry-After is 1 or 2, chosen at random (TestBusyRetryIsSpread).
++	a := post(t, ts, "other", encoded(sid(1), 1, 1))
++	if ra := a.header.Get("Retry-After"); ra != "1" && ra != "2" {
++		t.Errorf("503 a fourth request overall: Retry-After %q, want 1 or 2", ra)
++	}
++	want{503, wire.CodeBusy, a.header.Get("Retry-After")}.check(t, "503 a fourth request overall", a)
+ 	// A refused request holds nothing: the same answers again.
+ 	want{429, wire.CodePrincipalBusy, ""}.check(t, "429 again", post(t, ts, "edge", encoded(sid(3), 1, 1)))
+ 	close(held.release)
+@@ -703,3 +708,30 @@ func TestAnAbortedHandlerIsNotAnswered(t *testing.T) {
+ 		t.Fatalf("refusals = %v", s.refusals)
+ 	}
+ }
++
++// A relay at its limit of requests in flight says Retry-After 1 or 2, at
++// random, so that the senders it refuses do not all come back in the same
++// second: a client waits at least what it is told. Both values must occur, and
++// no other; the principal's own bound (429) says nothing.
++func TestBusyRetryIsSpread(t *testing.T) {
++	var s slots
++	if ref := s.take("a", 8, 1, "requests in flight"); ref != nil {
++		t.Fatalf("the first request was refused: %v", ref)
++	}
++	seen := map[int]int{}
++	for range 400 {
++		ref := s.take("b", 8, 1, "requests in flight")
++		if ref == nil || ref.status != http.StatusServiceUnavailable || ref.body.Code != wire.CodeBusy {
++			t.Fatalf("a second request at a limit of one: %v, want 503 %s", ref, wire.CodeBusy)
++		}
++		seen[ref.retry]++
++	}
++	if len(seen) != 2 || seen[1] == 0 || seen[2] == 0 {
++		t.Errorf("Retry-After over 400 refusals: %v, want only 1 and 2, both seen", seen)
++	}
++	s2 := slots{}
++	s2.take("a", 1, 8, "requests in flight")
++	if ref := s2.take("a", 1, 8, "requests in flight"); ref == nil || ref.status != http.StatusTooManyRequests || ref.retry != 0 {
++		t.Errorf("a principal at its own bound: %+v, want 429 with no Retry-After", ref)
++	}
++}
+-- 
+2.54.0 (Apple Git-157)
+

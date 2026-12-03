@@ -26,10 +26,13 @@ bindings). There is no database and no second copy of anything.
 |---|---|
 | `envelope` | The wrapper around every stored record. Exported, so a process on the relay host can decode records it reads with quill |
 | `internal/wire` | The request, the ack, record frames, the error body, the checkpoint file, the JSON control bodies |
-| `internal/codec` | Canonical varints, a bounds-checked reader, the rule for names |
+| `internal/codec` | Canonical varints, a bounds-checked reader, the rule for names, strict JSON decoding of control bodies and files, and bounded reads |
+| `internal/atomicfile` | Replace a file whole: write beside it, sync, rename, sync the directory (decisions 42 and 66) |
+| `internal/logbudget` | One log line per key per minute, with a count of those held back, and a bound on a line's length |
 | `internal/streams` | The stream table: marks, gaps, eviction, snapshot and load |
 | `internal/keys` | Keys and their names, the key file, the enrolment token, the bindings file |
 | `internal/config` | The daemon's configuration file |
+| `internal/keystest` | Real keys for this module's tests (test support, not linked into a command) |
 | `server` | The relay: topics, ingest, rebuild, reads, leases, limits, `Keys` and `Rules` |
 | `client` | `Producer`, `Stream`, `Reader`, `Consumer`, `Enrol`, `Rotate` |
 | `ship` | An edge quill log delivered through a `client.Stream` |

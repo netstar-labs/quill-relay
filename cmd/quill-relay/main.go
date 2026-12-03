@@ -975,7 +975,9 @@ arguments are wrong; `+"`quill-ship run`"+` exits 3 for an edge log that was res
 			}
 		}
 	}
-	fmt.Fprint(w, `A record is printed as its central sequence, the time the relay stored it, its principal, the first eight
+	fmt.Fprint(w, `### What the commands print
+
+A record is printed as its central sequence, the time the relay stored it, its principal, the first eight
 digits of its stream ID with its stream sequence, and its payload, quoted, with a character that draws nothing (a variation selector, a filler, a blank braille cell) and every combining mark after the eighth in a row written as a backslash-u escape; a payload that is not UTF-8 is
 `+"`b64:`"+` and base64. With `+"`-json`"+` it is one object per line, in ASCII, with the fields `+"`seq`, `at`, `time`, `len`,\n`principal`, `stream`, `stream_seq`, `source_at`"+` and exactly one of `+"`payload` and `payload_b64`"+`.
 What else a relay says that a command prints (topic and consumer names, the principal that `+"`enrol`"+` reports, the text of a refusal) is written with control characters, other characters a terminal could act on, characters that draw nothing, and bytes that are not UTF-8 as `+"`\\x`"+` and `+"`\\u`"+` escapes: a relay cannot send the operator's terminal a command.

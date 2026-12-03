@@ -1,7 +1,7 @@
 # quill-relay — scope
 
 *What to build. [review.md](review.md) is what the reference relay taught; [decisions.md](decisions.md) is every
-choice and its status; [auth-options.md](auth-options.md) is the open authentication decision;
+choice and its status; [auth-options.md](auth-options.md) is the authentication decision (decided 2026-11-13, built in phase 6);
 [build-prompt.md](build-prompt.md) is how the build runs, phase by phase.*
 
 ## One-line purpose
@@ -28,7 +28,7 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
    root directory (`<root>/<topic>/`). Topics are declared in configuration; they are not created by clients.
 2. Records arrive on a **stream**: the pair *(principal, stream ID)*, where the principal is the authenticated
    client identity and the stream ID is 128 bits. A stream numbers its records from its first one, contiguously.
-3. A **direct client** opens one stream per client instance: a random stream ID, records numbered 1, 2, 3… as
+3. A **direct client** opens one stream per topic for each client instance (a new one if its Producer stops on a refusal for good: decision 50): a random stream ID, records numbered 1, 2, 3… as
    it appends. A **shipper** uses the edge log's quill log ID as the stream ID and the edge record's sequence as
    the stream sequence.
 4. The relay appends each new record to the topic's log wrapped in an **envelope** carrying the principal,
@@ -72,6 +72,9 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 |---|---|
 | `New(Config) (*Server, error)` | Open every declared topic's quill log (the relay becomes the writer), load and rebuild stream state, refuse a nil `Authenticator` or `Authorizer` |
 | `(*Server).Handler() http.Handler` | The HTTP API, for embedding; the daemon serves it over TLS |
+| `(*Server).Serve(net.Listener) error` | Serve the API on a listener over TLS 1.3 with the `Keys`' own certificate, with the connection bounds of `Limits` (decision 47) |
+| `(*Server).Reload(topics, limits) error` | Apply a changed set of topics and limits to the running relay; on an error nothing has changed (decision 76) |
+| `Check(Config) error` | Whether `New` would accept the configuration under the relay's own rules, without opening anything (the daemon's `-check`) |
 | `(*Server).Close()` | Stop accepting, drain in-flight requests, release leases, write stream checkpoints, close the logs |
 | `(*Server).Stat()` | Per-topic quill stats, stream count, eviction and expiry counts (also in the `SIGUSR1` dump and the stat answer), the count of gaps appends recorded (`Gaps`, also in the dump), `dedup_incomplete`, reopen state and count (`Reopening`, `Reopens`; the count is also in the dump and, when above zero, the stat answer), whether a read met a gap the log's list of holes lacks (`HolesUnknown`, also in the dump and, when set, the stat answer; the dump line also carries the log's records and holes), whether the log can store (`DiskFull`, `FlushFailing`, `BufferedRecords`, `LastFlushOK`, in the quill stats), whether retention is deleting what a consumer has not read (`StaleConsumers`, `Dropped`, in the quill stats), whether the checkpoint is being written (`CheckpointFailing`, `CheckpointAge`, also in the dump and, with a failure, the stat answer) and the most recent resets, plus connections open and refusal counts by code. Per-stream marks, gaps and leases are not in it (the topic's count of gaps is): a principal reads its own over the network |
 
@@ -80,7 +83,7 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 | Call | Purpose |
 |---|---|
 | `Dial(Options) (*Client, error)` | Endpoint, the client's key file and the relay's pins, timeouts, buffer bounds |
-| `(*Client).Topic(name) *Producer` | One stream per producer per client instance |
+| `(*Client).Topic(name) *Producer` | One Producer, and so one stream, per topic for a client, until the Producer stops on a refusal that no retry can change; the next call then starts a new Producer on a new stream (decision 50) |
 | `Append(payload)` / `AppendBatch(payloads)` | Buffer records into the stream; sent in batches by size and interval, as quill buffers |
 | `Flush()` / `Sync(ctx, streamSeq)` / `Close()` | Send now; block until acknowledged as durable; flush and stop. `SyncAppends` makes every append synchronous |
 | `Acked()` | The highest stream sequence the relay has acknowledged as durable: after a refusal for good, how many records are stored |
@@ -106,16 +109,17 @@ and errors.
 
 | Method and path | Purpose |
 |---|---|
-| `POST /v1/topics/{topic}/append` | A batch on one stream: header fields stream ID and first stream sequence, then the records. The answer is the ack: accepted, duplicate and gap counts, and the central sequence range |
-| `GET /v1/topics/{topic}/records?from=&limit=&max_bytes=&wait=` | Read from a central sequence; with `wait`, block up to a bounded time for new records (long poll; `Follow` is a loop of these) |
+| `POST /v1/topics/{topic}/append` | A batch on one stream: the stream ID and the first stream sequence are the first bytes of the body (not HTTP header fields), then the records. The answer is the ack: accepted, duplicate and gap counts, and the central sequence range |
+| `GET /v1/topics/{topic}/records?from=&limit=&max_bytes=&wait=&consumer=` | Read from a central sequence (with `consumer=NAME` the read is checked as taking that consumer, so it needs the caller's `consume` grant for that name as well as its `read` grant: decision 83, F44); with `wait`, block up to a bounded time for new records (long poll; `Follow` is a loop of these) |
 | `GET /v1/topics/{topic}/head` / `stat` / `offset?time=` | As quill |
 | `GET /v1/topics` | Topics this principal may see |
 | `POST /v1/topics/{topic}/consumers/{name}/lease` | Take or renew a lease (exclusive, with an expiry); returns the committed offset |
 | `PUT /v1/topics/{topic}/consumers/{name}/offset` | Commit (lease required) |
 | `POST /v1/topics/{topic}/consumers/{name}` / `DELETE` | Register (optionally protected) / delete |
+| `GET /v1/topics/{topic}/consumers` | The topic's consumers the caller may see, with their offsets, `lag` and the `stale` and `behind_first` marks (decisions 53 and 77) |
 | `GET /v1/topics/{topic}/streams` | The caller's own streams: high-water marks and gaps (never another principal's) |
 | `POST /v1/enrol` | Redeem a one-time token (decision 27); the only route an unenrolled key can reach |
-| `POST /v1/keys/rotate` | Bind a new client key to the caller's principal; the old key is retired after a grace period |
+| `POST /v1/keys/rotate` | Issue a one-time secret for a new client key of the caller's principal; the key is bound by `POST /v1/enrol`, and the old key is retired after a grace period (decision 68) |
 | `POST /v1/topics/{topic}/streams/{id}/reset` | Lower a stream's high-water mark to a stated sequence after a detected rewind. It needs a reason, is logged, and is allowed only by the access rules (decision 9) |
 
 **Envelope bytes** (version 1): `version(1) | uvarint(len principal) | principal | stream_id(16) | uvarint(stream_seq) | varint(source_at) | payload`.
@@ -159,7 +163,7 @@ Listen address; the relay's key, plus the next key during a rotation; root direc
 | Server timeouts | header 10 s, read 2 min, write 2 min 30 s, fixed (it does not follow `wait`, and the relay refuses a `wait` that is not shorter than it), idle 5 min |
 
 A request holds its topic's lock while its records are validated and stored (decision 40), for a time in proportion to their number: about 0.14 µs a record on one
-measured machine, so 65,536 records hold it for milliseconds, where 1 Mi records held it for a quarter of a second. The default is the most a default client
+measured machine, so 65,536 records hold it for about 9 ms, where 1 Mi records held it for a quarter of a second (0.15 s by that figure alone; the rest was the disk's flush and other requests, as the user guide's Sizing section says: 0.2 to 0.4 s). The default is the most a default client
 sends in one request (a batch of 1 MiB, 16 bytes of accounting a record), so it refuses no default client. Where the principals that may append are not
 trusted, `limits.records` is the lever to lower; it is a configuration field, and a request over it is the documented 413 `too_large`.
 

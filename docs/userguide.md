@@ -128,7 +128,11 @@ When `enrol` fails, read what it says before issuing another token. A refusal of
 failure before the request was sent, leaves no key file, and the token is spent or was never good. A 503 `busy`
 with a `Retry-After`, such as the relay's limit of enrolment attempts a minute (`limits.enrol_attempts`), is
 the relay's answer before it looked at the token: the key file is removed, the token is **unspent**, and
-`enrol` says so and for how many seconds to wait. Run the same command with the same token after that time. Only an answer that may
+`enrol` says so and for how many seconds to wait. Run the same command with the same token after that time. The same holds for a 429 `rate_limited`, which is the relay's
+limit of enrolment attempts a minute from one address (`limits.enrol_attempts_per_address`, 5 by default): it too is
+answered before the token is looked at, so the key file is removed and the token is unspent, and the answer carries a `Retry-After`
+(the seconds to the next minute), but `enrol` does not say that the token is unspent or print the wait; wait for the next minute and run the same command again. Clients enrolled from one
+address (a provisioning host, or several hosts behind one shared address) meet it at the sixth enrolment in a minute. Only an answer that may
 have come after the relay bound the key (a 500, a 5xx with no relay code, or an answer that never arrived) leaves
 the key file and says the outcome is unknown: check with `quill-relay enrol list` on the relay, and remove the
 file or enrol again with a new token.
@@ -187,10 +191,20 @@ hour. Batch what a script has to send into fewer invocations, or give the progra
 **From a program**, with the library:
 
 ```go
+// ctx is the caller's context and payload a []byte.
 c, err := client.Dial(client.Options{Identity: "/etc/quill/edge.key"})
+if err != nil {
+    return err
+}
+defer c.Close()
 p := c.Topic("events")
 seq, err := p.Append(payload)          // buffered; sent in batches
-err = p.Sync(ctx, seq)                 // returns when the relay has made it durable
+if err != nil {
+    return err
+}
+if err := p.Sync(ctx, seq); err != nil { // returns when the relay has made it durable
+    return err
+}
 ```
 
 What to know:
@@ -275,7 +289,7 @@ that is not sure which shipper it runs can say so without a toolchain.
   shipping. It means: if this log was restored from a backup since the shipper last ran, records of it at or
   below the mark were taken as already stored and are lost on the relay; the Warn cannot say whether that
   happened. If you restored the log, do not leave it: stop the shipper, lower the stream with
-  `quill-relay reset -stream ID -to N`, where N is one less than the offset the backup's consumer held (the last record the backup says was
+  `quill-relay reset -identity KEYFILE -topic TOPIC -stream ID -to N -reason TEXT`, where N is one less than the offset the backup's consumer held (the last record the backup says was
   shipped; read it from the backup, not from the live log, whose consumer has moved on once the shipper has run),
   and start the shipper, which ships again from N + 1 (see "When an edge log is restored from a backup", below). If you
   did not, the Warn is only what it says, and the shipper is right to go on. An edge that was idle for longer
@@ -294,7 +308,7 @@ that is not sure which shipper it runs can say so without a toolchain.
   them`, with `from` and `to` (the stream sequences), `sequences` and `held_back`, at most one line a minute, and
   counts every one in `gaps` of its progress line and in `Stat.Gaps`. A restart does not ship the range again,
   because the relay's mark is above it. Stop the shipper, lower the stream's mark below the range with
-  `quill-relay reset -stream ID -to N`, and start it: it ships again from N + 1, and what the relay already
+  `quill-relay reset -identity KEYFILE -topic TOPIC -stream ID -to N -reason TEXT`, and start it: it ships again from N + 1, and what the relay already
   holds above N is stored a second time. A gap over records the edge deleted is the Info line `the relay
   recorded a gap in the stream`, as before.
 - One shipper per log. A second gets quill's `ErrLocked`.
@@ -319,7 +333,7 @@ the relay stored at the stream's mark, and when the relay's own retention has de
 log that has grown to the mark or past it passes, and its records at or below the mark are skipped as
 duplicates. The shipper then says so in one Warn at its start, `the relay's record at the mark is not
 available`, and ships. If you have restored this log, treat that Warn as the stop above and recover by hand:
-stop the shipper, lower the stream with `quill-relay reset -stream ID -to N`, where N is one less than the
+stop the shipper, lower the stream with `quill-relay reset -identity KEYFILE -topic TOPIC -stream ID -to N -reason TEXT`, where N is one less than the
 offset the backup's consumer held (that is, the last record the backup says was shipped; read it from the
 backup, not from the live log, whose consumer has moved on once the shipper has run), and start the shipper. It ships again from N + 1, and what the relay already holds above N is stored a second time.
 `quill-ship reset` does not do this, because it finds the log not rewound. Recovery is a decision:
@@ -380,10 +394,20 @@ quill-relay commit -identity reader.key -topic events -consumer billing -next 50
 ```
 
 ```go
+// c is a *client.Client, ctx the caller's context, and handle yours.
 cons, err := c.Reader("events").Consumer("billing", quill.ConsumerOptions{Protect: quill.ProtectOn})
+if err != nil {
+    return err
+}
+defer cons.Close() // releases the lease
 for rec, err := range cons.Follow(ctx) {
+    if err != nil {
+        return err // a gap or a failure is reported, not skipped
+    }
     handle(rec)
-    cons.Commit(rec.Seq + 1)
+    if err := cons.Commit(rec.Seq + 1); err != nil {
+        return err
+    }
 }
 ```
 
@@ -752,7 +776,7 @@ final checkpoint could not be written exits 0 all the same.
     goes back, so that each is started after it and meets the stop above. Its `duplicates` in the progress line
     shows the loss, but it counts per process and also rises legitimately after a crash.
   - Records dropped that way can be brought back while the edge log still holds them: stop the shipper, lower
-    the stream with `quill-relay reset -stream ID -to N`, where N is the number it was reset to before, and
+    the stream with `quill-relay reset -identity KEYFILE -topic TOPIC -stream ID -to N -reason TEXT`, where N is the number it was reset to before, and
     start the shipper, which ships again from N + 1. What the relay had already stored above N is stored a
     second time, so those records are in the log twice.
   - A direct sender must ask the relay for the stream's state (`client.Stream.State`) before it sends, and
@@ -868,7 +892,7 @@ quill-relay enrol revoke -root /var/lib/quill-relay CLIENT_KEY   # one key
   restore.
 - To take away what a principal may do without touching its keys, edit the access file and send `SIGHUP`. A request
   for a topic that the rules no longer allow is refused with 403 once the reload has applied (a reload that cannot be
-  applied leaves the old rules); `GET /v1/topics` and a key rotation are not governed by the access file. A long poll
+  applied leaves the old rules); a key rotation is not governed by the access file, and `GET /v1/topics` is answered from it: it lists only the topics the caller may read or append to, and refuses nothing, so a reload that removes a grant changes its answer. A long poll
   already waiting is not cut by the reload.
 
 ### A lost key
@@ -898,6 +922,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 500 | The relay could not store or read | Retry; look at the relay's log |
 | 503 | The relay is at a limit, reopening a log, unable to read its key bindings (or they were there and are gone), or stopping | Retry after `Retry-After` |
 | 503 `busy` with `Retry-After`, from `enrol` | The relay did not process the enrolment: the token is unspent | Run `enrol` again with the same token after the time given |
+| 429 `rate_limited`, from `enrol` | Too many enrolment attempts from this address this minute: the token is unspent | Run `enrol` again with the same token after `Retry-After`, the seconds to the next minute |
 
 A connection closed with no answer at all is the connection limit, or a connection that sent nothing (before or
 after the handshake), which is closed at whichever of `limits.header_timeout` (10 seconds by default) and
