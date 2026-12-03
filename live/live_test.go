@@ -1259,17 +1259,20 @@ func TestLive(t *testing.T) {
 		victim, others := h.edges[0], h.edges[1:]
 		keyFile := filepath.Join(victim.dir, "edge.key")
 		h.steady("before the revocation")
+		stale, err := client.Dial(client.Options{Identity: keyFile, RequestTimeout: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stale.Close()
+		if _, err := stale.Topics(); err != nil {
+			t.Fatal("before revocation: ", err)
+		}
 		out := h.must(sh(h.relay, "/qr/bin/quill-relay enrol revoke -root /qr/data/root "+victim.name+" 2>&1"))
 		if !strings.Contains(out, "revoked 1 keys and tokens of "+victim.name) {
 			t.Fatalf("the revocation of %s said %q", victim.name, out)
 		}
 		// In effect: every request that starts now, on a connection already open and on
 		// new ones, is refused 401, and a write is refused as a read is.
-		stale, err := client.Dial(client.Options{Identity: keyFile, RequestTimeout: 10 * time.Second})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stale.Close()
 		refused := func(what string, err error) {
 			t.Helper()
 			var refusal *client.StatusError
