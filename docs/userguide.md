@@ -922,6 +922,13 @@ The client makes a new key, the relay binds it to the same principal, and the ol
 grace period (`key_grace`, 24 hours). **Programs still running with the old key must be restarted within the
 grace period.** If the command is interrupted, run it again: it finishes what it began.
 
+Rotating a whole fleet from one provisioning host: a rotation ends by redeeming a secret at the enrolment
+endpoint, so it counts against the enrolment limit of 5 a minute from one address
+(`limits.enrol_attempts_per_address`) as well as the limit of 6 rotations a minute for one principal. From one
+address the sixth rotation in a minute is refused with a 429 `rate_limited` and a `Retry-After`; wait for the
+next minute and run the same command again. Measured on 2026-12-03: nine rotations in a row from one address,
+no more than five were accepted.
+
 To learn whether a program is still on the old key before the grace period ends, look for the relay's Info
 line `retiring key in use`, with the `principal`, the old `key` and when it `expires`. It is written the first
 time a request is made with that key since the relay started, and not again for that key; a relay restarted

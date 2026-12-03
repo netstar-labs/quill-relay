@@ -432,6 +432,8 @@ A principal may start at most six rotations a minute, counted in whole minutes a
 address, and counting a call whether or not it then succeeds. The seventh call in a minute gets 429
 `rate_limited` with `Retry-After`, the seconds to the next minute (decision 83, F31).
 
+A rotation is finished by redeeming its secret at `POST /v1/enrol`, and that call is counted by the enrolment limits as well (five a minute from one source address by default, `limits.enrol_attempts_per_address`). From one address, then, the sixth rotation in a minute is refused by that limit, with 429 `rate_limited`, before the per-principal count of six is reached; the secret is not spent. Measured on 2026-12-03 (nine rotations in a row after a quiet minute: one to five answered ok, the sixth 429 from the address, the seventh to ninth 429 `more than 6 key rotations a minute`).
+
 ### Key file (version 1)
 
 A private key, readable by its owner only (mode 0600), as JSON:
