@@ -132,8 +132,12 @@ func (l *leaseRelay) requests() int {
 // relay hears from the Consumer again inside the lease. Bounded by RequestTimeout
 // (as long as the lease), the one request ran past the lease's end and no other was
 // made. The failure is said through the Logger.
+//
+// The lease is long enough for the second request, which is made at two thirds of
+// it, to have a third of it to dial a new connection in: seconds, so a test run on a
+// loaded machine does not lose the race the lease is not meant to be.
 func TestARenewalOnADeadConnectionIsRetriedOnANewOneWithinTheLease(t *testing.T) {
-	const ttl = 900 * time.Millisecond
+	const ttl = 9 * time.Second
 	rel := &leaseRelay{ttl: ttl}
 	ts := serveTLS(t, rel)
 	bh := newBlackhole(t, strings.TrimPrefix(ts.URL, "https://"))
@@ -149,7 +153,9 @@ func TestARenewalOnADeadConnectionIsRetriedOnANewOneWithinTheLease(t *testing.T)
 	}
 	took := time.Now()
 	bh.kill()
-	time.Sleep(ttl)
+	for end := took.Add(ttl); rel.requests() < 2 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if n := rel.requests(); n < 2 {
 		t.Fatalf("the relay had %d lease requests by the end of the lease (%v after the take): the Consumer's renewals went into a dead connection and none went elsewhere", n, time.Since(took))
 	}
