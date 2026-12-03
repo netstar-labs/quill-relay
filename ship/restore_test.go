@@ -1,6 +1,7 @@
 package ship
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -272,5 +273,11 @@ func TestARelayRestoredBelowWhatTheEdgeDeletedGetsWhatRemainsAndRecordsTheGap(t 
 	info, _ := relayStream(t, c, id)
 	if info.HWM != st.Head || info.GapsTotal != 1 || len(info.Gaps) != 1 || info.Gaps[0].From != 51 || info.Gaps[0].To != st.First-1 {
 		t.Errorf("the relay's stream = %+v, want HWM %d and one gap 51..%d", info, st.Head, st.First-1)
+	}
+	// The shipper names the range that is lost to everyone, at Warn: an operator
+	// who reads only Warn lines must be able to tell which records are gone.
+	wantLost := fmt.Sprintf("level=WARN msg=%q from=51 to=%d\n", "the edge log deleted records the relay lacks before they were shipped again; they are lost", st.First-1)
+	if !strings.Contains(run.log.String(), wantLost) {
+		t.Errorf("the shipper's log does not name the lost range 51..%d; want the line %q in:\n%s", st.First-1, wantLost, run.log.String())
 	}
 }

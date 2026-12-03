@@ -108,7 +108,7 @@ type Stat struct {
 	Offset     uint64            // the next edge sequence to ship: everything below is durable on the relay or was deleted on the edge
 	Shipped    uint64            // records the relay stored, since Open
 	Duplicates uint64            // records sent that the relay already had: resends after a crash between an ack and a commit, and retries of a send whose answer was lost
-	Gaps       uint64            // runs of records lost, since Open: those the edge deleted before they were shipped, and those the relay recorded a gap over after this shipper had shipped them (it lost them, or it forgot the stream and still holds them)
+	Gaps       uint64            // runs of records lost, since Open: those the edge deleted before they were shipped, and those the relay recorded a gap over after this shipper had shipped them (it lost them, or it forgot the stream and still holds them); the range the edge deleted that a relay restored from an older backup lacks is not counted
 	Retries    uint64            // waits to send again, since Open
 }
 
@@ -349,6 +349,13 @@ func (s *Shipper) takeBack() (bool, error) {
 	s.mu.Lock()
 	s.stat.Offset = from
 	s.mu.Unlock()
+	if from > s.resendFrom {
+		// The edge deleted these before the relay's mark could reach them: no one ships
+		// them. The batch after this one makes the relay record the gap, which the
+		// shipper says at Info (relayGap) and does not count in Stat.Gaps. Not under a
+		// budget: it is said once each time the consumer is taken back.
+		s.log.Warn("the edge log deleted records the relay lacks before they were shipped again; they are lost", "from", s.resendFrom, "to", from-1)
+	}
 	s.log.Warn("shipping again from the relay's mark", "from", from, "was", off, "records", off-from)
 	return true, nil
 }
