@@ -4,11 +4,14 @@
 //
 //	edgewriter -dir DIR -host NAME -run ID
 //
-// Each payload names the run, the host and the writer's generation, so that a
-// test reading the central log can tell whose record it sees and from which
-// history of the edge log it came. The generation is the content of the file
+// Each payload names the run, the host, the writer's generation and the
+// scenario, then a count and a time, so that a test reading the central log can
+// tell whose record it sees, from which history of the edge log it came and in
+// which scenario it was written. The generation is the content of the file
 // DIR + ".gen", "a" if there is none: a test that restores the log from a copy
-// changes it first.
+// changes it first. The scenario is the content of the file DIR + ".scn",
+// read again for every record, "s00" if there is none: the test writes it when
+// a scenario, or a phase of one, begins.
 package main
 
 import (
@@ -43,7 +46,11 @@ func main() {
 	}
 	defer l.Close()
 	for n := 0; ; n++ {
-		if _, err := l.Append(fmt.Appendf(nil, "%s %s %s %d %d", *run, *host, gen, n, time.Now().UnixNano())); err != nil {
+		scn := "s00"
+		if b, err := os.ReadFile(*dir + ".scn"); err == nil && len(strings.Fields(string(b))) == 1 {
+			scn = strings.TrimSpace(string(b))
+		}
+		if _, err := l.Append(fmt.Appendf(nil, "%s %s %s %s %d %d", *run, *host, gen, scn, n, time.Now().UnixNano())); err != nil {
 			log.Fatal(err)
 		}
 		time.Sleep(*every)

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +51,31 @@ const (
 	prefix   = "qrlive-" // every container this tier makes
 	port     = "7443"
 	topic    = "events"
+
+	// perAddress is the relay's bound on the connections of one address
+	// (limits.conns_per_address, 128 by default).
+	perAddress = 128
+
+	// minKills is how many of scenario 3's four kills must find a relay to kill.
+	minKills = 3
 )
+
+// ranLive is set when TestLive got past its skip: the tier was asked for and
+// the test was selected.
+var ranLive atomic.Bool
+
+// TestMain makes a run that was asked for the tier and ran none of it fail:
+// `go test -run` with a name that matches nothing exits 0 and prints only a
+// warning, and a green exit that ran nothing is how a scenario goes unchecked.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	list := flag.Lookup("test.list")
+	if n, _ := strconv.Atoi(os.Getenv(nodesEnv)); n >= 2 && code == 0 && !ranLive.Load() && (list == nil || list.Value.String() == "") {
+		fmt.Fprintf(os.Stderr, "FAIL: %s is set, and the -run filter %q selects no test of the live tier (TestLive)\n", nodesEnv, flag.Lookup("test.run").Value)
+		code = 1
+	}
+	os.Exit(code)
+}
 
 // supervise runs one program again whenever it ends, unless a flag file says
 // to hold it down. A test kills the program; the container, and its address,
@@ -73,7 +99,9 @@ type harness struct {
 	edges    []*edge
 	observer *client.Client // a client on this host that may read everything
 	obsKey   string
+	obsToken string // the observer's one-time token, spent
 	lastDial string // what the last dial of the relay did, for a failure's message
+	relayKey string // the relay's key file, in the relay's container: tokens are issued with it
 
 	mu     sync.Mutex
 	cursor uint64                                // central records read so far
@@ -86,7 +114,8 @@ type edge struct {
 	ip        string
 	dir       string // this host's path of the container's /qr/data
 	id        envelope.StreamID
-	rewound   bool // its stream was reset: it may hold a record twice, by design
+	token     string // the one-time token it was enrolled with, spent
+	rewound   bool   // its stream was reset: it may hold a record twice, by design
 }
 
 // ctr runs the container CLI.
@@ -153,9 +182,14 @@ func (h *harness) release(dir, program string) {
 // /qr/bin/supervise …) and the probing shell's (sh -c …) do not.
 func match(process string) string { return "'^/qr/bin/" + process + "( |$)'" }
 
-// kill sends SIGKILL to a program in a container. It is not an error if the
-// program is not running at that moment.
-func kill(container, process string) { sh(container, "pkill -KILL -f "+match(process)) }
+// kill sends SIGKILL to a program in a container and reports whether there was
+// a process to signal (pkill exits 0 for a match). It is not an error if the
+// program is not running at that moment; a scenario that counts on its kills
+// counts the true results.
+func kill(container, process string) bool {
+	_, err := sh(container, "pkill -KILL -f "+match(process))
+	return err == nil
+}
 
 // probe reports whether the program runs in the container. pgrep exits 1 when
 // nothing matches; a probe that fails any other way (the container CLI, the
@@ -333,14 +367,13 @@ func bringUp(t *testing.T, n int) *harness {
 		}
 		return err == nil
 	})
-	issue := func(principal string) string {
-		out := h.must(sh(h.relay, fmt.Sprintf("/qr/bin/quill-relay enrol issue -root /qr/data/root -key /qr/data/relay.key -addr %s -principal %s -by live", h.addr, principal)))
-		return strings.TrimSpace(out)
-	}
+	h.relayKey = "/qr/data/relay.key"
+	issue := h.issue
 
 	// The observer, on this host: enrolled over the network like any client.
 	h.obsKey = filepath.Join(h.dir, "observer.key")
-	if who, err := client.Enrol(context.Background(), issue("observer"), h.obsKey); err != nil || who != "observer" {
+	h.obsToken = issue("observer")
+	if who, err := client.Enrol(context.Background(), h.obsToken, h.obsKey); err != nil || who != "observer" {
 		t.Fatalf("enrolling the observer: %q, %v", who, err)
 	}
 	if f, err := keys.Load(h.obsKey); err != nil || len(f.Pins) != 1 || f.Pins[0] != relayKey.Pin {
@@ -362,7 +395,8 @@ func bringUp(t *testing.T, n int) *harness {
 		h.edges = append(h.edges, e)
 	}
 	for _, e := range h.edges {
-		out := h.must(sh(e.container, "/qr/bin/quill-relay enrol -out /qr/data/edge.key "+issue(e.name)))
+		e.token = issue(e.name)
+		out := h.must(sh(e.container, "/qr/bin/quill-relay enrol -out /qr/data/edge.key "+e.token))
 		if !strings.Contains(out, "enrolled as "+e.name) {
 			t.Fatalf("%s: enrol said %q", e.name, out)
 		}
@@ -381,6 +415,14 @@ func bringUp(t *testing.T, n int) *harness {
 		h.release(e.dir, "ship")
 	}
 	return h
+}
+
+// issue has the relay issue a one-time token for a principal, on the relay's
+// host, as an operator would.
+func (h *harness) issue(principal string) string {
+	h.t.Helper()
+	out := h.must(sh(h.relay, fmt.Sprintf("/qr/bin/quill-relay enrol issue -root /qr/data/root -key %s -addr %s -principal %s -by live", h.relayKey, h.addr, principal)))
+	return strings.TrimSpace(out)
 }
 
 // writeRelayConfig writes the relay's configuration, with the given key fields.
@@ -481,6 +523,158 @@ func (h *harness) converge(what string) {
 		target := h.edgeHead(e)
 		h.waitFor(fmt.Sprintf("%s: %s's record %d at the relay", what, e.name, target), 90*time.Second, func() bool { return h.mark(e) >= target })
 		h.check(what, e, target)
+		h.noLoss(what, e)
+	}
+}
+
+// noLoss fails if an edge's shipper had to ship again from the relay's mark.
+// That is the shipper's defence for records the relay does not hold although
+// the shipper sent them (decision 93): it makes the end state right, so a
+// check of the end state cannot see that records were lost on the way. Neither
+// a relay that syncs before it acknowledges nor a client that retries a batch
+// it did not get through ever needs it; the lines are in the shipper's log
+// when one of them does not hold. A reset stream is shipped again by design.
+func (h *harness) noLoss(what string, e *edge) {
+	h.t.Helper()
+	if e.rewound {
+		return
+	}
+	log, err := os.ReadFile(filepath.Join(e.dir, "ship.log"))
+	if err != nil {
+		return // the shipper has not run
+	}
+	for _, line := range strings.Split(string(log), "\n") {
+		for _, lost := range []string{"shipping again from the relay's mark", "the relay's mark is below this shipper's offset", "recorded a gap in the stream"} {
+			if strings.Contains(line, lost) {
+				h.t.Fatalf("%s: %s's shipper had to repair a loss: records were lost between it and the relay, and shipped again:\n%s", what, e.name, line)
+			}
+		}
+	}
+}
+
+// payloadScenario is the scenario a record was written in: the fourth field
+// of the payload edgewriter makes, "?" for a payload that has none.
+func payloadScenario(payload string) string {
+	if f := strings.Fields(payload); len(f) >= 5 {
+		return f[3]
+	}
+	return "?"
+}
+
+// scenario tells every edge writer which scenario, or phase of one, its
+// records are written in from now on, and returns once each has written a
+// record that says so: the records after that are the scenario's. The file
+// is the writer's, read for every record; it is written whole and moved into
+// place so that a writer never reads half a name.
+func (h *harness) scenario(tag string) {
+	h.t.Helper()
+	for _, e := range h.edges {
+		path := filepath.Join(e.dir, "log.scn")
+		if err := os.WriteFile(path+".tmp", []byte(tag+"\n"), 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	for _, e := range h.edges {
+		h.waitFor(e.name+"'s writer to write under "+tag, 30*time.Second, func() bool {
+			head := h.edgeHead(e)
+			return head > 0 && payloadScenario(h.edgeRecords(e, head, head)[head]) == tag
+		})
+	}
+}
+
+// delivered requires that at least min records an edge wrote under a scenario
+// are at the relay. Called after a converge, which has shown that every record
+// the edge holds is there once and in order, it says that the scenario's own
+// records, written while its fault was in effect, are among them.
+func (h *harness) delivered(e *edge, tag string, min int) {
+	h.t.Helper()
+	n := 0
+	for _, r := range h.stored(e) {
+		if payloadScenario(string(r.Payload)) == tag {
+			n++
+		}
+	}
+	if n < min {
+		h.t.Fatalf("%s: %d records written under %s are at the relay, want at least %d", e.name, n, tag, min)
+	}
+}
+
+// steady waits until every shipper has been acknowledged since it last
+// started: the same process, and the relay's mark for its edge has moved. A
+// fault applied before that finds a shipper in its start-up check, which asks
+// the relay what it holds and repairs what a kill did to it, not in its send
+// loop, where a batch is in flight.
+func (h *harness) steady(what string) {
+	h.t.Helper()
+	for _, e := range h.edges {
+		var started string
+		var at uint64
+		h.waitFor(fmt.Sprintf("%s: %s's shipper to be acknowledged since its last start", what, e.name), 60*time.Second, func() bool {
+			p := pid(e.container, "quill-ship")
+			if p == "" || p != started {
+				started, at = p, h.mark(e)
+				return false
+			}
+			return h.mark(e) > at
+		})
+	}
+}
+
+// spentTokensRefused redeems tokens that were redeemed, over the network, from
+// this host, as the holder of a copy of one would: an observer's, and an
+// edge's (a principal that may append). The relay must refuse each with 403
+// enrol_refused; no key file may be left, and the relay must hold the same keys
+// and tokens as before.
+func (h *harness) spentTokensRefused() {
+	h.t.Helper()
+	listing := func() string {
+		return h.must(sh(h.relay, "/qr/bin/quill-relay enrol list -root /qr/data/root"))
+	}
+	before := listing()
+	if strings.Count(before, "key ") != len(h.edges)+1 {
+		h.t.Fatalf("before the second redemptions the relay should hold one key for each of the %d edges and the observer:\n%s", len(h.edges), before)
+	}
+	spent := map[string]string{"observer": h.obsToken}
+	for _, e := range h.edges {
+		spent[e.name] = e.token
+	}
+	for who, token := range spent {
+		path := filepath.Join(h.dir, "second-"+who+".key")
+		principal, err := client.Enrol(context.Background(), token, path)
+		var refusal *client.StatusError
+		if err == nil || !errors.As(err, &refusal) || refusal.Status != 403 || refusal.Code != "enrol_refused" {
+			h.t.Fatalf("a second redemption of %s's token: enrolled as %q, or the wrong refusal: %v", who, principal, err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			h.t.Fatalf("a second redemption of %s's token left a key file: %v", who, err)
+		}
+	}
+	if after := listing(); after != before {
+		h.t.Fatalf("a refused second redemption changed what the relay holds:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// onlyEdgeStreams fails unless the relay holds a stream for each edge and for
+// nothing else: no record under a stream that no edge's log made.
+func (h *harness) onlyEdgeStreams(what string) {
+	h.t.Helper()
+	h.pull()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	edges := map[envelope.StreamID]string{}
+	for _, e := range h.edges {
+		edges[e.id] = e.name
+		if len(h.seen[e.id]) == 0 {
+			h.t.Fatalf("%s: %s's stream is not at the relay", what, e.name)
+		}
+	}
+	for id, recs := range h.seen {
+		if _, ok := edges[id]; !ok {
+			h.t.Fatalf("%s: the relay holds a stream %x that is no edge's, %d records, the first %q", what, id[:], len(recs), recs[0].Payload)
+		}
 	}
 }
 
@@ -493,13 +687,17 @@ func (h *harness) check(what string, e *edge, upTo uint64) {
 	want := h.edgeRecords(e, 1, upTo)
 	for i, r := range got {
 		if r.StreamSeq != uint64(i+1) {
-			h.t.Fatalf("%s: %s's stream holds sequence %d at position %d: not once each and in order", what, e.name, r.StreamSeq, i+1)
+			before := "none"
+			if i > 0 {
+				before = payloadScenario(string(got[i-1].Payload))
+			}
+			h.t.Fatalf("%s: %s's stream holds sequence %d at position %d: not once each and in order (that record was written under %s, the one before it under %s)", what, e.name, r.StreamSeq, i+1, payloadScenario(string(r.Payload)), before)
 		}
 		if r.Principal != e.name {
-			h.t.Fatalf("%s: %s's record %d is stored as %s's", what, e.name, r.StreamSeq, r.Principal)
+			h.t.Fatalf("%s: %s's record %d (written under %s) is stored as %s's", what, e.name, r.StreamSeq, payloadScenario(string(r.Payload)), r.Principal)
 		}
 		if r.StreamSeq <= upTo && string(r.Payload) != want[r.StreamSeq] {
-			h.t.Fatalf("%s: %s's record %d is %q at the relay and %q at the edge", what, e.name, r.StreamSeq, r.Payload, want[r.StreamSeq])
+			h.t.Fatalf("%s: %s's record %d (written under %s) is %q at the relay and %q at the edge", what, e.name, r.StreamSeq, payloadScenario(string(r.Payload)), r.Payload, want[r.StreamSeq])
 		}
 		if !strings.HasPrefix(string(r.Payload), h.run+" "+e.name+" ") {
 			h.t.Fatalf("%s: %s's stream holds a record that is not its own: %q", what, e.name, r.Payload)
@@ -536,13 +734,33 @@ func TestLive(t *testing.T) {
 		t.Skipf("the live tier runs only with %s set to the number of edges, at least 2", nodesEnv)
 	}
 	version, _ := ctr("--version")
+	ranLive.Store(true)
 	t.Logf("%d edges; %s", n, strings.TrimSpace(version))
 	h := bringUp(t, n)
 	relayDir := filepath.Join(h.dir, "relay")
+	// A scenario that -run does not select is reported as skipped, not as a pass
+	// in no time; and a -run that selects none of them is a failure of the test.
+	var scenarios []string
+	ran := 0
+	defer func() {
+		if ran == 0 && !t.Failed() {
+			t.Fatalf("no scenario ran: the -run filter %q selects none of %q", flag.Lookup("test.run").Value, scenarios)
+		}
+	}()
 	step := func(name string, f func(t *testing.T)) {
+		// The records the edge writers make from the start of this scenario carry its
+		// sequence number in their payload: a failure says where a record was made.
+		tag := fmt.Sprintf("s%02d", len(scenarios)+1)
+		scenarios = append(scenarios, name)
 		began := time.Now()
-		ok := t.Run(name, func(t *testing.T) { h.t = t; f(t) })
+		selected := false
+		ok := t.Run(name, func(t *testing.T) { selected = true; h.t = t; h.scenario(tag); f(t) })
 		h.t = t
+		if !selected {
+			t.Logf("%-40s skipped: the -run filter does not select it", name)
+			return
+		}
+		ran++
 		t.Logf("%-40s %v in %v", name, map[bool]string{true: "pass", false: "FAIL"}[ok], time.Since(began).Round(time.Millisecond))
 		if !ok {
 			t.FailNow() // the scenarios share one topology: after a failure the rest would say nothing
@@ -560,18 +778,19 @@ func TestLive(t *testing.T) {
 		})
 		h.converge("baseline")
 		// One stream per edge and nothing else: no record under a principal that did not send it.
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if len(h.seen) != n {
-			t.Fatalf("%d streams at the relay, %d edges", len(h.seen), n)
-		}
+		h.onlyEdgeStreams("baseline")
+		h.spentTokensRefused()
 	})
 
 	step("relay killed and held down", func(t *testing.T) {
 		before := map[*edge]uint64{}
+		// The kill must find a shipper with a batch to lose: one that has been
+		// acknowledged since it started, not one still in its start-up check.
+		h.steady("before the relay was held down")
 		h.down(h.relay, relayDir, "relayd", "quill-relayd")
 		// In effect: the host is there and nothing listens.
 		h.waitRefused(20 * time.Second)
+		h.scenario("s02-down")
 		for _, e := range h.edges {
 			before[e] = h.edgeHead(e)
 		}
@@ -587,13 +806,24 @@ func TestLive(t *testing.T) {
 		}
 		h.release(relayDir, "relayd")
 		h.converge("after the relay was held down")
+		for _, e := range h.edges {
+			h.delivered(e, "s02-down", 300) // what was written while it was down
+		}
 	})
 
 	step("relay killed mid-flight", func(t *testing.T) {
+		h.steady("before four kills of the relay")
 		was := pid(h.relay, "quill-relayd")
+		killed := 0
 		for range 4 {
 			time.Sleep(700 * time.Millisecond)
-			kill(h.relay, "quill-relayd")
+			if kill(h.relay, "quill-relayd") {
+				killed++
+			}
+		}
+		t.Logf("%d of 4 kills found a relay to kill", killed)
+		if killed < minKills {
+			t.Fatalf("only %d of 4 kills found a relay to kill: the scenario is not four kills", killed)
 		}
 		h.waitFor("the relay to be back", 30*time.Second, func() bool {
 			now := pid(h.relay, "quill-relayd")
@@ -605,6 +835,7 @@ func TestLive(t *testing.T) {
 	step("shipper killed and held down", func(t *testing.T) {
 		e := h.edges[0]
 		h.down(e.container, e.dir, "ship", "quill-ship")
+		h.scenario("s04-held")
 		at := h.mark(e)
 		head := h.edgeHead(e)
 		h.waitFor("the edge to write 300 more records with no shipper", 60*time.Second, func() bool { return h.edgeHead(e) >= head+300 })
@@ -621,6 +852,7 @@ func TestLive(t *testing.T) {
 		h.waitFor("another edge to go on shipping", 30*time.Second, func() bool { return h.mark(other) > was })
 		h.release(e.dir, "ship")
 		h.converge("after a shipper was held down")
+		h.delivered(e, "s04-held", 300)
 	})
 
 	step("shipper and writer killed mid-flight", func(t *testing.T) {
@@ -653,7 +885,18 @@ func TestLive(t *testing.T) {
 		if out, _, err := probe(cut); err != nil || !strings.Contains(out, topic) {
 			t.Fatalf("before the cut, %s cannot reach the relay: %v %s", cut.name, err, out)
 		}
+		// The cut must find the shipper sending: a request in flight is not answered,
+		// and nothing but a cut that outlasts the client's request timeout makes
+		// that request fail (before then, the cut is only a delay that TCP heals), so
+		// that the shipper has a batch to send again, or to lose.
+		h.steady("before the cut")
+		retries := func() int {
+			log, _ := os.ReadFile(filepath.Join(cut.dir, "ship.log"))
+			return strings.Count(string(log), "the relay did not take the records; retrying")
+		}
+		retried := retries()
 		h.must(sh(h.relay, "iptables -I INPUT -s "+cut.ip+" -j DROP"))
+		cutAt := time.Now()
 		restore := func() { sh(h.relay, "iptables -D INPUT -s "+cut.ip+" -j DROP") }
 		defer restore()
 		// In effect: the cut edge's dial times out, and is not refused; another edge still gets through.
@@ -663,6 +906,7 @@ func TestLive(t *testing.T) {
 		if out, _, err := probe(other); err != nil || !strings.Contains(out, topic) {
 			t.Fatalf("an edge that was not cut cannot reach the relay: %v %s", err, out)
 		}
+		h.scenario("s06-cut")
 		at := h.mark(cut)
 		head, otherMark := h.edgeHead(cut), h.mark(other)
 		h.waitFor("the cut edge to write 300 more records", 60*time.Second, func() bool { return h.edgeHead(cut) >= head+300 })
@@ -673,8 +917,18 @@ func TestLive(t *testing.T) {
 		if now := h.mark(cut); now != settled {
 			t.Fatalf("records of the cut edge arrived during the cut: its mark went from %d (at the cut %d) to %d", settled, at, now)
 		}
+		// Hold it past the request timeout, so that the request in flight at the cut ends in an error.
+		time.Sleep(time.Until(cutAt.Add(client.DefaultRequestTimeout + 5*time.Second)))
+		if now := h.mark(cut); now != settled {
+			t.Fatalf("records of the cut edge arrived during the cut: its mark went from %d (at the cut %d) to %d", settled, at, now)
+		}
+		// The shipper gave up on that request and is sending it again, as its log says
+		// (it says it once a minute at most, and this process has not said it yet). A
+		// client that gave up on a batch and went on to the next would say nothing.
+		h.waitFor("the cut edge's shipper to say that it is sending again", 15*time.Second, func() bool { return retries() > retried })
 		restore()
 		h.converge("after the partition")
+		h.delivered(cut, "s06-cut", 300)
 	})
 
 	step("an unenrolled key and a forbidden topic", func(t *testing.T) {
@@ -705,13 +959,17 @@ func TestLive(t *testing.T) {
 		if head, err := h.observer.Reader("private").Head(); err != nil || head != 0 {
 			t.Fatalf("the forbidden topic holds %d records (%v)", head, err)
 		}
-		h.pull()
-		h.mu.Lock()
-		streams := len(h.seen)
-		h.mu.Unlock()
-		if streams != n {
-			t.Fatalf("%d streams at the relay after the refusals, want the %d edges'", streams, n)
-		}
+		// Alone, this scenario starts before any edge has shipped: wait for each to
+		// have, and then the relay must hold the edges' streams and no other.
+		h.waitFor("every edge to have shipped", 60*time.Second, func() bool {
+			for _, e := range h.edges {
+				if h.mark(e) == 0 {
+					return false
+				}
+			}
+			return true
+		})
+		h.onlyEdgeStreams("after the refusals")
 		log, _ := os.ReadFile(filepath.Join(relayDir, "relayd.log"))
 		if !bytes.Contains(log, []byte("kind=unauthenticated")) || !bytes.Contains(log, []byte("kind=forbidden")) {
 			t.Fatalf("the relay's log does not show the refusals")
@@ -747,8 +1005,13 @@ func TestLive(t *testing.T) {
 			}
 		}
 		t.Logf("%d connections opened from one address, %d still open after two seconds", len(conns), open)
-		if open > 128 {
-			t.Fatalf("%d idle connections from one address are still open: the bound per address is 128", open)
+		// The bound from both sides: not above it, and not far below it (this host's
+		// own observer may hold a few of the slots).
+		if open > perAddress {
+			t.Fatalf("%d idle connections from one address are still open: the bound per address is %d", open, perAddress)
+		}
+		if open < perAddress-8 {
+			t.Fatalf("only %d idle connections from one address are still open: the relay keeps fewer than the %d its bound per address allows", open, perAddress)
 		}
 		// The edges, at other addresses, are served through it, with their shippers
 		// made to dial again.
@@ -970,6 +1233,7 @@ func TestLive(t *testing.T) {
 		h.waitFor("every client to hold both pins", 60*time.Second, func() bool { return everyClient(keys.IDOf(old.Key), next.Pin) })
 		// 2. Move. Every shipper is made to dial again: it must accept the new key.
 		h.writeRelayConfig(`"key":"/qr/data/next/relay.key"`)
+		h.relayKey = "/qr/data/next/relay.key" // the key a token is issued with from now on
 		hup()
 		marks := map[*edge]uint64{}
 		for _, e := range h.edges {
@@ -989,6 +1253,66 @@ func TestLive(t *testing.T) {
 		h.observer = h.dialObserver()
 		h.waitFor("every client to hold the new pin alone", 60*time.Second, func() bool { return everyClient(next.Pin) })
 		h.converge("after the relay's key was changed")
+	})
+
+	step("a key in use is revoked", func(t *testing.T) {
+		victim, others := h.edges[0], h.edges[1:]
+		keyFile := filepath.Join(victim.dir, "edge.key")
+		h.steady("before the revocation")
+		out := h.must(sh(h.relay, "/qr/bin/quill-relay enrol revoke -root /qr/data/root "+victim.name+" 2>&1"))
+		if !strings.Contains(out, "revoked 1 keys and tokens of "+victim.name) {
+			t.Fatalf("the revocation of %s said %q", victim.name, out)
+		}
+		// In effect: every request that starts now, on a connection already open and on
+		// new ones, is refused 401, and a write is refused as a read is.
+		stale, err := client.Dial(client.Options{Identity: keyFile, RequestTimeout: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stale.Close()
+		refused := func(what string, err error) {
+			t.Helper()
+			var refusal *client.StatusError
+			if !errors.As(err, &refusal) || refusal.Status != 401 {
+				t.Fatalf("%s with %s's revoked key: %v, want 401", what, victim.name, err)
+			}
+		}
+		for range 5 {
+			_, err := stale.Topics()
+			refused("a read", err)
+			fresh, err := client.Dial(client.Options{Identity: keyFile, RequestTimeout: 10 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = fresh.Stream(topic, envelope.StreamID{0xaa, 0x01}).Append(context.Background(), 1, []client.StreamRecord{{Payload: []byte("after the revocation")}})
+			refused("an append", err)
+			fresh.Close()
+		}
+		// Its shipper is refused too: what the relay holds of the stream stops moving.
+		// (A batch already in flight when the key was revoked may still have landed.)
+		time.Sleep(2 * time.Second)
+		settled, head := h.mark(victim), h.edgeHead(victim)
+		marks := map[*edge]uint64{}
+		for _, e := range others {
+			marks[e] = h.mark(e)
+		}
+		for _, e := range others {
+			h.waitFor(e.name+" to go on shipping after "+victim.name+" was revoked", 30*time.Second, func() bool { return h.mark(e) > marks[e] })
+		}
+		time.Sleep(3 * time.Second)
+		if now := h.mark(victim); now != settled {
+			t.Fatalf("the relay's mark for %s moved from %d to %d after its key was revoked", victim.name, settled, now)
+		}
+		if now := h.edgeHead(victim); now <= head {
+			t.Fatalf("%s stopped writing (%d, then %d): it was to go on writing and be refused", victim.name, head, now)
+		}
+		// The operator's remedy: a new key by a new token. What the edge wrote
+		// meanwhile reaches the relay, once and in order.
+		fresh := h.issue(victim.name)
+		h.must(sh(victim.container, "/qr/bin/quill-relay enrol -out /qr/data/edge.key.new "+fresh+" && mv /qr/data/edge.key.new /qr/data/edge.key"))
+		kill(victim.container, "quill-ship") // not wait out its backoff
+		h.converge("after the revoked key was replaced")
+		h.delivered(victim, "s12", 1)
 	})
 }
 
