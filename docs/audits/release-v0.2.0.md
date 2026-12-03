@@ -152,8 +152,16 @@ release: it waits on a quill release, and the request is filed with quill (issue
 - The owner decided, and nothing changes: A5-26's trade-offs (`Stat` is not exact under load); A4-7 (the four attribution commits stay as they
   are); A5-12 (no elapsed-time Warn and no count of clients behind).
 - Still the owner's: the list of names the project never uses (the name screen has not been run with it).
-- Not run: the audit's waves W5 (live topology), W6 (gap audit) and W7 (diff-scoped A1, refreshed A4, release rehearsal, completeness critic),
-  because this repository has no record of them. `docs/design/audit-prompt.md`, sections 1 and 5, says what they cover.
+- **Run after the tag, on the branch `w7-audit` (commits `4e7a365` to `5bae70c`, and the documents commits `9479394` to `4a6cb10` before them); none of it is in the tag.** The audit's waves W5 (the live tier's harness review, its topology and network runs, the real hosts and a clean-room check of the
+  published `v0.2.0`), W6 (the A7 gap audit) and part of W7 (the diff-scoped A1 read) have run (reported: [passes/live-l3b-and-real-hosts.md](passes/live-l3b-and-real-hosts.md), [passes/a7-gap-audit.md](passes/a7-gap-audit.md), [passes/a1-diff-scoped.md](passes/a1-diff-scoped.md)).
+  The items they hold for the owner are in the ledger, [decisions/stage2-owner-decisions.md](decisions/stage2-owner-decisions.md), section "Wave 5 (W7: the diff-scoped A1 read and the A7 gap audit), held items, 2026-12-03": 17 table rows, all open, none applied.
+  Nothing in this paragraph says that any of those commits is pushed or released.
+- **`v0.2.0` is unchanged.** The tag is on `501588f` and is immutable. **Shipped-code changes on `w7-audit` that `v0.2.0` does not have:** `a8acf15` (`quill-ship` Warns with the range the edge deleted below the relay's restored mark, and the `Stat.Gaps` comment says it is not counted) and `0b6bb78`
+  (`build/quill-relay` runs `go mod verify` and refuses a module cache that does not match `go.sum`); two further commits change comments in shipped files only (`12ecafc`, `4a6cb10`). **Held code findings that would also need `v0.2.1`:** W5-N1 (a relay 408 `request_timeout` is retried at the same batch size, so a link too slow for `read_timeout` never succeeds; medium; recommended: halve on 408),
+  W5-N2 (`quill-relay tail -consumer` ignores its first SIGTERM until the fetched batch is printed and committed) and W5-N3 (a connection cut mid-upload is logged as `WARN kind=malformed` 400; it changes a log line and a counter's name). The other held items whose recommended answer is a code change (A1d-S2, A1d-S3, A1d-C2, A7-B2, W5-S1 and the optional A7-O8) would ship the same way if the owner says yes.
+  Whether a `v0.2.1` is cut is the owner's.
+- **Of the audit, still not run, or run with no record:** the `A1d-tests` lens of W7 (each new or changed test failing without its fix, 50 runs under `-race` and with `GOMAXPROCS=1`), the refreshed A4 (the supply-chain lens again) and the completeness critic; `summary.md`; `govulncheck` (still **not run** here; CI runs it); decision 19's scale (100 principals, 30,000 records a second was **not reached**: 58 principals with traffic and about 2,100 records a second at most);
+  a container run of the linux/amd64 and darwin/amd64 archives (the clean room covered linux/arm64). The two timing flakes of the client tests that W7 found and did not fix are open for the owner ([passes/a7-gap-audit.md](passes/a7-gap-audit.md), last section).
 
 ## 8. Pre-flight and verification
 
@@ -165,9 +173,13 @@ release: it waits on a quill release, and the request is filed with quill (issue
 | `go test ./cmd/... ./internal/config/` | ok, at the commit before this one, and at the commit that adds this file (section 10) | **verified** |
 | Documents against code | about 830 claims read by three skeptics; no wrong byte layout, status, code, header, member, limit or default | **reported**, same section; corrected in `efae2c5` |
 | govulncheck | **not run** here; CI runs it for every shipped target | unexecuted: `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` |
-| A1 diff-scoped (reading the non-test diff, each new test failing without its fix), A4 refreshed | **not run** | unexecuted |
+| A1 diff-scoped: the non-test diff `v0.1.5..v0.2.0` read in three lenses | **run after the tag** (28 candidates; 3 CONFIRMED, 3 SPLIT, 22 with no verdict file; two shipped-code fixes on `w7-audit`, 4 items held) | **reported**, [passes/a1-diff-scoped.md](passes/a1-diff-scoped.md); no race run ten times on the interacting packages (three runs of targeted tests) |
+| A1 diff-scoped: each new test failing without its fix (`A1d-tests`), A4 refreshed, the completeness critic | **no record** | unexecuted |
 | Release rehearsal, in a scratch clone of the repository on the tag | `build/quill-relay` exit 0: four archives, `SHA256SUMS` (all five files verify with `shasum -c`) and the SBOM; the linux/amd64 archive holds `LICENSE`, `README.md`, `SECURITY.md`, `THIRD-PARTY-NOTICES` and the three binaries; the darwin/arm64 `LICENSE` equals the repository's; `quill-relay version` and `quill-ship version` print `v0.2.0` (darwin/arm64 binaries run on the builder); a second build at another path gave an identical `SHA256SUMS`; `go test ./build/` (the refusal of a dirty and of an untagged tree, the archive pins) ok | **verified** in this session, on `49b7587`; the commit that carries these results changes only this file |
-| Smoke test of the linux binaries in a container with no Go toolchain; the SBOM's contents read | **not run** | unexecuted |
+| Smoke test of the linux binaries in a container with no Go toolchain | **run after the tag, for the published linux/arm64 archive only**: checksums verify (a tampered archive fails), each command prints `v0.2.0` (`quill-relayd` on its `serving` line), the guide's keygen, enrol, append, read, commit and consumer cycle passes in `alpine:3.20` and `debian:stable-slim`; the linux/amd64 and darwin/amd64 binaries were not run | **reported**, [passes/live-l3b-and-real-hosts.md](passes/live-l3b-and-real-hosts.md), clean room |
+| The SBOM's contents read | **not run** | unexecuted |
+| The live tier and real hosts (W5) | **run after the tag**: the tier at 3 and 8 edges (11 of 11) and raised to 58 principals with traffic, 200 relay kills, 275 shipper kills, network faults, `quill-relayd` under systemd on a Linux host with a real disk; no duplicate, gap or loss; 3 product findings held (W5-N1 to W5-N3) | **reported**, [passes/live-l3b-and-real-hosts.md](passes/live-l3b-and-real-hosts.md) |
+| The A7 gap audit (W6) | **run after the tag**: 180 yardstick rows, 24 candidates; documents parts applied, 7 tests added in `d860934`; 3 items held | **reported**, [passes/a7-gap-audit.md](passes/a7-gap-audit.md) |
 
 ## 9. Build, tag and publish
 
