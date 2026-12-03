@@ -412,7 +412,7 @@ The tree's state against what a flip would publish, from the findings and the le
 | Licence-text question | Reported: quill ships its own licence, security and notices files; whether its text must accompany a binary release is for the owner or counsel |
 | Signature or attestation over `SHA256SUMS`; macOS signing and notarisation | None exists (reported by the lens); not assessed further |
 | GitHub-side: private vulnerability reporting, branch ruleset, visibility | Not visible from the tree. The ruleset's required check is the aggregate `ci` job; whether `pr-issue-link` is required is unknown |
-| Commit history | 33 `Signed-off-by` and 4 attribution trailers inside tags `v0.1.0` to `v0.1.5` (A4-7); no remote; six annotated tags, all private. A rewrite would move tags, so it is the owner's decision |
+| Commit history | 33 `Signed-off-by` and 4 attribution trailers inside tags `v0.1.0` to `v0.1.5` (A4-7); no remote; six annotated tags, all private. A rewrite would move tags, so it is the owner's decision (decided 2026-12-01: accept, no rewrite) |
 | Names in text | One document and one audit record carry the handbook reference (A4-4); the lens's screen found no host, address, path, e-mail or key material, but cannot know the owner's full list of names |
 | Release build | Isolated from the builder's Go environment (A4-1) and strict about the tag (A4-2); the three commands are scanned for vulnerabilities on four targets in CI (A4-5, first hosted run pending); `quill-ship` still reports no version (A4-3, held) |
 | Reproducibility | Same commit, two paths, one machine: identical. Other hosts and a no-`.git` build: not compared |
