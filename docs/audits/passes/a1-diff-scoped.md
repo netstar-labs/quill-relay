@@ -73,13 +73,13 @@ Class degradation; lens medium (0.5), skeptic low; verdict **SPLIT** (`docs/_scr
 - **Warrant.** `contiguous` is the unclamped value, so the first batch after the move takes the branch documented for "what the edge deleted", which does not count.
 - **Backing.** scope.md G5 ("reported at both ends"), the `Stat.Gaps` comment, decision 93.
 - **Rebuttal and the skeptic's ruling.** Where the claim fails: that `contiguous` is unclamped is the written design (`ship.go:429-434`), and decision 93, `docs/userguide.md:312-313`
-  and `:797` and the test's own comment all call this an Info line; "monitoring on Warn sees nothing" is false, two Warns fire (`ship.go:268`, `:350`). Where it holds: the
+  and `:797` and the test's own comment all call this an Info line; "monitoring on Warn sees nothing" is false, two Warns fire (`ship.go:268`, `:352`). Where it holds: the
   `Stat.Gaps` comment read literally says to count it, so the documents disagree with each other; the Warn does not name the range and `records=550` understates what the
   relay lacks (1,501). Nothing recoverable is lost by the missing count. Fix classes the skeptic named: (a) a Warn naming `[resendFrom, from-1]`, not held; (b) counting it in
   `Stat.Gaps`, which changes an exported field's meaning and the `gaps=` output and contradicts decision 93's words, held.
 - **Fixed in `a8acf15`** (verified here, `git show a8acf15`): `takeBack` now Warns "the edge log deleted records the relay lacks before they were shipped again; they are lost"
   with `from` and `to` when `from > s.resendFrom`, and the `Stat.Gaps` comment says the range is not counted; `TestARelayRestoredBelowWhatTheEdgeDeletedGetsWhatRemainsAndRecordsTheGap`
-  gained the assertion of that line. Fix-skeptic outcome: **FIXED-VERIFIED** (reported by the driving session in the task brief; the verdict file is not among the sources).
+  gained the assertion of that line. Fix-skeptic outcome: **FIXED-VERIFIED** (reported by the audit session in the audit session's note; the verdict file is not among the sources).
 - **Held.** Ledger entry A1d-C1 (count): recommended no count, keep decision 93; runner-up count it and amend decision 93 and the guide. Owner's answer: open.
 
 ### A1d-C2 `append` states a count that is lower than the stored count after a lost answer
@@ -114,7 +114,7 @@ Class security; lens low (0.3), skeptic info; verdict **SPLIT** (`docs/_scratch/
   Only the `go mod verify` line is worth doing; the fresh-cache part of the lens's sketch is not recommended.
 - **Not held** (skeptic): it changes no stored or wire format, route, API, flag, or product output; it only newly refuses an already-modified cache.
 - **Fixed in `0b6bb78`** (verified here, `git show 0b6bb78`): `build/quill-relay` runs `go mod verify` after the version is decided and exits 1 naming the module cache if it fails;
-  `build/release_test.go` gained `TestReleaseRefusesAModuleCacheThatDoesNotMatchGoSum` with a fixture cache. Fix-skeptic outcome: **FIXED-VERIFIED** (reported, task brief). **This is a
+  `build/release_test.go` gained `TestReleaseRefusesAModuleCacheThatDoesNotMatchGoSum` with a fixture cache. Fix-skeptic outcome: **FIXED-VERIFIED** (reported, audit session's note). **This is a
   change to shipped build tooling on `w7-audit`; `v0.2.0` is unchanged.**
 
 ### A1d-C4 Three visible changes the release notes did not state
@@ -277,8 +277,8 @@ from a clean environment, a handler panic after records were stored, the 1.07 Gi
 
 | Commit | What | For | Outcome |
 |---|---|---|---|
-| `a8acf15` | `ship`: `takeBack` Warns with `from` and `to` when the edge deleted records the relay lacks; the `Stat.Gaps` comment says the range is not counted; `TestARelayRestoredBelowWhatTheEdgeDeletedGetsWhatRemainsAndRecordsTheGap` asserts the line | A1d-C1 (the two parts the skeptic said are not held) | FIXED-VERIFIED (reported, task brief) |
-| `0b6bb78` | `build/quill-relay` runs `go mod verify`; `TestReleaseRefusesAModuleCacheThatDoesNotMatchGoSum` | A1d-C3 | FIXED-VERIFIED (reported, task brief) |
+| `a8acf15` | `ship`: `takeBack` Warns with `from` and `to` when the edge deleted records the relay lacks; the `Stat.Gaps` comment says the range is not counted; `TestARelayRestoredBelowWhatTheEdgeDeletedGetsWhatRemainsAndRecordsTheGap` asserts the line | A1d-C1 (the two parts the skeptic said are not held) | FIXED-VERIFIED (reported, audit session's note) |
+| `0b6bb78` | `build/quill-relay` runs `go mod verify`; `TestReleaseRefusesAModuleCacheThatDoesNotMatchGoSum` | A1d-C3 | FIXED-VERIFIED (reported, audit session's note) |
 | `12ecafc` | `Producer.Acked` and `TopicStat.CheckpointAge` doc comments (comments only) | A1d-C2 (the comment), A1d-S1 (the sentence) | not recorded (a comment) |
 | `4a6cb10` | the comment of `append`'s refused-for-good count; user guide, protocol and release-notes corrections | the docs skeptic's A1 to A21 | not recorded |
 | `9479394`, `bdabade`, `d9f6c78`, `84698a8` | release notes, README, protocol and user guide | A1d-D1 to D18 and the A7 documents candidates (see [a7-gap-audit.md](a7-gap-audit.md)) | re-read by the docs skeptic, see above |

@@ -8,8 +8,8 @@ the tier is [live-integration.md](live-integration.md) (the runs of 2026-11-13 a
 exercised full disks, clock steps and a slow link, and a real disk on host A.*
 
 *Labels. **Verified** = run, or the exact lines read, by the agent the line names, who saw the output (its logs and code are in `docs/_scratch/w5-*/`, which is gitignored and **not in the repository**: nothing in this record can be re-read from a clone, only
-re-run from the commands given). **Verified here** = checked by the writer of this record with git or grep, command named. **Reported** = a scratch report, the ledger or the task brief says it, and the writer did not check it. **Inferred** = constructed;
-the basis is given. The topology, network and real-hosts reports were **transcribed by the driving session from the subagents' hand-backs** (their writes were refused; the network record is condensed with its counts kept), so each is one step from the run. The
+re-run from the commands given). **Verified here** = checked by the writer of this record with git or grep, command named. **Reported** = a scratch report, the ledger or the audit session's note says it, and the writer did not check it. **Inferred** = constructed;
+the basis is given. The topology, network and real-hosts reports were **transcribed by the audit session from the agents' hand-backs** (their writes were refused; the network record is condensed with its counts kept), so each is one step from the run. The
 finding form is the prompt's: claim, grounds, warrant, backing, rebuttal. Hosts, addresses and users never enter the repository (the prompt, section 0a); the two Linux hosts are "host A" and "host B" here.*
 
 **Decision 19's hundred principals and 30,000 records a second were not reached.** The most principals that ran with traffic were 58; the runtime stopped accepting containers at the 92nd (91 started); the best central rate was about 2,100 records a second
@@ -73,17 +73,17 @@ The 18 mutant patches (17 ran; M07a did not) are in `docs/_scratch/w5-harness/pa
 | 11 | M11b | FAIL line 980: timed out waiting for "edge-2 to ship to the relay under its new key" | killed |
 
 **Fault counts (the record's own count, **verified here** by counting the table above):** 22 rows; **21 pairs ran**: 16 killed, 4 survived (M01c, S2-M02b, S6-M02b, S8-M08b), 1 not attributable (S6-M03b); the 22nd, M07a, did not run and was replaced by M07a2, which is among the 16. Every injected fault was killed in 7 scenarios (3, 4, 5, 7, 9, 10, 11); a survivor in 4 (1, 2, 6, 8).
-The task brief describes the 21 as "16 killed, 4 survived, 1 unrunnable and rewritten"; the report counts the unrunnable one separately from the 21 and counts the one that failed in the wrong step as the fifth. This record follows the report. Not run at all: a revocation fault (there is no revocation scenario, L3b-7).
+The audit session's note describes the 21 as "16 killed, 4 survived, 1 unrunnable and rewritten"; the report counts the unrunnable one separately from the 21 and counts the one that failed in the wrong step as the fifth. This record follows the report. Not run at all: a revocation fault (there is no revocation scenario, L3b-7).
 
 **Repeat one mutant** (the report's recipe, with relative paths; the prefix patch keeps a run off other runs' containers):
 
 ```sh
-git worktree add --detach /private/tmp/w5 w7-audit            # at 0b6bb78 for this record's runs
-git -C /private/tmp/w5 apply docs/_scratch/w5-harness/patches/prefix.patch       # or sed the prefix "qrlive-" to a private one
-git -C /private/tmp/w5 apply docs/_scratch/w5-harness/patches/M03b-skip-dedupe.patch
-QUILL_RELAY_LIVE_NODES=3 GOWORK=off go -C /private/tmp/w5 test -count=1 -timeout 15m -v \
+git worktree add --detach $SCRATCH/w5 w7-audit            # at 0b6bb78 for this record's runs
+git -C $SCRATCH/w5 apply docs/_scratch/w5-harness/patches/prefix.patch       # or sed the prefix "qrlive-" to a private one
+git -C $SCRATCH/w5 apply docs/_scratch/w5-harness/patches/M03b-skip-dedupe.patch
+QUILL_RELAY_LIVE_NODES=3 GOWORK=off go -C $SCRATCH/w5 test -count=1 -timeout 15m -v \
   -run '^TestLive$/^(baseline_and_token_enrolment|relay_killed_mid-flight)$' ./live/
-git worktree remove -f /private/tmp/w5
+git worktree remove -f $SCRATCH/w5
 ```
 
 (Run from the repository root; the patch paths are those of the scratch tree, which a clone does not have. The scratch tests kept the run directory on success in two batches by a one-line edit to `live_test.go` that changes nothing else.)
@@ -264,7 +264,7 @@ Repeat: `run.sh d 2 TestNetD QUILL_TOPO_EVERY=2ms QUILL_NET_RATE=64kbit QUILL_NE
 
 **F1 = W5-N1 (medium; verified). A relay 408 is retried at the same batch size.**
 - *Claim.* `Stream` and `Producer` halve a batch after the client's own timeout and after a 413, not after a 408, so a body that overruns the relay's `read_timeout` goes again at the same size and fails the same way.
-- *Grounds.* d3 and d4 above; `client/stream.go:107-132`, read by the driving session (a 408 is not `Permanent()` and falls to backoff and resend of the same records); `Producer.send` has the same two branches.
+- *Grounds.* d3 and d4 above; `client/stream.go:107-132`, read by the audit session (a 408 is not `Permanent()` and falls to backoff and resend of the same records); `Producer.send` has the same two branches.
 - *Warrant.* A body that does not fit `read_timeout` cannot succeed at the same size.
 - *Backing.* The guide's sentence "The library sends the request again" (about line 1058).
 - *Rebuttal.* At the defaults the client's 30 s fires before the relay's 2 m, so the client shrinks first; reachable only when an operator lowers `limits.read_timeout` or raises the client's `RequestTimeout` above it, which is the natural change for a slow link.
@@ -272,14 +272,14 @@ Repeat: `run.sh d 2 TestNetD QUILL_TOPO_EVERY=2ms QUILL_NET_RATE=64kbit QUILL_NE
 
 **F2 = W5-N2 (low-medium; verified, local repro). `quill-relay tail -consumer` ignores its first SIGTERM while a fetched batch remains.**
 - *Claim.* After the first signal the loop prints and commits the rest of the fetched batch, one round trip a record.
-- *Grounds.* A local repro on a 34 ms-each-way link: 400 records, SIGTERM at about 4 s (48 printed), 40 more in 3 s, exit 27.8 s after the signal, 403 lines, committed offset 404. In a container (d6) 59 and 23 more records printed in the 5 s after the first SIGTERM. `cmd/quill-relay/main.go:693-702` checks no `ctx` between records and `Commit` is not context-bound (read by the driving session). (The "still running 5 s after SIGTERM" text on d6's 0 ms line is a probe race.)
+- *Grounds.* A local repro on a 34 ms-each-way link: 400 records, SIGTERM at about 4 s (48 printed), 40 more in 3 s, exit 27.8 s after the signal, 403 lines, committed offset 404. In a container (d6) 59 and 23 more records printed in the 5 s after the first SIGTERM. `cmd/quill-relay/main.go:701-708` checks no `ctx` between records and `Commit` is not context-bound (read by the audit session). (The "still running 5 s after SIGTERM" text on d6's 0 ms line is a probe race.)
 - *Warrant, backing.* `docs/reference.md` says "until interrupted"; the guide (line 194) promises the first signal for `append`.
 - *Rebuttal.* Nothing is lost (each record is committed after printing; a second signal ends it); idle it exits at once. A service manager's stop timeout then sends SIGKILL.
 - *Ledger.* W5-N2, recommended yes: check `ctx.Err()` after each commit. Related: W5-F1.
 
 **F3 = W5-N3 (low; verified). A cut upload is logged as a client error.**
 - *Claim.* `WARN request refused kind=malformed status=400 cause=<nil>` for a client that left.
-- *Grounds.* A kept relay log (`logs/kept-runs/be1e295d/relayd.log` lines 1 to 3) and d3's state line `refusals=map[malformed:1 request_timeout:4]`; `server/http.go:571` maps every body read error other than a timeout or the size limit to 400 `malformed`, though `client_gone` exists (`server/serve.go:264-290`).
+- *Grounds.* A kept relay log (`logs/kept-runs/be1e295d/relayd.log` lines 1 to 3) and d3's state line `refusals=map[malformed:1 request_timeout:4]`; `server/http.go:571` maps every body read error other than a timeout or the size limit to 400 `malformed`, though a `client_gone` class exists (`server/serve.go:264-290`), wired only for an append abandoned during its durability wait (`server/http.go:318-322`).
 - *Rebuttal.* Budgeted to one line a minute; no data effect.
 - *Ledger.* W5-N3, recommended yes: class an unexpected EOF or reset as `client_gone`. It changes a log line and a counter's name, so it is the owner's.
 
@@ -305,7 +305,7 @@ Repeat: `run.sh d 2 TestNetD QUILL_TOPO_EVERY=2ms QUILL_NET_RATE=64kbit QUILL_NE
 **What it ran.** The built release binaries, as far as `build/quill-relay` allows without a tag: linux/amd64 `quill-relayd`, `quill-ship` and `quill-relay` and the darwin/arm64 CLI, built from a scratch worktree at `0b6bb78` with `GOWORK=off CGO_ENABLED=0 -trimpath -ldflags "-s -w -X main.version=dev-0b6bb78"`, `GOAMD64=v1`; the sha256 of the three Linux binaries were equal on host A, host B and the Mac;
 `quill-ship version` and `quill-relay version` print `dev-0b6bb78`. Two throwaway programs (an edge writer with a protected consumer, and a checker of contiguity, duplicates, order and payload) lived only in the scratch worktree. Run 2026-12-03 16:51 to 17:06 UTC. Mac to host A: 68.1 ms average RTT (66.4 to 70.2, 0% loss); host B reaches host A over a private network.
 
-**Setup.** Host A (ext4 on a real disk, the relay): `keygen`, an access file with 4 principals, the root on ext4, topics `direct` and `edge`; `-check` exit 0 prints the pin and no version, as the guide says. Run as a **system** unit written for the run (unprivileged user, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `Restart=on-failure`, `RestartSec=2`, `TimeoutStopSec=40`); a user unit cannot bind 443 and the firewall admits only 22, 80 and 443
+**Setup.** Host A (ext4 on a real disk, the relay): `keygen`, an access file with 4 principals, the root on ext4, topics `direct` and `edge`; `-check` exit 0 prints the pin and no version, as the guide says. Run as a **system** unit written for the run (unprivileged user, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `Restart=on-failure`, `RestartSec=2`, `TimeoutStopSec=40`); a user unit cannot bind 443
 (no change was made, so the relay ran on port 443, not 7443). Host B (no Go toolchain): a shipper. The unit was removed afterwards.
 
 **What it asserted and observed (verified, each matched the guide).** Enrolment by the guide's ssh pipe, by token on stdin, by hand with a pin, and from host B through the Mac; `topics`; a 1,000-record append (0.475 s); `stat` refused 403 for a principal without a read grant; `streams`; `stat` five lines (54.7 bytes a record, consistent with the sizing rule); `read -limit`, `read -json`; an append to an ungranted topic
@@ -387,7 +387,7 @@ T5, F6 (applied), real-hosts F2 to F4 and the harness findings L3b-1 to L3b-8 ha
 
 ## Where the sources disagree
 
-- The 21 pairs of the harness review: the brief says "1 unrunnable and rewritten"; the report counts 1 not attributable among the 21 and the unrunnable M07a outside it (above).
+- The 21 pairs of the harness review: the audit session's note says "1 unrunnable and rewritten"; the report counts 1 not attributable among the 21 and the unrunnable M07a outside it (above).
 - The ledger heading says "Wave 5 (W7 ...)" for held items of W5, W6 and W7; this record's ids are the ledger's.
 - The harness review and the real-hosts run examined `0b6bb78`, the topology run `d860934`, the network run `5f9a192`: three trees. They differ only in test files and documents (**verified here**: `git diff --stat 0b6bb78 5f9a192` lists test files, `docs/userguide.md` and the ledger, and no production file), and all three contain `a8acf15` (the `takeBack` Warn) and `0b6bb78` (`go mod verify`), which are older than the first of them.
 - The ledger's W5-T1 gives "1,987 of 2,262 shipper-kill attempts"; the topology report has the same figures, and its 275 shipper kills are a different run.
