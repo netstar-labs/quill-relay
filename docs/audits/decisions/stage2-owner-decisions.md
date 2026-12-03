@@ -2250,3 +2250,67 @@ A4-7 (whether to rewrite the four attribution commits before a public flip; see 
 - **Not run (by me, or by anyone in the wave).** Every "Fix written out" above; the full 2 minute and 30 second bounds of L2-52; a real `keys.Keys` store with `enrol revoke` against a built binary for L2-52; an access-file reload for L2-52; a Linux run of anything in these entries; `TestConsumerLease` for 200 runs under `-race` with an own-connection fix (L2-75); the TTL test half of L2-75.
 - **Not in this ledger.** The 68 items fixed (67 FIXED-VERIFIED, 1 FIXED-UNPROVEN), the 2 refuted items, the 3 prior items (L2-53, L2-64, L2-71), the 11 open test gaps and the measurements: they are in the pass record; the 11 gaps and L2F-1 to L2F-8 are in the table above (L2F-2 as a fixed row). *Added 2026-11-28: ten of the 11 gaps have landed, L2-58 in part, and L2-90 to L2-92 and L2-93 are new ids; the record's section 18 holds the table.*
 - **Open after this wave.** The 5 entries above, L1's six (which await the owner's answer), and waves 1 to 3 as their own sections say (A4-7 applied in part; A5-12 and A5-26 open). *Added 2026-11-28: the 11 entries of wave 4 are answered and applied or closed as their lines say; open now: L2-93, A5-12 and A5-26, with the test gaps and fuzz candidates listed in the table above.* *Added 2026-11-30: open now for the owner: A5-12, for two parts (the list above); L2-93 and A5-26 were applied, and every test gap and fuzz candidate of the table above has landed, been closed or been decided.* *Added 2026-12-02: none is open for the owner; A5-12 was decided later on 2026-11-30 (no elapsed-time Warn, no count of clients behind).*
+
+---
+
+## Wave 5 (W7: the diff-scoped A1 read and the A7 gap audit), held items, 2026-12-03
+
+Written after the release of `v0.2.0` (tag on `501588f`), from the scratch reports of the W7 lenses (A1d code, A1d docs, A7 gap audit) and the skeptic verdicts for each item. Each item was read by a REFUTE skeptic that tried to refute it and could not (the verdicts are in the scratch tree, which is not committed). **Nothing below is applied.** Each needs the owner because it changes a status code, a wire behaviour, log or error text that `hack/skew.sh` compares or tests pin, an exported field's meaning, or the text of a numbered decision. Any code change here ships in a `v0.2.1` or later: the tag `v0.2.0` is immutable.
+
+| Id | Title | Severity | Recommended |
+|---|---|---|---|
+| A1d-S2 | A timeout waiting for the bindings lock answers `/v1/enrol` and `/v1/keys/rotate` with 500 `storage` | low | yes: 503 `busy` with `Retry-After` |
+| A1d-S3 | The wire `stat`, `head`, `consumers` and `offset` routes wait through a stalled disk and hold their request slot | low | yes in two parts: release the slot when the client is gone; bound the wait and answer 503 `busy` |
+| A1d-C1 (count) | A range the relay lacks after a restore is not counted in `Stat.Gaps` | low | no count; keep decision 93 as it is; the Warn is applied separately |
+| A1d-C2 (message) | `append` says "N of M records are stored" after a lost answer and a later refusal | low | yes: keep the hedge when the producer holds records sent but not acknowledged |
+| A7-B2 | Four strings that earlier records call wrong are still in the tree | low | reword (1), (2), (4) together with the allow-list and the tests, in one change; give (3) a message |
+| A7-O8 (code) | A producer facing a relay with a different key retries with no message that names the pin | medium (doc part applied) | optional: surface the pin mismatch in the producer's final error |
+| A7-O2 (code) | `quill-relayd` has no `version` verb | low-medium (doc part applied) | no: the `serving` line carries `version=`, now documented |
+
+### A1d-S2 A timeout waiting for the bindings lock answers enrolment and rotation with 500 `storage`
+
+- **Claim.** `Store.change` gives up after `lockWait` (5 s) with an error wrapping `keys.ErrUnavailable` (`internal/keys/store.go:353-359`). `handleEnrol` and `handleRotate` map only `ErrRefused` (and `ErrFull` on rotate); anything else becomes `errStorage`, which `classify` answers as 500 `storage` (`server/http.go:323-326`). The same condition on every other route is 503 `busy` (`http.go:420-424`).
+- **Grounds.** Verified by a skeptic (reading and a scratch test): holding the flock on the bindings lock file makes both routes answer 500 `storage` after 5 s with no `Retry-After`; after release the same token enrols (200), so the token was never touched. The client keeps its key file and returns `ErrEnrolUnknown` ("the token may be spent"), where a 503 `busy` with `Retry-After` is the case it treats as "not processed". Correction to the lens: `enrol list` is lock-free and cannot be the holder; the triggers are a stalled disk during the relay's own change, or a stopped `enrol issue`, `bind` or `revoke`.
+- **Disposition.** Held: a status code and a header change on two routes (decision 66 and the 503 row say unavailable bindings are 503 and never a fatal-looking code).
+- **Recommended answer.** Yes. Map `errors.Is(err, keys.ErrUnavailable)` in both handlers to 503 `busy` with `Retry-After`, as the authenticate path does; add a test per route; one row in the changes table of `docs/protocol.md`. Confidence: high. Runner-up: leave it, because nothing is lost (the same token works on retry) and the message already says "may".
+- **Owner's answer.** Open.
+
+### A1d-S3 The wire `stat`, `head`, `consumers` and `offset` routes wait through a stalled disk
+
+- **Claim.** A5-26 made `Server.Stat` and the dump answer within 250 ms of a stall. The HTTP routes call `log.Stat()`, `Consumers` and `OffsetForTime` directly, with no context, deadline or probe (`server/read.go`, `server/lease.go`). Quill's `Log.Stat` and its read view take the log's lock, which the flusher holds across a stalled fsync, so each of these routes waits for the disk.
+- **Grounds.** Verified by reading, in the relay and in quill v0.2.1 (no reproduction). Worse than the lens said: the request slot is released only when the handler returns, not at the write timeout (`http.go:668-670`; `WriteTimeout` does not interrupt a handler blocked on a mutex), so each timed-out poll keeps one of the principal's 8 slots (256 for the process) until the disk answers; a client timeout does not free it. An append in progress holds the topic's own mutex across its wait, so `c.log()` also blocks every route of that topic.
+- **Disposition.** Held: either part is a route behaviour change (a bounded wait answering 503 `busy`). Nothing in the documents promises the wire `stat` answers during a stall (`docs/protocol.md` stat row, `scope.md` G9), and the SIGUSR1 dump is the documented stall tool, so this is a gap and not a contradiction.
+- **Recommended answer.** Yes, in two steps: (1) make the four handlers watch `r.Context()` so that a gone client frees its slot (partial: the handler is still inside quill's lock, so it needs a goroutine like `topicstat`'s probe); (2) answer 503 `busy` after a bound, as `Server.Stat` does, and say so in the user guide's stall paragraph. Confidence: medium. Runner-up: document only (the dump is the tool; the guide says so at the stall paragraph) and leave the routes.
+- **Owner's answer.** Open.
+
+### A1d-C1 (count) A range the relay lacks after a restore is not counted in `Stat.Gaps`
+
+- **Claim.** When a relay restored from a backup has a mark below what the edge has since deleted, `Shipper.takeBack` clamps the resend to the edge's first record. The records between the relay's mark and that record are lost, and the relay records the gap, but the shipper's `Stat.Gaps` stays 0 and the progress line's `gaps=` reads 0 (probe: 950 records lost, `Gaps:0`).
+- **Grounds.** Reproduced by a skeptic. The code is the written design: a batch that begins above `contiguous` "had records deleted by the edge before it", and decision 93 and `docs/userguide.md` line 312 say a gap over what the edge deleted stays an Info line. The `Stat.Gaps` doc comment, read literally, says the opposite (it counts runs the relay recorded a gap over after this shipper shipped them), so the documents disagree with each other.
+- **Disposition.** Counting in `Gaps` changes an exported field's meaning and the `gaps=` output and contradicts decision 93's wording, so it is held. The two parts that are not held are applied: a Warn from `takeBack` naming the lost range, and the `Stat.Gaps` doc comment corrected to what is counted today (see the commit that follows this entry).
+- **Recommended answer.** No count: keep decision 93 as written. Confidence: medium-high. Runner-up: count it and amend decision 93 and the guide, so that `gaps=` is the total the operator sees.
+- **Owner's answer.** Open.
+
+### A1d-C2 (message) `append` states a count that can be lower than the stored count
+
+- **Claim.** After a request is stored but its answer is lost (a timeout), and the retry is refused for good (a 401 or 403 after a revocation), `Acked()` is below the stored count and `quill-relay append` prints, unhedged, "N of M records are stored ... the rest were refused" (`cmd/quill-relay/main.go:415-419`).
+- **Grounds.** Reproduced by a skeptic in a scratch copy (a real relay behind a wrapper: request 1 stored, answer withheld to the timeout, request 2 answered 403: `Sync` returned 403 with `Acked()=0`, the relay held request 1). The `Producer.Acked` doc comment overpromised in its second sentence; that comment is corrected in `12ecafc` (comment only). The CLI message is not changed: its wording was owner-approved in A1-39.
+- **Recommended answer.** Yes: keep the hedged branch ("at least N of M records are stored") when the producer still holds records that were sent at least once and not acknowledged. Re-running the file after this case duplicates records and loses none. Confidence: high.
+- **Owner's answer.** Open.
+
+### A7-B2 Four strings that earlier records call wrong
+
+- **Claim.** (1) `client/producer.go:537` says "records it acknowledged earlier are missing" for a gap that may be a forgotten stream; (2) `ship/ship.go:223` says "the relay holds less than this shipper shipped", same cause; (3) `internal/wire/append.go:76` says "stream sequences 0 + N records pass the largest sequence" for `first = 0`, which does not pass it; (4) `server/server.go:303` calls the compared write timeout "running" although it can be the lowered stored value.
+- **Grounds.** Verified by the lens against the four lines; prior-listed without an id in the passes (L1-22, L1-31, L1-32, L1-41). The strings are log and error forms that `hack/skew.sh` compares and tests pin (`ship/running_restore_test.go`); decision 93 words the same sentence.
+- **Recommended answer.** Reword (1) and (2) to "may be missing: the relay lost them or forgot the stream", give (3) "stream sequences start at 1", say "in force" in (4), in one commit that changes the allow-list, the tests and decision 93's wording together. Confidence: medium (the reader harm is an on-call starting a data-loss investigation after a `stream_ttl` expiry). Runner-up: leave them, as the earlier records did.
+- **Owner's answer.** Open.
+
+### A7-O8 and A7-O2, the optional code parts
+
+- **A7-O8.** The runbook for a lost or compromised relay key is written (user guide, "If the relay's key is lost or compromised"). Open: the producer's final error could name the pin mismatch (today `quill-relay append` retries with no output until interrupted, then says "may or may not be stored: context canceled"; `stat` says "the relay's key is not pinned: it showed <pin>"). Recommended: yes, a one-line addition to the Producer's error when the last attempt failed on the pin; it is CLI output, so it is the owner's.
+- **A7-O2.** The `quill-relayd` version is on the `serving` line (`version=`), now documented. Open: a `quill-relayd version` verb. Recommended: no.
+- **Owner's answer.** Open.
+
+### Not attacked, not run
+
+Skeptic checks of the V-series test gaps by mutation (V1 to V8 and V10) were not run when this section was written. The cloud-side checks are CI's: `govulncheck` ran green in CI at the tag and was not run locally. The SBOM contents were not read. The Linux binaries of the archives were not run in a container.
