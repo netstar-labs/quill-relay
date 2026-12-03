@@ -1348,3 +1348,69 @@ func TestInitEnrolsKeysBeforeTheRelaysFirstStart(t *testing.T) {
 		t.Errorf("list -init: exit %d, want usage", exit)
 	}
 }
+
+// `append` reads lines as bufio.ScanLines does (docs/userguide.md, "Sending records"): a
+// trailing carriage return is removed from each line, and a blank line is stored as an empty
+// record. "a\r\n\r\nb" is three records, a, an empty one, and b.
+func TestAppendStoresABlankLineAsAnEmptyRecordAndDropsTheCarriageReturns(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelay(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	if out := ok(t, "a\r\n\r\nb", "append", "-identity", identity, "-topic", "events"); !strings.HasPrefix(out, "3 records appended on stream ") {
+		t.Fatalf("append said %q, want 3 records: a, an empty one, b", out)
+	}
+	lines := strings.Split(ok(t, "", "read", "-identity", identity, "-topic", "events", "-json"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("read printed %d records, want 3:\n%q", len(lines), lines)
+	}
+	for i, want := range []string{"a", "", "b"} {
+		var rec struct {
+			Payload string `json:"payload"`
+			Len     *int   `json:"len"`
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &rec); err != nil {
+			t.Fatalf("record %d is not JSON: %v: %s", i+1, err, lines[i])
+		}
+		if rec.Payload != want || rec.Len == nil || *rec.Len != len(want) {
+			t.Errorf("record %d is %s, want the payload %q of length %d", i+1, lines[i], want, len(want))
+		}
+	}
+}
+
+// A token issued without -ttl is good for an hour after it is issued: the user guide says "good
+// once and for an hour", and SECURITY.md "expires (one hour by default)". Every other test of
+// the command names its own -ttl or redeems the token at once, so the default is read here from
+// the listing, which prints when the token was issued and when it expires.
+func TestATokenIssuedWithoutATTLExpiresAnHourAfterIssue(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	relayKey := filepath.Join(dir, "relay.key")
+	ok(t, "", "keygen", "-out", relayKey)
+	ok(t, "", "enrol", "issue", "-init", "-root", root, "-key", relayKey, "-addr", "relay.example:1", "-principal", "edge-01", "-by", "tester")
+	listing := ok(t, "", "enrol", "list", "-root", root)
+	// token for edge-01 issued 2026-12-03T10:00:00Z by "tester", expires 2026-12-03T11:00:00Z
+	fields := strings.Fields(listing)
+	if len(fields) != 9 || fields[0] != "token" || fields[3] != "issued" || fields[7] != "expires" {
+		t.Fatalf("the listing is not one token's line:\n%s", listing)
+	}
+	issued, err := time.Parse(time.RFC3339, fields[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires, err := time.Parse(time.RFC3339, fields[8])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The expiry is the issue time plus the ttl, in whole seconds rounded up, so it is an hour
+	// to an hour and a second after the issue time as the listing prints it.
+	if got := expires.Sub(issued); got < time.Hour || got > time.Hour+time.Second {
+		t.Fatalf("a token issued without -ttl lives %v, the documents say one hour:\n%s", got, listing)
+	}
+}

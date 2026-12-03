@@ -431,7 +431,10 @@ func TestTheRotationRateLimit(t *testing.T) {
 		}
 		granted++
 	}
-	if granted != rotationsPerMinute {
+	// The figure is the document's, 6 a minute (docs/design/scope.md G9: "the seventh is 429"),
+	// not the constant's: the loop above stops at the first refusal, so a constant of 60 would
+	// pass a comparison with itself.
+	if granted != 6 {
 		t.Fatalf("%d rotations were granted in a minute, then %d %s", granted, status, answer)
 	}
 	// The clock stands 20 seconds into its minute.

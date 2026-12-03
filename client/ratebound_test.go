@@ -73,6 +73,32 @@ func TestARelayChangingItsNextKeyWithEveryAnswerCausesOneSavePerInterval(t *test
 	}
 }
 
+// The spacing of saves is five seconds: the document says "at least five seconds apart"
+// (docs/protocol.md, "Keys"), and a test that clears retryAt by hand proves only that there
+// is a spacing. A save sets retryAt that far ahead, read here from the identity itself, so
+// no clock is needed: the test takes a fraction of a second, and a spacing under four
+// seconds, or over five, is not the document's.
+func TestASaveOfPinsHoldsTheNextOffForFiveSeconds(t *testing.T) {
+	dir := t.TempDir()
+	path, _ := testRelay.Client(dir, "https://relay.example:1")
+	f, _ := keys.Load(path)
+	id, err := newIdentity(f, path, slog.New(&logged{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := keystest.NewRelay(t.TempDir())
+	id.learn(answered(200, testRelay, next.Pin.String()))
+	if id.unsaved.Load() {
+		t.Fatal("the first change of pins was not saved")
+	}
+	id.mu.Lock()
+	wait := time.Until(id.retryAt)
+	id.mu.Unlock()
+	if wait <= 4*time.Second || wait > 5*time.Second {
+		t.Fatalf("the next save is held off for %v after a save, want 5 s (the document: at least five seconds apart)", wait)
+	}
+}
+
 // An acknowledgement with a gap is reported at Error, and counted every time;
 // the log line is let through once a minute, for a relay that says it with every
 // acknowledgement must not set the size of the client's log.

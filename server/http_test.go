@@ -710,6 +710,19 @@ func TestAResponseThatIsLateIsCutOff(t *testing.T) {
 	}
 }
 
+// The drain period is 30 seconds when the configuration names none: the user guide says "a
+// request still in flight after 30 seconds is cut" (docs/userguide.md). The test that holds a
+// request through Close passes with any default over 100 ms, so the figure is read here.
+func TestTheDrainPeriodDefaultIsThirtySeconds(t *testing.T) {
+	cfg := testConfig(t)
+	if err := cfg.withDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if want := 30 * time.Second; cfg.drain != want {
+		t.Fatalf("the default drain is %v, the user guide says %v", cfg.drain, want)
+	}
+}
+
 // Close lets a request in flight finish, within the drain period, and Serve
 // then returns.
 func TestCloseDrainsRequestsInFlight(t *testing.T) {

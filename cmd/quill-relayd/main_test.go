@@ -589,3 +589,17 @@ func TestTheReloadedLineIsWrittenWhileATopicIsStuck(t *testing.T) {
 	d.signals <- syscall.SIGHUP
 	d.wait("reloaded complete=true topics=1 ")
 }
+
+// The daemon's two waits at a stop and a reload are the user guide's figures: a stop "waits at
+// most 2 seconds for the queued lines" to be written, and a reload counts the topics served
+// within two seconds or says topics=unknown (docs/userguide.md). The tests that exercise them
+// replace both, so the defaults are read here.
+func TestTheStopAndTheReloadWaitTwoSeconds(t *testing.T) {
+	flush, stat := flushLogWait, statBound
+	if want := 2 * time.Second; flush != want {
+		t.Errorf("a stop waits %v for the queued log lines, the user guide says %v", flush, want)
+	}
+	if want := 2 * time.Second; stat != want {
+		t.Errorf("a reload waits %v for the topics' count, the user guide says %v", stat, want)
+	}
+}
