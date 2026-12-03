@@ -1,0 +1,181 @@
+# quill-relay v0.2.0: release notes and record
+
+Prepared 2026-12-02 for the tag `v0.2.0` (annotated, on `49e34a5`), following the release procedure of the house handbook's L4 prompt as far as
+it can be followed without a remote. **Status: draft.** Sections 8 to 10 say what has and has not been run. This file, `LICENSE`,
+`THIRD-PARTY-NOTICES`, `SECURITY.md` and `CONTRIBUTING.md` were committed after the tag, which matters for the build (section 9).
+
+Labels: **verified** (a command run in this session, named), **reported** (a record in this repository says so; the record is named),
+**inferred** (constructed; the basis is given).
+
+## 1. What this release is
+
+quill-relay is a network overlay for [quill](https://github.com/netstar-labs/quill): remote fan-in of records from many producers into quill
+logs on one host, and remote reading of those logs, with named consumers, by processes on other hosts. This is the first release meant for
+publication. The tags `v0.1.0` to `v0.1.5` (2026-11-15 and 2026-11-16) were never published; v0.2.0 is `v0.1.5` plus 237 commits, the stage 2
+pre-release audit. These notes cover every change since `v0.1.0` that a user or operator can see, as the audit prompt asks, and mark which
+came after `v0.1.5`.
+
+## 2. Version
+
+**Minor, `v0.2.0`**, under the v0 policy: tags stay on `v0`, and a minor bump carries everything but fixes, breaking changes included.
+
+- **Exported API: no removal, no signature change** (verified: `go doc -all` of `client`, `server`, `ship` and `envelope` at `v0.1.0` and at
+  `v0.1.5` against HEAD, declarations compared by name and signature; nothing removed or changed; additions only, listed in section 4).
+  This compares declarations, not behaviour; behaviour changes are in section 3.
+- **Wire version 1 and envelope version 1 are unchanged** (reported: `docs/protocol.md`, changes table). **Checkpoint version 2** is new (after
+  `v0.1.5`) and is the one change to stored bytes; a relay reads version 1 files.
+- **Quill:** `github.com/netstar-labs/quill v0.2.1`, as at `v0.1.0` (reported: `docs/audits/reference/format-compatibility.md`, section 1).
+
+## 3. Changes that need an operator's attention (the migration steps)
+
+1. **Run `quill-relayd -check` on the existing configuration with the new binary before restarting.** These are refused now, at start and under
+   `-check`, and an older relay accepted them: a `listen` that is not `host:port` (`0da7dd2`); a `limits.wait` that is not shorter
+   than `limits.write_timeout` (`fb2cd44`); a `checkpoint_interval` under 1 ms (`df0349e`); a negative `key_grace` (`85b63f2`).
+2. **Defaults moved** (verified: `server.Default*` at `v0.1.0` against HEAD): `limits.concurrent` 64 to 256 (`d36ae5f`); `limits.records`
+   1,048,576 to 65,536 (`bfbb470`; a request with more records than the limit is 413 `too_large`, so a sender that batched above 65,536
+   needs the limit raised). New limits: `limits.slot_wait` 250 ms (`f070f3e`), `limits.leases` 1,024 (`cb47ce5`),
+   `limits.consumers_per_principal` 256 (`12a063f`).
+3. **Deleting a protected consumer needs the `protect` grant** as well as `consume`; without it the answer is 403 `forbidden` (`e53e728`).
+4. **Key rotation and enrolment are stricter** (`7ac3643`, `a682703`, `6a24ac0`, `193815f`): a rotation from a key that is retiring or retired is
+   refused; a rotation token belongs to the key that asked; a rotation secret is refused while the key it would retire is in its grace; an
+   enrolment token's `addr` may name a bracketed host only if it is an IPv6 address. **Do not leave a rotation secret in flight during an
+   upgrade** (reported: A6-17, `docs/audits/reference/format-compatibility.md`, section 7).
+5. **Going back to an older relay** does not read the version 2 checkpoint: the topic is rebuilt from the whole log, which takes longer, a
+   stream whose records retention deleted is forgotten, and a reset that no record has yet followed is undone (reported: `docs/userguide.md`,
+   "A relay reads the checkpoints of the earlier relay versions").
+6. **The `quill-relay` command** changed in ways a script can see: `append` ends on the first SIGINT or SIGTERM and says how many records are
+   stored (`7c64885`, `6d1bc4f`); integer flags are read in base 10 only (`a0048b0`); a refused flag or value is named and the usage line follows
+   (`beb8cba`); `commit` refuses `-next` given with `-time` (`c48e959`); `enrol issue|bind|list|revoke` refuse a `-root` that has no `.relay`
+   (`faceea2`), and `issue` and `bind` a principal name of 64 hex digits (`82e62d4`); text a relay supplies is printed with control and
+   non-drawing characters escaped (`9526a11`, `0f247fc`, `479ad57`).
+7. **The Go client** sends `limit` 262,144 when its caller names none and refuses an answer of more records than it asked for (`8cc2209`); it
+   halves the next batch after a request times out (`cae4a81`).
+
+**Client and relay across versions** (reported: `docs/audits/reference/format-compatibility.md`, section 1, the skew pass A6): no stored or wire
+format was found that one version writes and the other reads wrongly and silently, across the client-by-relay matrix, upgrade and downgrade over
+one root, and kill and restart under the other version. That pass compared `v0.1.0` with a tree after `v0.1.5`; the harness was repaired and
+run again (**verified**: `hack/skew.sh v0.1.5 HEAD`, 21 experiments, no divergence beyond the allow-list, Linux, at `43cca7f`; the Go files
+changed since are two string literals, `efae2c5`). It was not run against the `v0.2.0` tag itself, and `v0.1.0` against `v0.2.0` was not run.
+
+## 4. Additions
+
+- **Visibility of a degraded relay**, so that an operator can tell: `GET …/stat`, `quill-relay stat` and the `SIGUSR1` dump gain optional
+  members, each omitted when false or zero, so a client that does not know them ignores them: a stalled flush or a full disk
+  (`a57df31`), a topic's checkpoint that cannot be written and its age (`0ae4fd8`), streams forgotten and when (`eae7a09`), gaps recorded
+  (`b0e8cf7`), holes met by a read (`cf5cae1`), reopens of a failed log (`d7a42b0`), stale consumers and dropped segments (`dab3231`), what the
+  last reload did to each part (`55e258b`). The Go `Stat` and the dump also show requests in flight, the oldest flush wait and a log that could not be
+  read (`decd27c`). The Go API gains the matching `Stat`
+  fields, `Producer.Acked`, `server.ReloadStat`, `Server.Reloads`, `Server.NoteReload` and `Keys.Bindings` (verified: the API comparison above).
+- **Log lines**: a refusal names its source address and the bound it hit (`5d9282c`, `7d13066`); a connection closed by a limit is logged
+  (`cf7bbc5`); the first use of a retiring key (`2f78eaa`); a drain that expired and how many requests it cut (`e19e767`); a reload that moves
+  to a key not announced as `next_key` (`3a26e93`); every restart-only setting a reload finds changed (`49e34e1`). All are under a budget of one
+  line a minute for each kind.
+- **`quill-relay enrol bind` and `issue` take `-init`**, to enrol keys before the relay's first start (`92c82d7`).
+- **`quill-ship` has a version, a `version` verb and a version on its first run line** (`cc22349`).
+- **Limits**: `limits.slot_wait` (a request that finds the relay full waits up to 250 ms for a place, `f070f3e`), `limits.leases`,
+  `limits.consumers_per_principal`.
+- **The Go client logs and counts a gap** an acknowledgement reports (`c5b765f`).
+- **`hack/skew.sh`**: a cross-version check between two refs (`b703eef`).
+
+## 5. Fixes
+
+Grouped by what they touch; each commit's message names the finding (F, R, S, H, E, A1 to A6, L1, L2) and the ledger
+`docs/audits/decisions/stage2-owner-decisions.md` has its entry and the owner's answer. 129 `fix` commits since `v0.1.0`; the list is the
+ones a user or operator could meet.
+
+- **Producer and client**: a producer woken from a backoff when the client closes (`4e573bb`, `bd7a77f`); a timed-out request sent again at
+  once and halved (`e0be34b`, `15a6fc2`); an acknowledgement that reaches the request's count only by wrapping is refused (`9ce382b`); a lease
+  length from the relay is bounded and renewed no oftener than every 100 ms (`b70f8b6`); a read that goes back for ever stops with an error
+  (`ff82cf1`); a lease renewal has its own connection, so a timed-out one cannot close a read's (`5b29fb4`); an enrolment that fails inside the
+  handshake leaves the token good and removes the key file (`1374738`); a `503 busy` during enrolment says the token is unspent (`1b6b334`);
+  commits on a consumer are taken one at a time (`9244b51`); a symlinked key file keeps its link when rotated (`a8eecf7`).
+- **Shipper (`quill-ship`)**: a relay restored from a backup gets back what the edge still holds (`dd141e1`, `3dfa15d`); a consumer ahead of
+  the edge log can be recovered with `reset` (`e820cec`); an idle shipper writes its progress line (`299fcd0`); a failure to read the log's head at
+  start ends `Run` (`6ac57e6`); an edge that deletes past an acknowledged batch is a gap, not a stuck shipper (`0878dcd`, `fcc309a`).
+- **Relay server**: a checkpoint ahead of the log is removed durably before the log serves (`6f5ba45`); the stream table ages by the steady
+  clock (`b3e2ab5`); a failed or closed log is 503 or 416, not an empty 200 (`3eb07f9`); a log that quill failed while idle is taken out of
+  service (`d37605f`); a body cut by the read timeout is 408 `request_timeout` and retried (`d056405`); a stalled log sink stops one request and
+  not the topic (`aecf604`); strangers at `/v1/enrol` no longer share one request bucket (`840717e`); a relay-wide cap on leases, since each holds a
+  descriptor (`cb47ce5`); a `Serve` after `Close` returns nil (`76dec3d`).
+- **Keys and enrolment**: a bindings file that was loaded and is now gone is 503, not 401 (`eac9cd3`); a binding or pin that is the zero key is
+  refused, found by fuzzing (`1e42dc2`, `f365685`); a key file is made under a temporary name and linked into place (`e8b8c31`); a wait for the
+  bindings lock is bounded (`391079b`); a FIFO named as a key, bindings, access or configuration file is refused, not waited on (`1ffa28f`,
+  `29f4a2f`, `166ba7e`); revoking a retired middle key revokes the key it was rotated to (`1a3ac7a`).
+- **Daemon**: a stop is acted on while logs open or a reload runs (`5f59a3b`); queued log records are written before exit (`0e3cda9`); the relay's
+  own log has a non-blocking queue that keeps Warn and Error and evicts Info first (`e0f308c`, `ee36d34`).
+- **Hostile input**: error bodies cut on a rune boundary and bounded (`9a64fb7`, `8412a61`); a stranger's certificate text cut at 1 KiB in a log
+  line (`53632c7`); a `Retry-After` of any size or sign is read correctly (`5f00223`, `7081595`).
+- **Build**: the release build ignores the builder's Go environment (`d76daac`), requires an annotated `v0.y.z` tag (`89c5c2d`), and writes
+  archives with `archive/tar` and `compress/gzip`, so their bytes do not depend on the builder's tar (`b056458`).
+
+## 6. Performance
+
+Six changes, none a behaviour change: an append body held once and sized from its declared length (`552a99f`); a scan instead of a read in the
+start-up rebuild (`6c9d085`); the envelope buffer sized once per batch (`39707ed`); read answers grown by doubling (`e668467`); a principal's
+least recently used stream cached across calls (`50c3b0e`), and the checkpoint snapshot presized and sorted per principal, 4 to 6 times faster
+under the topic lock (`f0a50e4`, reported: the commit message). The wait-only call that would save about 10% of process CPU is not in this
+release: it waits on a quill release, and the request is filed with quill (issue 2 of `netstar-labs/quill`).
+
+## 7. Known and held
+
+- The owner decided, and nothing changes: A5-26's trade-offs (`Stat` is not exact under load); A4-7 (the four attribution commits stay as they
+  are); A5-12 (no elapsed-time Warn and no count of clients behind).
+- Still the owner's: the list of names the project never uses (the name screen has not been run with it).
+- Not run: the audit's waves W5 (live topology), W6 (gap audit) and W7 (diff-scoped A1, refreshed A4, release rehearsal, completeness critic),
+  because this repository has no record of them. `docs/design/audit-prompt.md`, sections 1 and 5, says what they cover.
+
+## 8. Pre-flight and verification
+
+| Gate | Result | Source |
+|---|---|---|
+| gofmt, vet, build, `go test -race`, staticcheck, deadcode, 29 fuzz targets at 20 s, `go mod tidy` | green, exit 0, on the tree of `efae2c5`, macOS | **verified** in this session (`hack/gate.sh`); the log is not in the repository |
+| `go test -race -count=3 ./...` | every package ok, macOS at `82ec74b`; Linux (Ubuntu 24.04, 2 vCPU, go1.27.4) at `43cca7f` | **verified**, logs read; `docs/audits/passes/test-benchmark-hardening.md`, section 21 |
+| `hack/skew.sh v0.1.5 HEAD` | 21 experiments, no divergence beyond the allow-list, Linux, `43cca7f` | **verified**, same section |
+| `go test ./cmd/... ./internal/config/` | ok, at the commit before this one, and at the commit that adds this file (section 10) | **verified** |
+| Documents against code | about 830 claims read by three skeptics; no wrong byte layout, status, code, header, member, limit or default | **reported**, same section; corrected in `efae2c5` |
+| govulncheck | **not run** here; CI runs it for every shipped target | unexecuted: `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` |
+| A1 diff-scoped (reading the non-test diff, each new test failing without its fix), A4 refreshed | **not run** | unexecuted |
+| Release rehearsal (section 9), build reproducibility at another path, smoke test on macOS and in a container without Go | **not run** | unexecuted |
+
+## 9. Build, tag and publish (not yet run)
+
+The build is `build/quill-relay` (no flag), which refuses a dirty tree and any `HEAD` that is not exactly an annotated `v0.y.z` tag, builds
+`quill-relayd`, `quill-ship` and `quill-relay` with `-trimpath`, the pinned toolchain from `go.mod` (`go1.27.4`) and the version stamped in, and
+writes four archives (linux and darwin, amd64 and arm64), `SHA256SUMS` and a CycloneDX SBOM into `build/install/` (reported: the script's header).
+**The tag `v0.2.0` is on `49e34a5`, and the files that make the archives complete (`LICENSE`, `THIRD-PARTY-NOTICES`, `SECURITY.md`) were added
+after it, so a release built from the tag today ships without them.** The tag has to be re-cut on the final commit (`git tag -d v0.2.0`, then
+`git tag -a v0.2.0 -m "…"` with the notes of sections 3 to 6 as the message, since the script takes the release notes from the tag).
+
+Commands for after that, none run:
+
+```
+GOWORK=off hack/gate.sh
+GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+build/quill-relay                                   # archives, SHA256SUMS, SBOM in build/install/
+git push origin main v0.2.0                         # after the repository exists
+gh release create v0.2.0 --latest --title "quill-relay v0.2.0" --notes-file <notes> build/install/*
+GOWORK=off go install github.com/netstar-labs/quill-relay/cmd/quill-relayd@v0.2.0     # from a clean environment
+```
+
+- **Container image:** none is shipped (there is no Dockerfile), so no digest.
+- **THIRD-PARTY-NOTICES shipped:** the Go runtime and standard library (BSD-3-Clause, the text of `GOROOT/LICENSE` of go1.27.4, **verified**
+  equal to the Go licence text in quill's notice) and quill (Apache-2.0, the licence in `LICENSE`). No other component: `go list -m all` lists
+  this module and quill only (**verified**).
+- **SBOM:** the script's own, two components, quill and the Go standard library.
+- **Rollback:** a bad release is withdrawn with `gh release delete v0.2.0` and a new patch release; a tag that was pushed is immutable (once the repository has the
+  `immutable-version-tags` ruleset that quill has), so the fix is `v0.2.1`, and a `retract v0.2.0` directive in the `go.mod` of the later release marks
+  `v0.2.0` bad for module users.
+
+## 10. Repository state for the public flip
+
+Verified in this session unless marked. The checklist is the L4 prompt's section 7; items 1 to 3 are done by the commit that adds this file.
+
+| Item | State |
+|---|---|
+| `LICENSE` (Apache-2.0, "NetSTAR Global, Inc.", 2026), `THIRD-PARTY-NOTICES`, `SECURITY.md`, `CONTRIBUTING.md` | added |
+| Dependency `netstar-labs/quill` is public | verified (`gh repo list`) |
+| Private-repository names | no `github.com/netstar-labs/<private>` URL in a tracked file, against the 100 non-public repositories of the organisation (verified); the owner's own list of names was not run. The word "handbook" is in `docs/design/build-prompt.md:6` and `docs/audits/passes/a1-round1/audit-findings.md:166` (the A4 pass ruled this refuted; the L4 prompt would scrub it): the owner's call |
+| Commit authorship | all 400 commits by the noreply identity (verified) |
+| Repository on GitHub | **does not exist** (`gh repo view netstar-labs/quill-relay` found nothing); the checkout has no remote |
+| Description, topics, homepage, default branch `main`, rulesets (`protect-main`, `immutable-version-tags`), `CODEOWNERS` owners that resolve, private vulnerability reporting enabled | not done; they need the repository. Proposed description: "A network overlay for quill: remote fan-in of records into quill logs on one host, and remote reading with named consumers. TLS 1.3, pinned keys, standard library and quill only." Topics: `go`, `golang`, plus the house family and role topics from the handbook's `topics.md`, not checked |
+| Issues and pull-request text scanned for private names | not applicable until the repository has any |
