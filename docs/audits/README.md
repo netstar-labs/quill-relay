@@ -21,7 +21,8 @@ reference/                   what the code and the other documents cite: benchma
                              what the tests cannot show, format compatibility (every artifact whose bytes outlive the process or
                              cross a version boundary, the skew experiments and the `hack/skew.sh` harness), the threat model
                              (assets, adversaries, trust boundaries with the line that enforces each, what each lens found clean),
-                             and linux-run/ (the load driver's source and the reconstructed fsync probe). The harness inventory joins them in a later wave
+                             and linux-run/ (the load driver's source and the reconstructed fsync probe). The harness inventory is section 13 of
+                             passes/test-benchmark-hardening.md
 passes/                      one record per audit pass, in the order below; the latest is test-benchmark-hardening.md (L2, wave W4
                              part 2: 89 items, 23 fix commits) after verification-optimization.md (L1, wave W4 part 1: 54 items,
                              23 fix commits) and silent-degradation.md (pass A5, wave W3:

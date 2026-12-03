@@ -10,7 +10,9 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
 > [docs/audits/decisions/](docs/audits/decisions/README.md)). What changed since `v0.1.0`, what has and has not been run, and the steps for
 > upgrading or going back are in [the release notes](docs/audits/release-v0.2.0.md). Licence: Apache-2.0 ([LICENSE](LICENSE), with
 > [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)); security reports: [SECURITY.md](SECURITY.md); contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
-> The benchmark figures are from the build machine; the first run on a relay's own host is recorded beside them as it is made (decision 82).
+> The benchmark figures are from the build machine;
+> the run on a relay's own host (two Linux hosts) is recorded beside them, in the Linux section of the
+> [benchmark baselines](docs/audits/reference/benchmark-baselines.md) (decision 82).
 
 ```
    producer ── client.Producer ──┐                                    ┌── client.Reader / Consumer ── consumer
@@ -26,6 +28,17 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
                                  │  quill.OpenReader + envelope.Decode
                     a process on the relay host
 ```
+
+## Release archives
+
+A release archive holds the three commands (`quill-relayd`, `quill-ship`, `quill-relay`), this README, `LICENSE`,
+`SECURITY.md` and `THIRD-PARTY-NOTICES`; it does not hold the documents. The links below are relative to a checkout:
+from an archive, read the documents in the repository at the same tag, at
+`https://github.com/netstar-labs/quill-relay/tree/<tag>/docs` (for example, `.../tree/v0.2.0/docs`). To verify a
+download, put it in one directory with the `SHA256SUMS` file of the same release and run
+`shasum -a 256 -c SHA256SUMS --ignore-missing`; it prints `OK` for each archive present. `quill-relay version` and
+`quill-ship version` print the release; `quill-relayd` has no `version` verb, its version is the `version=` attribute
+of the `serving` line it logs at start.
 
 ## Documents
 
