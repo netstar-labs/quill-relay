@@ -308,7 +308,7 @@ actionable in this stage.
   `audit-prompt.md:115` does, and the four commits were made while it applied.
 - **Arbiter.** None.
 - **Why not fixed.** Removing the attribution trailers rewrites tagged history and moves tags, which the rules forbid for this
-  stage; what governs old commits is an owner decision. Recommended answer (the owner's call): accept the history as it is,
+  stage; what governs old commits is an owner decision. Recommended answer (the owner's call; decided 2026-12-01: accept, no rewrite): accept the history as it is,
   or rewrite and re-tag in a fresh clone before the flip; either way, reconcile `build-prompt.md:30` with the convention in
   one sentence.
 
