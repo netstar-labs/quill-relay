@@ -285,6 +285,11 @@ acknowledged is sent again, and the relay skips what it already has.
 `quill-ship version` prints the release, and the first line `run` logs carries it as `version=`; an edge host
 that is not sure which shipper it runs can say so without a toolchain.
 
+`quill-ship run` does not wait for the log. If the directory is missing, or the writer has made it and not
+finished (`not a log: DIR has no quill.format`, or `has no quill.tail`), it logs `run failed` and exits with
+status 1. Run it under a supervisor that starts it again, as the relay is; a restart that finds the log whole
+goes on as usual.
+
 - **List `relay` in the edge writer's `ProtectedConsumers`**, so that the consumer exists, protected, before
   the shipper first runs. Otherwise retention may delete records before the first run.
 - **A relay outage longer than the edge's retention is safe**, as far as protection goes: retention by age
@@ -407,6 +412,12 @@ quill-relay tail -identity reader.key -topic events -consumer billing
 quill-relay consumers -identity reader.key -topic events
 quill-relay commit -identity reader.key -topic events -consumer billing -next 5000
 ```
+
+`tail -consumer` commits after each record it prints, and ends with status 1 when a commit fails (a stop
+or restart of the relay does that, 5 times in 5 on 2026-12-03); it does not take the consumer again. Run it again, or under
+a supervisor: it goes on from the committed offset, and the one record whose commit was lost is printed again
+(delivery is at least once). Each commit is a durable round trip, so over a slow link it moves records slowly
+(measured: about 12 a second at 68 ms, 2026-12-03); to read a backlog, `read` it and `commit -next` once.
 
 ```go
 // c is a *client.Client, ctx the caller's context, and handle yours.

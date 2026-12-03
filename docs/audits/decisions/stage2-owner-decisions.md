@@ -2266,6 +2266,8 @@ Written after the release of `v0.2.0` (tag on `501588f`), from the scratch repor
 | A7-B2 | Four strings that earlier records call wrong are still in the tree | low | reword (1), (2), (4) together with the allow-list and the tests, in one change; give (3) a message |
 | A7-O8 (code) | A producer facing a relay with a different key retries with no message that names the pin | medium (doc part applied) | optional: surface the pin mismatch in the producer's final error |
 | A7-O2 (code) | `quill-relayd` has no `version` verb | low-medium (doc part applied) | no: the `serving` line carries `version=`, now documented |
+| W5-S1 | `quill-ship run` exits 1 when the edge log is missing or half made | low | optional: retry `ErrNoLog` with one Warn; the document sentence is applied |
+| W5-F1 | `tail -consumer` ends when the relay restarts | low | no code change; documented |
 
 ### A1d-S2 A timeout waiting for the bindings lock answers enrolment and rotation with 500 `storage`
 
@@ -2309,6 +2311,12 @@ Written after the release of `v0.2.0` (tag on `501588f`), from the scratch repor
 
 - **A7-O8.** The runbook for a lost or compromised relay key is written (user guide, "If the relay's key is lost or compromised"). Open: the producer's final error could name the pin mismatch (today `quill-relay append` retries with no output until interrupted, then says "may or may not be stored: context canceled"; `stat` says "the relay's key is not pinned: it showed <pin>"). Recommended: yes, a one-line addition to the Producer's error when the last attempt failed on the pin; it is CLI output, so it is the owner's.
 - **A7-O2.** The `quill-relayd` version is on the `serving` line (`version=`), now documented. Open: a `quill-relayd version` verb. Recommended: no.
+- **Owner's answer.** Open.
+
+### W5-F1 and W5-S1 The two CLI behaviours the real-host run met: `quill-ship run` does not wait for the log, and `tail -consumer` ends when the relay restarts
+
+- **W5-S1 (shipper, verified by a scratch reproduction).** `quill-ship run` returns the error of `quill.OpenReader` and exits 1 with `run failed`, when the edge directory is missing (`not a log: DIR has no quill.format`) or the writer has made it and not written `quill.tail` yet (`has no quill.tail`, quill v0.2.1 `reader.go:151` and `:201`, both `ErrNoLog`). quill's own doc (`reader.go:126-128`) says a reader that arrives mid-creation retries; `ship/ship.go:160` does not, and `cmd/quill-ship/main.go:99-101` exits. A supervisor restart succeeds. Nothing documented this; the user guide now says so (this wave). **Unexplained:** the live tier's scenario 6 saw 41 such exits in one 45 s run, and the cause was not found (`live_test.go:366-381` waits for the log before it releases the shipper; scenario 6 wipes nothing; a bind-mount visibility race is inferred only). **Recommended:** retry `ErrNoLog` inside `ship.Open` or `quill-ship` for a few seconds with one Warn ("waiting for the edge log"): a behaviour change to a command's exit status, so the owner's. Confidence: medium. Runner-up: the document sentence alone (applied).
+- **W5-F1 (consumer, verified on host A, 5 of 5 stops).** `quill-relay tail -consumer NAME` (and `examples/consumer`) exit 1 when the relay is stopped, restarted or killed (`cmd/quill-relay/main.go`, the `tail` function returns the first `Commit` error); the consumer is not taken again, and a restart repeats exactly the one record whose commit was lost (4 of 4), none missing. The plain `tail`, `quill-ship` and `append` rode through the same events. Now documented (user guide, this wave). **Recommended:** leave the code: the CLI's contract is at-least-once and a supervisor restarts it; if the owner wants the CLI to survive a relay restart, take the consumer again inside the loop on a connection error. Also measured (F2): about 12 records a second at 68 ms RTT, one durable commit per record; a backlog is better read with `read` and one `commit -next` (the guide now says so).
 - **Owner's answer.** Open.
 
 ### Not attacked, not run
