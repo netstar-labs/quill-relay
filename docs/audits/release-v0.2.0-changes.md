@@ -1,6 +1,6 @@
 # What changed from v0.1.5 to v0.2.0
 
-A point-in-time overview, written on 2026-12-02 for the tag `v0.2.0` (on `501588f`, the commit that last changed `release-v0.2.0.md`; this file is inside the tag). It is not
+A point-in-time overview, written on 2026-12-02 for the tag `v0.2.0` (on `501588f`; this file has been corrected since, so the text in the tag differs). It is not
 `summary.md`, the audit's own one-page outcome that `docs/design/audit-prompt.md` asks for and that does not exist yet. The counts are
 from `git diff v0.1.5 v0.2.0` and `git log v0.1.5..v0.2.0`: **240 commits, 281 files, +42,986 / -1,350 lines.** The theme labels and the
 format-compatibility row come from commit subjects and the changes table of `docs/protocol.md`, not from a reading of every diff.
@@ -14,6 +14,7 @@ Files are classed by path: a `_test.go` file is a test, anything under `docs/aud
 | Go tests | 182 (mostly new) | +21,410 / -401 | Gap tests (client, server, ship, cmd), 29 fuzz targets at HEAD, hostile-peer and exit-status tests, a release-build test, shared helpers in `internal/keystest` |
 | Go code | 41 | +4,499 / -567 | Fixes from the audit, 5 perf changes, 3 features, 6 refactors |
 | Audit records | 34 | +12,396 / -148 | The owner-decisions ledger (68 entries, all answered), the pass records, benchmark baselines, the rejected-jitter patch kept as a reference |
+| Licence and policy files | 4 | +333 / -0 | `LICENSE`, `THIRD-PARTY-NOTICES`, `SECURITY.md`, `CONTRIBUTING.md` |
 | Hack tooling | 3 | +2,914 / -4 | `hack/skew.sh` (21 experiments, old against new), its `hack/skewprobe` helper, and the gate script |
 | Design documents | 6 | +585 / -64 | 35 rows of `docs/design/decisions.md` added or amended (among them 11, 14, 31, 39, 50, 51, 52, 87), `scope.md`, `architecture.md`, `review.md` |
 | User and protocol documents | 7 | +798 / -151 | `docs/protocol.md` and its changes table, the user guide, the regenerated `docs/reference.md` |

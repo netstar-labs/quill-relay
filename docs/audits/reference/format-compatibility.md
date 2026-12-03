@@ -557,6 +557,8 @@ changelog, and are not the relay's.
    key already in its grace period is redeemed by the new relay and binds a key with no expiry (A6-17, held). Avoid it by not
    rotating, or by letting an issued secret expire (5 minutes), across the upgrade; and revoke the retired key by its id, which
    reaches the chain (the reproducing skeptic's run).
+   *Update 2026-12-03:* A6-17 was applied in `6a24ac0` (`Redeem` refuses such a secret, 403 `enrol_refused`, and does not spend it), so the caution
+   no longer applies to a relay with that commit; the client rotates again from its present key.
 4. *Going back.* The checkpoint is read by an older relay as an unknown version: the topic is rebuilt from the whole log, marks and
    consumer offsets intact (skew-b E2, skew-c E12). The documented cost is a slower start and the loss of retention-deleted streams
    (a retry of their acknowledged records is stored again, `Accepted:5`, skew-a E6). **Not documented, open (A6-14):** a stream

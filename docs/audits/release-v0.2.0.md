@@ -1,7 +1,6 @@
 # quill-relay v0.2.0: release notes and record
 
-Prepared 2026-12-02 for the tag `v0.2.0` (annotated; it sits on the commit that last changed this file), following the release procedure of the house handbook's L4 prompt as far as
-it can be followed without a remote. **Status: ready for the owner's review, not published.** Sections 8 to 10 say what has and has not been run.
+Prepared 2026-12-02 for the tag `v0.2.0` (annotated, on `501588f`; this file has been corrected since, so the text in the tag differs), following the release procedure. **Status: published as v0.2.0 on 2026-12-03 (UTC), latest release, public repository.** Sections 8 to 10 say what has and has not been run.
 
 Labels: **verified** (a command run in this session, named), **reported** (a record in this repository says so; the record is named),
 **inferred** (constructed; the basis is given).
@@ -31,7 +30,7 @@ every new log line is budgeted), these notes are right and the tag, which is imm
 
 1. **Run `quill-relayd -check` on the existing configuration with the new binary before restarting.** It now refuses, at start, under `-check` and
    on a reload: a `listen` that is not `host:port` (`0da7dd2`†); a `limits.wait` that is not shorter than `limits.write_timeout` (`fb2cd44`†); a
-   `checkpoint_interval` under 1 ms (`df0349e`†); a negative `key_grace` (`85b63f2`). An older `-check` passed all four. An older start already refused a
+   `checkpoint_interval` under 1 ms (`df0349e`†); a negative `key_grace` (`85b63f2`). A v0.1.0 `-check` passed all four; a v0.1.5 one already refuses the negative `key_grace`. An older start (both versions) already refused a
    negative `key_grace` and a `listen` with no colon, but started on a `limits.wait` at or above `write_timeout`, on a `checkpoint_interval` under 1 ms,
    and on a `listen` with an empty port (`:` or `host:`), on a port the system chose (reported: `docs/userguide.md`, "Upgrading and going back").
 2. **Defaults moved** (verified: `server.Default*` at `v0.1.0` against HEAD): `limits.concurrent` 64 to 256 (`d36ae5f`); `limits.records`
@@ -42,8 +41,9 @@ every new log line is budgeted), these notes are right and the tag, which is imm
 3. **Deleting a protected or damaged consumer needs the `protect` grant** as well as `consume`; without it the answer is 403 `forbidden` (`e53e728`†).
 4. **Key rotation and enrolment are stricter** (`7ac3643`†, `a682703`†, `6a24ac0`†, `193815f`†): a rotation from a key that is retiring or retired is
    refused; a rotation token belongs to the key that asked; a rotation secret is refused while the key it would retire is in its grace; an
-   enrolment token's `addr` may name a bracketed host only if it is an IPv6 address. **Do not leave a rotation secret in flight during an
-   upgrade** (reported: A6-17, `docs/audits/reference/format-compatibility.md`, section 7).
+   enrolment token's `addr` may name a bracketed host only if it is an IPv6 address. A rotation secret that an older relay issued for a key already in its grace is now
+   refused, 403 `enrol_refused` and not spent, where v0.1.0 redeemed it and bound a key with no expiry (A6-17, `6a24ac0`†); the client rotates
+   again from its present key.
 5. **Going back to an older relay** does not read the version 2 checkpoint: the topic is rebuilt from the whole log, which takes longer, a
    stream whose records retention deleted is forgotten, and a reset that no record has yet followed is undone (reported: `docs/userguide.md`,
    "A relay reads the checkpoints of the earlier relay versions"). The records the sender then sends under the reset's numbering are acknowledged as
@@ -56,7 +56,7 @@ every new log line is budgeted), these notes are right and the tag, which is imm
    non-drawing characters escaped (`9526a11`†, `0f247fc`†, `479ad57`†).
 7. **The Go client** sends `limit` 262,144 when its caller names none and refuses an answer of more records than it asked for (`8cc2209`†); it
    halves the next batch after a request times out (`cae4a81`).
-8. **A read stops before the record that would take its answer past `limits.read_bytes`** (the first record is always returned; `b3e2ab5`†), so
+8. **A read stops before the record that would take its answer past `limits.read_bytes`** (the first record is always returned; `b3e2ab5`), so
    `Reader.Read(offset, limit)` can return fewer than `limit` records while more are stored: a short answer is not the end of the log.
 9. **A commit body that names both `next` and `time` with `next` 0 is 400 `malformed`** (`a1f20eb`†); it was a 200 time seek. The Go client's
    `Commit(0)` now sends `{"next":0}`.
@@ -88,14 +88,14 @@ changed since are two string literals, `efae2c5`†). It was not run against the
   consumers` prints them as `BEHIND-FIRST` and `STALE`. The Go `Stat` and the `SIGUSR1` dump also carry the gaps recorded (`b0e8cf7`†), what the last
   reload did to each part (`55e258b`†), requests in flight, the oldest flush wait and a log that could not be read (`decd27c`†).
   The Go API gains the matching `Stat` and `TopicStat` fields, `Producer.Acked` and `Producer.Gaps`, `ConsumerInfo.BehindFirst` and `.Stale`,
-  `StreamState.Resets`, `ship.Options.Rewind`, `server.Config.SlotWait`, `.Leases` and `.ConsumersPerPrincipal` with their `Default*` constants,
+  `StreamState.Resets`, `ship.Config.Rewind`, `server.Limits.SlotWait`, `.Leases` and `.ConsumersPerPrincipal` with their `server.Default*` constants,
   `server.KeysConfig.Check`, `server.ReloadStat`, `server.ReloadPart`, `Server.Reloads`, `Server.NoteReload` and `Keys.Bindings` (verified: the API
   comparison above).
 - **Log lines.** Under a budget of one line a minute for each kind: a refusal names its source address and the bound it hit (`5d9282c`†, `7d13066`†)
   and a connection closed by a limit is logged (`cf7bbc5`†). Not budgeted, since an operator action or a single event causes each: the first use of a
   retiring key, once for each key in the life of the process (`2f78eaa`†); a drain that expired and how many requests it cut (`e19e767`†); a reload
   that moves to a key not announced as `next_key` (`3a26e93`†), and the one that completes an announced change (`5d8b7ea`†); every restart-only
-  setting a reload finds changed (`49e34e1`†). The `serving` and `reloaded` lines carry `next_key=`, `bound_keys=` and `pending_tokens=`, and
+  setting a reload finds changed (`49e34e1`). The `serving` and `reloaded` lines carry `next_key=`, `bound_keys=` and `pending_tokens=`, and
   `reloaded topics=` counts the topics served after the reload (`5d8b7ea`†, `1961eba`†, `c2322a8`†); the `SIGUSR1` state is written at the lowest level
   the log keeps, so it shows at `log_level` warn and error (`402408f`†). The shipper logs a Warn at start when the relay's record at its mark is not
   available (`54c8518`†) and when it ships again from the relay's mark (`3dfa15d`†); a client logs a failed lease renewal at Warn once a minute
@@ -174,10 +174,12 @@ release: it waits on a quill release, and the request is filed with quill (issue
 The build is `build/quill-relay` (no flag), which refuses a dirty tree and any `HEAD` that is not exactly an annotated `v0.y.z` tag, builds
 `quill-relayd`, `quill-ship` and `quill-relay` with `-trimpath`, the pinned toolchain from `go.mod` (`go1.27.4`) and the version stamped in, and
 writes four archives (linux and darwin, amd64 and arm64), `SHA256SUMS` and a CycloneDX SBOM into `build/install/` (reported: the script's header).
-The tag `v0.2.0` is on the commit that adds the `LICENSE`, the notices, `SECURITY.md` and this file, so the archives carry them (section 8). The tag
-message is the short form of sections 3 to 6, since the script takes the release notes from the tag.
+The tag `v0.2.0` is on `501588f`, which recorded the rehearsal in this file; `49b7587` added the `LICENSE`, the notices and `SECURITY.md` before it, so the
+archives carry them (section 8). The tag message is the short form of sections 3 to 6, since the script takes the release notes from the tag. It says
+"237 commits" (it is 240), puts "gaps" and "last reload" in `GET stat`, says every new log line is budgeted, and says "leave no rotation secret in
+flight"; these notes are right and the tag, which is immutable, is not. The release body on GitHub was corrected to match these notes.
 
-Commands for the release itself (the first three are the rehearsal, already run in a scratch clone; the rest are not run):
+Commands for the release itself (all run on 2026-12-03 except the last, which was not: only `go list -m` through the proxy resolved the tag from a clean environment):
 
 ```
 GOWORK=off hack/gate.sh
@@ -193,20 +195,23 @@ GOWORK=off go install github.com/netstar-labs/quill-relay/cmd/quill-relayd@v0.2.
   equal to the Go licence text in quill's notice) and quill (Apache-2.0, the licence in `LICENSE`). No other component: `go list -m all` lists
   this module and quill only (**verified**).
 - **SBOM:** the script's own, two components, quill and the Go standard library.
-- **Rollback:** a bad release is withdrawn with `gh release delete v0.2.0` and a new patch release; a tag that was pushed is immutable (once the repository has the
-  `immutable-version-tags` ruleset that quill has), so the fix is `v0.2.1`, and a `retract v0.2.0` directive in the `go.mod` of the later release marks
+- **Rollback:** a bad release is withdrawn with `gh release delete v0.2.0` and a new patch release; a tag that was pushed is immutable (the repository has the
+  `immutable-version-tags` ruleset, verified; the release itself is not marked immutable), so the fix is `v0.2.1`, and a `retract v0.2.0` directive in the `go.mod` of the later release marks
   `v0.2.0` bad for module users.
 
-## 10. Repository state for the public flip
+## 10. Repository state at the public flip
 
-Verified in this session unless marked. The checklist is the L4 prompt's section 7; items 1 to 3 are done by the commit that adds this file.
+Verified with `gh` (read-only) on 2026-12-03 unless marked.
 
 | Item | State |
 |---|---|
-| `LICENSE` (Apache-2.0, "NetSTAR Global, Inc.", 2026), `THIRD-PARTY-NOTICES`, `SECURITY.md`, `CONTRIBUTING.md` | added |
-| Dependency `netstar-labs/quill` is public | verified (`gh repo list`) |
-| Private-repository names | no `github.com/netstar-labs/<private>` URL in a tracked file, against the 100 non-public repositories of the organisation (verified); the owner's own list of names was not run. The word "handbook" is in `docs/design/build-prompt.md:6` and `docs/audits/passes/a1-round1/audit-findings.md:166` (the A4 pass ruled this refuted; the L4 prompt would scrub it): the owner's call |
-| Commit authorship | all 402 commits by the noreply identity (verified) |
-| Repository on GitHub | **does not exist** (`gh repo view netstar-labs/quill-relay` found nothing); the checkout has no remote |
-| Description, topics, homepage, default branch `main`, rulesets (`protect-main`, `immutable-version-tags`), `CODEOWNERS` owners that resolve, private vulnerability reporting enabled | not done; they need the repository. Proposed description: "A network overlay for quill: remote fan-in of records into quill logs on one host, and remote reading with named consumers. TLS 1.3, pinned keys, standard library and quill only." Topics: `go`, `golang`, plus the house family and role topics from the handbook's `topics.md`, not checked |
-| Issues and pull-request text scanned for private names | not applicable until the repository has any |
+| `LICENSE` (Apache-2.0, "NetSTAR Global, Inc.", 2026), `THIRD-PARTY-NOTICES`, `SECURITY.md`, `CONTRIBUTING.md` | in the tag (`49b7587`) |
+| Dependency `netstar-labs/quill` is public | verified |
+| Private-repository names | no `github.com/netstar-labs/<private>` URL in a tracked file, checked against the organisation's non-public repositories; the owner's own list of names was not run (the screen is heuristic). The owner decided the word "handbook" in a few documents is fine |
+| Commit authorship | every commit by the one noreply identity (402 at the tag) |
+| Repository | `netstar-labs/quill-relay`, public, default branch `main` at `501588f`; the only pushed tag is `v0.2.0` (annotated); the release is published and latest, with four archives, `SHA256SUMS`, the SBOM and `THIRD-PARTY-NOTICES` |
+| Description, homepage, topics | set: description as proposed, homepage `pkg.go.dev`, topics `append-only-log`, `durable-log`, `go`, `golang`, `log-shipping`, `platform`, `relay`, `service`, `tls` |
+| Rulesets | three active: `immutable-version-tags` (deletion and update of `v*` tags), `protect-main` (deletion, non-fast-forward), `require-checks` (checks `ci` and `pr-issue-link`, non-fast-forward; no bypass, so a change reaches `main` only through a pull request that closes an issue) |
+| Security settings | private vulnerability reporting, secret scanning, push protection and Dependabot security updates enabled |
+| Labels | the type, severity, effort and status sets exist beside the GitHub defaults |
+| Issues and pull requests | none at the flip (0 and 0), so no text to scan |

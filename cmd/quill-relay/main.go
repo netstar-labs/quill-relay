@@ -415,8 +415,9 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 	switch {
 	case syncErr != nil:
 		if refusedForGood(syncErr) {
-			// Nothing of a request refused for good was stored, so the relay's
-			// acknowledgements are exactly what is stored, and the count is not hedged.
+			// A request refused for good stored nothing, but an earlier request whose
+			// answer was lost may have stored records Acked does not count, so the
+			// count is a lower bound (the message is unhedged: CLI output, held).
 			err = fmt.Errorf("%d of %d records are stored on stream %x; the rest were refused: %w", p.Acked(), last, stream, syncErr)
 		} else {
 			err = fmt.Errorf("%d records were appended on stream %x and the relay has not acknowledged every one; they may or may not be stored: %w", last, stream, syncErr)

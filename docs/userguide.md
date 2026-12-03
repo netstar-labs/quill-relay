@@ -82,10 +82,11 @@ the relay without waiting for them; one during a reload stops that reload after 
 If standard error has stopped draining, the stop still happens; it waits at most 2 seconds for the queued
 lines, and the ones not written by then are lost.
 
-**Under a supervisor** (a service manager, a container runtime), give the stop a timeout above 32 seconds, the 30
-seconds a request in flight may take plus the 2 seconds for the queued lines: a supervisor that kills the process
+**Under a supervisor** (a service manager, a container runtime), give the stop a timeout of at least 32 seconds, the 30
+seconds a request in flight may take plus the 2 seconds for the queued lines, and more where the disk is slow (the stop then writes each
+topic's checkpoint and closes the logs): a supervisor that kills the process
 sooner cuts requests the relay would have finished (inferred from those two figures). To see which binary is
-running, read the `serving` line, written at Info once the relay is listening: it carries `version=`, the release
+running, read the `serving` line, written at Info once the relay is listening (not shown at `log_level` warn or error): it carries `version=`, the release
 the binary was built as (`dev` for one built with a plain `go build`). `quill-relayd -check` prints no version, and
 `quill-relayd` has no `version` verb.
 
@@ -566,7 +567,7 @@ comes at start: a relay that is stopped and cannot start is down. The order belo
    for the bind failed. Change what it names, and run `-check` again.
 3. Install the new binary and restart.
 4. Only then add what the new release brings, such as `limits.slot_wait`, and send `SIGHUP`. An older relay
-   does not know a field it has never had and refuses the whole file, so a setting added before the upgrade, or
+   (v0.1.0 does not know `limits.slot_wait`) does not know a field it has never had and refuses the whole file, so a setting added before the upgrade, or
    kept when you go back, is a relay that does not start.
 
    Read the `serving` line's `version=` to see which binary runs (`-check` prints no version).
@@ -575,7 +576,8 @@ Wire version 1 and envelope version 1 are the same in v0.1.x and v0.2.0, and in 
 upgrading the relay, the shippers and the clients worked: no stored or wire format was found that one version
 writes and the other reads wrongly, in a comparison of v0.1.0 with a tree after v0.1.5 and in a run of v0.1.5
 against the tree at commit `43cca7f` (21 experiments), which differs from the v0.2.0 tag in two Go files, by text
-only. Neither is a run of the v0.2.0 tag itself, and v0.1.0 against v0.2.0 was not run. A client that meets an
+only. Neither is a run of the v0.2.0 tag itself, and v0.1.0 against v0.2.0 was not run. A v0.1.0 client treats the new relay's 408 as
+permanent, and a read answer can hold fewer records than the limit; a v0.2.0 shipper against a v0.1.0 relay was not run. A client that meets an
 answer it cannot read sends again (see "An answer in a version the client does not know is retried"). The order
 matters going back: stop the shippers first (see below).
 
@@ -620,7 +622,7 @@ same file.
   sequences missing from the middle of the log as `from-to`, comma-separated, `none` if there are none) and whether
   a read has met a gap the log does not list (`holes_unknown`, true from the first read that did, since the log was
   opened; see `quill-relay stat` below) and whether a rebuild has left its deduplication incomplete
-  (`dedup_incomplete`, true until `stream_ttl` has passed since a rebuild met records that retention had deleted:
+  (`dedup_incomplete`, true until `stream_ttl` has passed since a rebuild met a gap in the log, records that retention deleted or a segment that was lost:
   the "dedup incomplete" of `quill-relay stat`, a retry of older records may be stored twice) and how many stream
   resets it lists (`resets`, the most recent ones, at most 16, since the relay began serving the topic) and, for
   a slow disk, how many appends are inside the topic (`in_flight`,
@@ -721,7 +723,8 @@ same file.
   was dropped: `dropped` (the total), `dropped_debug`, `dropped_info`, `dropped_warn`, `dropped_error`, and
   `window`, the time from the first drop to the line.
 - **A request whose handler panicked** is one Error line, `request handler panicked`, with `principal`, `path`,
-  `panic` and the `stack`. The client was answered 500 `storage` and nothing of the request was written. It is a
+  `panic` and the `stack`. The client was answered 500 `storage`; whether any record of the request was stored is not known (the client retries a 500, and
+  the stream's high-water mark keeps a retry from being stored twice). It is a
   defect in the relay (or, in a program that embeds the server, in its own authenticator or authorizer): keep the
   line, with the stack, and report it as SECURITY.md describes.
 - **A log that failed is reopened with one line for each step.** `topic log failed; reopening` (Error, with `topic`
@@ -745,7 +748,7 @@ same file.
   resident size in the measured runs was under 50 MB. Lower `limits.body_bytes` or `limits.concurrent` on a
   host that cannot spare 1 GiB. The relay sets no Go memory limit, so its resident size rides above the live
   data until the garbage collector runs. The live heap recorded with 256 stalled 4 MiB bodies was 1,048 MiB, measured
-  once on a macOS arm64 machine, and with 256 stalled reads about 1.07 GiB (decision 90); the collector lets
+  once on a macOS arm64 machine, and with 256 stalled reads about 1.07 (decision 90, recorded without its unit: 256 bodies of 4 MiB are exactly 1 GiB, 1.07 billion bytes); the collector lets
   the heap run above the live data, with Go's default to about twice it (the runtime's documented rule, not
   measured on this relay), so leave room above 1 GiB, and on a host with little memory to spare set `GOMEMLIMIT`
   for the daemon (for example `GOMEMLIMIT=1500MiB`). An older figure of this guide, about 1.7 GiB of heap with 256
@@ -787,7 +790,7 @@ same file.
     least twice `segment_bytes` (a smaller one is refused when the relay starts). Topics on one volume share no
     budget: add their bounds together, and leave the volume more than the sum.
   - An example, arithmetic and not a measurement: 30,000 records a second with 256-byte payloads from principals
-    named like `edge-07` is about 300 bytes stored a record (256 + 36 + 7 + a byte), so 27.6 GB an hour of
+    named like `edge-07` is about 300 bytes stored a record (256 + 36 + 7 + 2: the payload length and the frame length each take a byte more), so 27.6 GB an hour of
     payload and about 32 GB an hour on disk. A `max_bytes` of 100 GiB (the example configuration) holds about
     3.3 hours of that: the example's `retention` of 168h is never reached, and the cap decides what is kept.
 - **Connections per address**: `limits.conns_per_address` (128) is shared by everything behind one source address, an IPv4
@@ -867,8 +870,8 @@ final checkpoint could not be written exits 0 all the same.
   newer than the copied log is ignored and removed, with nothing lost, but a consumer's file copied after the
   segments can be ahead of the log (see "A copy of a live edge directory can leave the consumer ahead of the
   log" under "When an edge log is restored from a backup", and the restore rules below).
-- **The relay's key, the access file and the configuration are outside the root.** A copy of the root does not
-  hold them: back them up as well. The key file is the relay's identity, every client pins it, and a lost one
+- **The relay's key, the access file and the configuration are normally kept outside the root** (nothing requires it). A copy of
+  the root does not hold them when they are: back them up as well, and if yours are inside the root, a copy of the root holds them. The key file is the relay's identity, every client pins it, and a lost one
   cannot be recovered: every client then needs the new pin by hand (see "If the relay's key is lost or compromised").
 - **Restore the root directory as a whole**, the topic logs and `.relay/` together. Records acknowledged after
   the backup are gone from the relay. Stop every shipper of the topic before the relay is restored, so that each
@@ -966,8 +969,8 @@ be given the new one by hand. The relay never makes a key itself: with the file 
    Or issue a new token with the new relay key (`enrol issue -key NEW_RELAY_KEY_FILE ...`) and redeem it with
    `enrol -out FILE -`, which makes a new identity; the principal must stay in the access file.
 3. A token issued before the change carries the old pin: `enrol -out FILE -` with it fails at once with `the relay's
-   key is not pinned`, and the token stays pending in `enrol list`. Issue it again, or `enrol revoke NAME` to drop
-   it.
+   key is not pinned`, and the token stays pending in `enrol list`. Issue it again. To drop the stale token, `enrol revoke NAME` removes the principal's pending tokens and every
+   key bound to it, so do it before step 2's bind, or bind the new key again after it.
 4. Restart every running client program and shipper after its key file is replaced: a program reads its pins once,
    when it starts (inferred from the client's code: a running program was not tried after its file changed).
 5. Check each client with `quill-relay stat -identity FILE -topic TOPIC`: it names the pin the relay showed. A 401

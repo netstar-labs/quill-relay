@@ -7,7 +7,7 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
 > **Status: v0.2.0, the first release meant for publication.** All seven phases of the
 > [build prompt](docs/design/build-prompt.md) are done and every gate is green. The code has had two earlier adversarial audits and the stage 2
 > pre-release audit (the records are in [docs/audits/](docs/audits/README.md), and the owner's answer to each item it held in
-> [docs/audits/decisions/](docs/audits/decisions/README.md)). What changed since `v0.1.0`, what has and has not been run, and the steps for
+> [docs/audits/decisions/](docs/audits/decisions/README.md)). What changed since `v0.1.0`, what has and has not been run (govulncheck is run by CI; waves W5 to W7 of the audit were not run for the tag), and the steps for
 > upgrading or going back are in [the release notes](docs/audits/release-v0.2.0.md). Licence: Apache-2.0 ([LICENSE](LICENSE), with
 > [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)); security reports: [SECURITY.md](SECURITY.md); contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 > The benchmark figures are from the build machine;
@@ -36,7 +36,7 @@ A release archive holds the three commands (`quill-relayd`, `quill-ship`, `quill
 from an archive, read the documents in the repository at the same tag, at
 `https://github.com/netstar-labs/quill-relay/tree/<tag>/docs` (for example, `.../tree/v0.2.0/docs`). To verify a
 download, put it in one directory with the `SHA256SUMS` file of the same release and run
-`shasum -a 256 -c SHA256SUMS --ignore-missing`; it prints `OK` for each archive present. `quill-relay version` and
+`shasum -a 256 -c SHA256SUMS --ignore-missing`; it prints `OK` for each listed file present. `quill-relay version` and
 `quill-ship version` print the release; `quill-relayd` has no `version` verb, its version is the `version=` attribute
 of the `serving` line it logs at start.
 
