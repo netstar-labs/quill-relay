@@ -496,7 +496,7 @@ it and renaming it over the old one. It is readable by its owner only.
 | `at`, `by` | When it was bound, in Unix seconds, and who issued the token or bound it by hand. `by` is at most 200 bytes of printable text when it is written |
 | `expires` | When the binding ends; absent for never. Set when a rotation retires the key |
 | `rotated_from` | The key whose holder rotated to this one; absent otherwise. Revoking that key removes this one too |
-| `tokens[].hash` | SHA-256 of the token's secret, 64 hex digits |
+| `tokens[].hash` | SHA-256 of the token's secret. The relay writes it as 64 lowercase hex digits. A reader takes any string of 64 bytes and compares it as written, so a token whose hash is anything else loads and can never be redeemed |
 | `tokens[].expires` | When the token stops being redeemable |
 | `retires` | A rotation's token: the key it will retire. Absent in an operator's token |
 
@@ -712,3 +712,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-11-28 | Text only, no byte changed (`1ae019c`; entered in this table on 2026-12-02): a connection that sends nothing, or never finishes its headers, is closed at the shorter of `limits.header_timeout` and `limits.auth_timeout` |
 | 2026-11-30 | The enrolment token's `addr` accepts a bracketed host only if it is an IPv6 address, so that a token never names an address that cannot be dialled (L2F-1, `193815f`; entered in this table on 2026-12-02) |
 | 2026-12-02 | Text only, no byte changed (owner's approval of the check of the documents against the code): the take of a lease and the register of a consumer need a JSON object as the body (`{}` is enough; no body is 400 `malformed`), as they did; `max_bytes` counts 30 bytes of room for each record's varints, so an answer can stop a little earlier than the text said; the header limit is looser than 16 KiB over HTTP/1.1, by `net/http`'s own slack; a checkpoint whose `central_seq` is above the log's head is ignored and removed; `holes_unknown` is also cleared by a reopening of the log; a lease release without its header is 400 before 403; a rotation is also 429 `principal_busy` when the bindings file is full; the access file and the JSON control bodies have no golden bytes |
+| 2026-12-03 | Text only, no byte changed (a check of the documents against the code): `tokens[].hash` is written as 64 lowercase hex digits; the reader checks only that it is 64 bytes long and compares it as written, so a token with any other 64-byte hash loads and can never be redeemed |
