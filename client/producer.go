@@ -199,9 +199,13 @@ func (p *Producer) Gaps() uint64 {
 }
 
 // Acked returns the highest stream sequence the relay has acknowledged as
-// durable, which is how many records of the stream are known to be stored. Once the
-// Producer has stopped because the relay refused for good, it is how many are
-// stored: a request refused for good stored nothing.
+// durable, which is how many records of the stream are known to be stored. It
+// counts only what the relay has acknowledged: records of an earlier request
+// that the relay stored but whose answer was lost are not counted until a
+// later answer covers them. Once the Producer has stopped because the relay
+// refused for good, a request refused for good stored nothing, but Acked can
+// still be lower than the number stored, by the records of such an earlier
+// request, which the refusal did not cover.
 func (p *Producer) Acked() uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
