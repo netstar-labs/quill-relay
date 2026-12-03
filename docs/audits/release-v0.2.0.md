@@ -1,8 +1,7 @@
 # quill-relay v0.2.0: release notes and record
 
-Prepared 2026-12-02 for the tag `v0.2.0` (annotated, on `49e34a5`), following the release procedure of the house handbook's L4 prompt as far as
-it can be followed without a remote. **Status: draft.** Sections 8 to 10 say what has and has not been run. This file, `LICENSE`,
-`THIRD-PARTY-NOTICES`, `SECURITY.md` and `CONTRIBUTING.md` were committed after the tag, which matters for the build (section 9).
+Prepared 2026-12-02 for the tag `v0.2.0` (annotated; it sits on the commit that last changed this file), following the release procedure of the house handbook's L4 prompt as far as
+it can be followed without a remote. **Status: ready for the owner's review, not published.** Sections 8 to 10 say what has and has not been run.
 
 Labels: **verified** (a command run in this session, named), **reported** (a record in this repository says so; the record is named),
 **inferred** (constructed; the basis is given).
@@ -135,18 +134,18 @@ release: it waits on a quill release, and the request is filed with quill (issue
 | Documents against code | about 830 claims read by three skeptics; no wrong byte layout, status, code, header, member, limit or default | **reported**, same section; corrected in `efae2c5` |
 | govulncheck | **not run** here; CI runs it for every shipped target | unexecuted: `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` |
 | A1 diff-scoped (reading the non-test diff, each new test failing without its fix), A4 refreshed | **not run** | unexecuted |
-| Release rehearsal (section 9), build reproducibility at another path, smoke test on macOS and in a container without Go | **not run** | unexecuted |
+| Release rehearsal, in a scratch clone of the repository on the tag | `build/quill-relay` exit 0: four archives, `SHA256SUMS` (all five files verify with `shasum -c`) and the SBOM; the linux/amd64 archive holds `LICENSE`, `README.md`, `SECURITY.md`, `THIRD-PARTY-NOTICES` and the three binaries; the darwin/arm64 `LICENSE` equals the repository's; `quill-relay version` and `quill-ship version` print `v0.2.0` (darwin/arm64 binaries run on the builder); a second build at another path gave an identical `SHA256SUMS`; `go test ./build/` (the refusal of a dirty and of an untagged tree, the archive pins) ok | **verified** in this session, on `49b7587`; the commit that carries these results changes only this file |
+| Smoke test of the linux binaries in a container with no Go toolchain; the SBOM's contents read | **not run** | unexecuted |
 
-## 9. Build, tag and publish (not yet run)
+## 9. Build, tag and publish
 
 The build is `build/quill-relay` (no flag), which refuses a dirty tree and any `HEAD` that is not exactly an annotated `v0.y.z` tag, builds
 `quill-relayd`, `quill-ship` and `quill-relay` with `-trimpath`, the pinned toolchain from `go.mod` (`go1.27.4`) and the version stamped in, and
 writes four archives (linux and darwin, amd64 and arm64), `SHA256SUMS` and a CycloneDX SBOM into `build/install/` (reported: the script's header).
-**The tag `v0.2.0` is on `49e34a5`, and the files that make the archives complete (`LICENSE`, `THIRD-PARTY-NOTICES`, `SECURITY.md`) were added
-after it, so a release built from the tag today ships without them.** The tag has to be re-cut on the final commit (`git tag -d v0.2.0`, then
-`git tag -a v0.2.0 -m "…"` with the notes of sections 3 to 6 as the message, since the script takes the release notes from the tag).
+The tag `v0.2.0` is on the commit that adds the `LICENSE`, the notices, `SECURITY.md` and this file, so the archives carry them (section 8). The tag
+message is the short form of sections 3 to 6, since the script takes the release notes from the tag.
 
-Commands for after that, none run:
+Commands for the release itself (the first three are the rehearsal, already run in a scratch clone; the rest are not run):
 
 ```
 GOWORK=off hack/gate.sh
