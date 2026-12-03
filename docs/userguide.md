@@ -20,8 +20,12 @@ an edge log, and `envelope` to decode records read straight from a topic's log o
 1. **Make the relay's key.** It prints the key's public half, 64 hex digits: what clients will pin.
 
    ```sh
+   mkdir -p /etc/quill-relay
    quill-relay keygen -out /etc/quill-relay/relay.key
    ```
+
+   `keygen` does not make the directory: on a host where it does not exist it fails with
+   `open /etc/quill-relay/relay.key.tmp…: no such file or directory`.
 
 2. **Write the access file**: what each principal may do. A principal that is not in it can do nothing.
 

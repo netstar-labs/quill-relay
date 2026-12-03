@@ -2271,6 +2271,11 @@ Written after the release of `v0.2.0` (tag on `501588f`), from the scratch repor
 | W5-T2 | A key rotation from one address is refused at 5 a minute, not 6 | low | documentation only (applied): protocol.md and the guide now say so; keep the code |
 | W5-T3 | `min_free_bytes` is enforced late when there is nothing to delete | info | no code change; one guide sentence once the cadence is read from quill |
 | W5-T4 | Named consumers commit slowly at 48 edges (about 45 rec/s against about 450 at 24) | info, open | instrument `Commit` and compare with `sync_wait` before any change |
+| W5-N1 | A relay 408 `request_timeout` is retried at the same batch size, so a link too slow for `read_timeout` never succeeds | medium | yes: halve on 408 in `Stream` and `Producer`, with a hermetic test; ships in v0.2.1 |
+| W5-N2 | `quill-relay tail -consumer` ignores its first SIGTERM until the fetched batch is printed and committed | low-medium | yes: check `ctx` after each commit |
+| W5-N3 | A connection cut mid-upload is logged as `WARN kind=malformed` 400 with `cause=<nil>` | low | yes: class it as `client_gone` (no warning); changes a log line and a counter's name, so the owner's |
+| W5-N4 | One shipper resumed 106.5 s after a 105 s outage (not reproduced) | low-medium, unproven | no change; set an HTTP/2 ping health check only if a repeat shows it |
+| W5-N5 | No provenance attestation for v0.2.0; `THIRD-PARTY-NOTICES` is not in `SHA256SUMS` | info | optional: add both to the next release; no claim is made today |
 
 ### A1d-S2 A timeout waiting for the bindings lock answers enrolment and rotation with 500 `storage`
 
@@ -2330,6 +2335,18 @@ Record: `docs/_scratch/w5-topology/report.md`. No duplicate, gap or loss in any 
 - **W5-T2 (verified, 9 rotations in a row after a quiet minute).** A rotation is redeemed at `POST /v1/enrol`, which the per-address enrolment limit (5 a minute) counts, so from one address the sixth rotation in a minute is refused by that limit (429 `rate_limited`) before the per-principal count of 6 is reached (`server/enrol.go:86`, `:120`). `docs/protocol.md` said six a minute by principal, not by address, and the guide did not mention it. **Applied:** both documents say so. **Recommended:** keep the code. Not a change to any code or number.
 - **W5-T3 (1 run; cadence inferred).** With 12 MB free and `min_free_bytes` of 24 MiB and one segment (nothing to delete), the relay took 5,319 to 26,984 more records (about 1.9 MB) before `stat` said `disk full`, 47 s after the fill, and appends resumed 39 s after the space was freed. True ENOSPC is detected in 154 ms. Nothing lost or corrupted. The floor is enforced inside quill by a periodic pass. **Recommended:** no change; one sentence in the guide once the interval is read from quill.
 - **W5-T4 (open).** Consumers committing every 25 records advanced about 45 rec/s at 48 edges (relay at 1 or 4 vCPU) and about 450 rec/s at 24; every consumer missed 0. Inferred: commit requests queue behind appends. Not proven. **Recommended:** instrument `Commit` at 48 edges and compare with `sync_wait` in the SIGUSR1 dump before anything is changed.
+
+- **Owner's answer.** Open.
+
+### W5-N1 to W5-N5 What the network run found (record: `docs/_scratch/w5-network/report.md`)
+
+No loss, duplicate or reordering in 22 reachability faults, about 90 cuts mid-request or mid-answer, 14 relay restarts with up to 56 edges, or the slow-link runs; nothing acknowledged was ever missing. Clean-room check of the published `v0.2.0` (linux/arm64, `alpine:3.20` and `debian:stable-slim`, no Go): the checksums verify, each binary prints `v0.2.0` (the daemon on its `serving` line, as documented) and the guide's cycle (keygen, enrol, append, read, commit, a consumer take) passed. One guide fault there (F6, no `mkdir`) is fixed in this wave.
+
+- **W5-N1 (verified: two runs, and the loop read).** `Stream` and `Producer` halve a batch after the client's own timeout and after a 413, not after a 408. A body that overruns the relay's `read_timeout` therefore goes again at the same size and fails the same way: 4 retries in 60 s at an 8 s `read_timeout`, and 2 in 5 m 30 s at the default 2 m with a 5 m client timeout. Reachable only when the operator lowers `limits.read_timeout` or raises the client's `RequestTimeout` above it, the natural change for a slow link. **Recommended:** halve on 408 when n > 1. Runner-up: document the pairing. Shipped code: v0.2.1.
+- **W5-N2 (verified, local repro: exit 27.8 s after the signal, 403 lines).** `tail -consumer` checks no context between records and `Commit` is not context-bound, so each record costs a round trip; a supervisor's stop timeout then kills it. Nothing is lost. **Recommended:** check `ctx.Err()` after each commit. Related: W5-F1.
+- **W5-N3 (verified).** `server/http.go:571` maps every body read error other than a timeout or the size limit to 400 `malformed`; a reset is a client that left, which `server/serve.go:264-290` already treats as `client_gone`. **Recommended:** class an unexpected EOF or reset as `client_gone`. Low: one line a minute.
+- **W5-N4.** Edge-3's shipper resumed 106.5 s after a DROP of about 105 s, once in 8 such runs (the others 4.7 to 26.5 s). Hypothesis (inferred, unproven): a connection stuck on a TCP retransmission timer; the client sets no HTTP/2 `SendPingTimeout` or `WriteByteTimeout`. **Recommended:** repeat the DROP many times with a socket dump before changing anything.
+- **W5-N5 (verified).** `gh attestation verify` finds nothing for v0.2.0 and no document claims provenance; `build/quill-relay:155` lists `*.tar.gz *.cdx.json` in `SHA256SUMS`, so the `THIRD-PARTY-NOTICES` asset uploaded with the release is not covered. **Recommended:** at the next release, add the notices to the sums and consider an attestation.
 
 - **Owner's answer.** Open.
 
