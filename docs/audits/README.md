@@ -9,11 +9,13 @@ was when the record was written (the directory was flat until the stage 2 audit'
 [reference/](reference/) are the ones the code and the other documents cite, so they are the ones to keep current.
 
 The one-page outcome of the whole sequence, `summary.md`, is written after the last wave of the stage 2 audit; it does not exist yet.
+[release-v0.2.0-changes.md](release-v0.2.0-changes.md) is a different document: what changed in the code, the documents and the audit records between `v0.1.5` and `v0.2.0`, in tables.
 
 ## Layout
 
 ```
 README.md                    this file
+release-v0.2.0-changes.md    what changed from v0.1.5 to v0.2.0, by kind, commit type and theme
 reference/                   what the code and the other documents cite: benchmark baselines, test ledger, TLS exceptions,
                              what the tests cannot show, format compatibility (every artifact whose bytes outlive the process or
                              cross a version boundary, the skew experiments and the `hack/skew.sh` harness), the threat model
