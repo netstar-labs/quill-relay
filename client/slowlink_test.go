@@ -47,8 +47,11 @@ func streamRecords(first uint64, n int) []StreamRecord {
 // and the smaller size is kept for the next call.
 func TestStreamAppendShrinksTheBatchWhenARequestTimesOut(t *testing.T) {
 	s := &script{answer: ok}
-	// 64 records take 1.28 s, 32 take 640 ms: both over the timeout. 16 take 320 ms.
-	c := dial(t, serveTLS(t, carrying(s, 20*time.Millisecond)), func(o *Options) { o.RequestTimeout = 500 * time.Millisecond })
+	// 64 records take 3.2 s, 32 take 1.6 s: both over the timeout. 16 take 800 ms. The timeout
+	// sits in the middle, 400 ms from each side, so that a machine that stalls for less than that
+	// neither makes a batch that fits time out nor lets one that does not fit be answered (and
+	// stored) just as the client gives up on it.
+	c := dial(t, serveTLS(t, carrying(s, 50*time.Millisecond)), func(o *Options) { o.RequestTimeout = 1200 * time.Millisecond })
 	st := c.Stream(testTopic, envelope.StreamID{7})
 	var retries []time.Duration
 	st.OnRetry = func(err error, wait time.Duration) {
@@ -57,7 +60,7 @@ func TestStreamAppendShrinksTheBatchWhenARequestTimesOut(t *testing.T) {
 		}
 		retries = append(retries, wait)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // the test takes about 7.5 s
 	defer cancel()
 	ack, err := st.Append(ctx, 1, streamRecords(1, 64))
 	if err != nil || ack.Accepted != 64 || ack.HWM != 64 {
