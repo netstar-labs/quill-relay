@@ -814,6 +814,11 @@ same file.
   request over 2 s in the same runs.
 - **Disk**: each topic is bounded by its own `retention`, `max_bytes` and `max_records`. A topic with none of
   them and a fast producer fills the disk; `min_free_bytes` is the floor that stops that.
+  - `min_free_bytes` is checked when a segment is sealed and at each retention pass, which runs every minute (every
+    `retention`, when that is shorter, but not oftener than once a second). A topic with nothing left to delete
+    therefore goes on taking appends for up to a minute after the free space falls below the floor, and goes on
+    answering them 500 `storage` for up to a minute after space is freed. Leave room below the floor for a minute
+    of the topic's writes.
   - A record is stored as an envelope inside a quill frame: about 36 bytes, plus the principal's name, plus the
     payload, with small sequence numbers, and a byte more for each byte its varints (the lengths, the sequences,
     the times) grow by. Five records of 5 bytes from a principal named `edge`, 4 characters, were 225 bytes in the
