@@ -9,7 +9,8 @@ import (
 // name its constant, so a constant that moved alone would pass them all. The literals here are
 // the documents': docs/userguide.md (the producer's buffer, 16 MiB, "Sending records"; the
 // request timeout, 30 seconds; the wait of the append command, 10 s; the lease, 30 seconds, and
-// "three times in the length ... no oftener than every 100 ms ... 10 minutes at most"),
+// "three times in the length ... no oftener than every 100 ms ... 10 minutes at most"; the ping of
+// a silent connection, after 10 seconds, answered within another 10),
 // docs/reference.md (`limits.read_records`: "The Go client asks for at most 262,144 when its
 // caller names no limit") and docs/protocol.md (the same, and the Changes row of 2026-11-18).
 func TestTheDefaultsTheDocsStateAreTheClientsConstants(t *testing.T) {
@@ -24,6 +25,8 @@ func TestTheDefaultsTheDocsStateAreTheClientsConstants(t *testing.T) {
 		{"defaultLeaseTTL", int64(defaultLeaseTTL), int64(30 * time.Second)},
 		{"maxLeaseTTL", int64(maxLeaseTTL), int64(10 * time.Minute)},
 		{"minRenew", int64(minRenew), int64(100 * time.Millisecond)},
+		{"defaultPingAfter", int64(defaultPingAfter), int64(10 * time.Second)},
+		{"defaultPingWait", int64(defaultPingWait), int64(10 * time.Second)},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, the documents say %d", c.name, c.got, c.want)

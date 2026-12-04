@@ -80,6 +80,8 @@ type Options struct {
 	now       func() time.Time // the clock; time.Now if nil
 	backoff   time.Duration    // the first retry delay; 100 ms if zero
 	backoffTo time.Duration    // the longest retry delay; 30 s if zero
+	pingAfter time.Duration    // a connection that has received nothing for this long is pinged; defaultPingAfter if zero
+	pingWait  time.Duration    // and closed if the ping is not answered within this; defaultPingWait if zero
 }
 
 // The defaults of Options.
@@ -96,6 +98,8 @@ const (
 	defaultBackoff   = 100 * time.Millisecond
 	defaultBackoffTo = 30 * time.Second
 	maxRetryAfter    = 5 * time.Minute // a relay cannot park a client for longer
+	defaultPingAfter = 10 * time.Second
+	defaultPingWait  = 10 * time.Second
 )
 
 var (
@@ -239,6 +243,8 @@ func dialWith(opt Options, f keys.File, path string) (*Client, error) {
 	opt.CloseTimeout = cmp.Or(opt.CloseTimeout, DefaultCloseTimeout)
 	opt.backoff = cmp.Or(opt.backoff, defaultBackoff)
 	opt.backoffTo = cmp.Or(opt.backoffTo, defaultBackoffTo)
+	opt.pingAfter = cmp.Or(opt.pingAfter, defaultPingAfter)
+	opt.pingWait = cmp.Or(opt.pingWait, defaultPingWait)
 	if opt.now == nil {
 		opt.now = time.Now
 	}
@@ -246,17 +252,21 @@ func dialWith(opt Options, f keys.File, path string) (*Client, error) {
 		opt:       opt,
 		id:        id,
 		base:      "https://" + u.Host,
-		http:      newHTTP(id),
-		leaseHTTP: newHTTP(id),
+		http:      newHTTP(id, opt),
+		leaseHTTP: newHTTP(id, opt),
 		producers: map[string]*Producer{},
 	}, nil
 }
 
-// newHTTP returns an http.Client with a transport of its own, to the relay.
-func newHTTP(id *identity) *http.Client {
+// newHTTP returns an http.Client with a transport of its own, to the relay, with the ping timings of opt.
+func newHTTP(id *identity, opt Options) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = id.tlsConfig()
 	tr.Proxy = nil // the relay is reached directly; a proxy would end the TLS session somewhere else
+	// A connection that has received nothing for pingAfter is pinged, and closed if the ping is not
+	// answered within pingWait. Without it, an HTTP/2 connection that went silently dead keeps taking
+	// requests: one that times out resets only its stream (W5-N4).
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: opt.pingAfter, PingTimeout: opt.pingWait}
 	return &http.Client{
 		Transport: tr,
 		// A redirect could lead anywhere, plaintext included. The answer is taken as it is.

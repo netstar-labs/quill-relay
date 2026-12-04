@@ -240,6 +240,9 @@ What to know:
   the request and never answers, that is `RequestTimeout` (30 seconds by default) after it was sent, and an
   `Append` into a full buffer waits that long first; `Append` takes no context, so a caller that cannot wait
   that long calls it from its own goroutine.
+  A connection that has received nothing from the relay for 10 seconds is sent an HTTP/2 ping, and closed if
+  the ping is not answered within another 10, so after a network outage the client goes on over a new connection
+  rather than one the outage left dead.
 - Each `Producer` is one **stream**. Within a stream the relay stores records in the order they were
   appended, each once. `Client.Topic` returns the same `Producer` for a topic until it stops for good (below).
 - **An acknowledgement that reports a gap is an error to look at.** A producer sends a record only after every
