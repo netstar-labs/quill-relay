@@ -92,7 +92,9 @@ func TestLeaseRelayWideCap(t *testing.T) {
 
 	t.Run("a lease that expires gives its slot back", func(t *testing.T) {
 		cfg := testConfig(t)
-		cfg.Limits = Limits{Leases: 2, Lease: 300 * time.Millisecond}
+		// The two takes and the count must come before the first lease ends: 2 s leaves
+		// a stalled machine room that 300 ms did not.
+		cfg.Limits = Limits{Leases: 2, Lease: 2 * time.Second}
 		s := start(t, cfg)
 		ts := serveHandler(t, s)
 		takeLease(t, ts, "alice", "one", wire.LeaseRequest{})
