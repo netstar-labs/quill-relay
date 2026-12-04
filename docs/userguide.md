@@ -425,7 +425,8 @@ quill-relay commit -identity reader.key -topic events -consumer billing -next 50
 `tail -consumer` commits after each record it prints, and ends with status 1 when a commit fails (a stop
 or restart of the relay does that, 5 times in 5 on 2026-12-03); it does not take the consumer again. Run it again, or under
 a supervisor: it goes on from the committed offset, and the one record whose commit was lost is printed again
-(delivery is at least once). Each commit is a durable round trip, so over a slow link it moves records slowly
+(delivery is at least once). The first `SIGINT` or `SIGTERM` ends it, with status 0 as for a plain `tail`, after the
+record it is committing, not after the batch it fetched. Each commit is a durable round trip, so over a slow link it moves records slowly
 (measured: about 12 a second at 68 ms, 2026-12-03); to read a backlog, `read` it and `commit -next` once.
 
 ```go

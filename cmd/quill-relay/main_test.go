@@ -1255,6 +1255,81 @@ func TestTailConsumerCommitsOnlyWhatItPrinted(t *testing.T) {
 	}
 }
 
+// The first signal ends `tail -consumer` after the record it is committing, not after the
+// batch it fetched: each commit is a durable round trip, and a supervisor that waits for the
+// command to stop gives up on one that prints and commits a whole batch first. The relay here
+// cancels the command's context while it authorizes the first commit, the moment a signal
+// would arrive; what the command then prints and commits is what the signal did not stop.
+func TestTailConsumerStopsAtTheFirstSignalWithoutFinishingItsBatch(t *testing.T) {
+	const records = 300
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	var out, errs keystest.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var canceled atomic.Int64 // unix nanoseconds
+	var once sync.Once
+	addr := serveRelayOpts(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"],"consume":{"events":["tail-*"]}}}`, relayOpts{
+		log: quill.Config{Retention: -1},
+		wrap: func(a server.Authorizer) server.Authorizer {
+			return authorizeFunc{a, func(acc server.Access) {
+				// The first question about the named consumer after a record is printed is the commit of it.
+				if acc.Op == server.OpConsume && acc.Consumer != "" && out.String() != "" {
+					once.Do(func() { canceled.Store(time.Now().UnixNano()); cancel() })
+				}
+			}}
+		},
+	})
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	with := func(verb string, rest ...string) []string {
+		return append([]string{verb, "-identity", identity, "-topic", "events"}, rest...)
+	}
+	ok(t, strings.Repeat("r\n", records), with("append")...)
+
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, with("tail", "-consumer", "tail-1"), strings.NewReader(""), &out, &errs) }()
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("tail -consumer did not return: %d lines printed", strings.Count(out.String(), "\n"))
+	}
+	took := time.Since(time.Unix(0, canceled.Load()))
+	printed := strings.Count(out.String(), "\n")
+	got := ok(t, "", with("consumers")...)
+	t.Logf("exit %d, %d lines printed, returned %v after the signal; consumers: %q; stderr %q", code, printed, took, got, errs.String())
+	if canceled.Load() == 0 {
+		t.Fatal("the context was never canceled: the case does not test a signal")
+	}
+	if code != exitOK || errs.String() != "" {
+		t.Errorf("exit %d, stderr %q: an interrupted tail ends cleanly", code, errs.String())
+	}
+	// The record whose commit was under way is committed; at most one more was printed and committed.
+	if printed > 2 {
+		t.Errorf("%d of %d records were printed: the command finished its batch after the signal", printed, records)
+	}
+	if want := fmt.Sprintf("tail-1 offset %d lag ", printed+1); !strings.HasPrefix(got, want) {
+		t.Errorf("consumers = %q, want %q...: every record printed is committed", got, want)
+	}
+	if took > 5*time.Second {
+		t.Errorf("returned %v after the signal", took)
+	}
+}
+
+// authorizeFunc is an authorizer that calls see with each question and then answers it.
+type authorizeFunc struct {
+	server.Authorizer
+	see func(server.Access)
+}
+
+func (a authorizeFunc) Authorize(acc server.Access) bool {
+	a.see(acc)
+	return a.Authorizer.Authorize(acc)
+}
+
 // errClosedStdout is what failingWriter says.
 var errClosedStdout = errors.New("stdout is closed")
 

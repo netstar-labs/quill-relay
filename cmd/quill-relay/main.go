@@ -709,6 +709,11 @@ func tail(ctx context.Context, fs *flag.FlagSet, args []string, _ io.Reader, std
 			if err := cons.Commit(rec.Seq + 1); err != nil {
 				return err
 			}
+			// The first signal ends the command here, as it ends a plain tail: Commit is
+			// not bound to ctx, and the rest of a fetched batch is a round trip a record.
+			if ctx.Err() != nil {
+				return nil
+			}
 		}
 		return nil
 	}
