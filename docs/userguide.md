@@ -633,9 +633,9 @@ same file.
   not a count of records; a rebuild of the log does not add the gaps it meets) and whether its checkpoint is being
   written (`checkpoint_failing`, true when the last attempt to write it failed, and `checkpoint_age`, how long it is
   since the file was last known to hold the topic's stream table: at most about `checkpoint_interval` on a topic
-  that writes, growing without bound while the writes fail, and growing past the interval while the checkpointer
-  is blocked (it is one goroutine that goes through the topics in turn, so a topic whose log is in a stalled
-  fsync holds it there, and every topic's age grows; `checkpoint_failing` says only that the last attempt failed,
+  that writes, growing without bound while the writes fail, and growing past the interval while the topic's
+  checkpointer is blocked (each topic has its own, so a topic whose log is in a stalled fsync holds up only its
+  own checkpoint, and only its age grows; `checkpoint_failing` says only that the last attempt failed,
   and does not rise while no attempt has ended); since the relay began serving the topic if none has
   been written) and how many times its log has failed and been reopened (`reopens`, since the relay began serving the
   topic, so a restart starts it at 0: each one was a moment of 503 `reopening` for every request of the topic, and a

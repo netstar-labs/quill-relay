@@ -81,6 +81,9 @@ type topic struct {
 
 	ckmu   sync.Mutex  // one checkpoint is written at a time
 	resets []ResetStat // under mu
+
+	ckStop chan struct{} // closed by the reload that removes the topic: its checkpointer returns
+	ckDone chan struct{} // closed by the topic's checkpointer as it returns
 }
 
 func newTopic(s *Server, tc Topic) *topic {
@@ -335,6 +338,37 @@ func (t *topic) fail(log topicLog, cause error) {
 			}
 		}
 	}()
+}
+
+// startCheckpointer starts the topic's checkpointer, once the topic is
+// registered. It runs until the relay closes or a reload removes the topic, in
+// s.bg, so that Close waits for it.
+func (t *topic) startCheckpointer() {
+	t.ckStop, t.ckDone = make(chan struct{}), make(chan struct{})
+	t.s.bg.Add(1)
+	go t.checkpointer()
+}
+
+// checkpointer writes the topic's checkpoint once per interval if its table
+// changed, and takes its log out of service if the log failed while idle. Each
+// topic has its own, so a topic whose log is in a stalled fsync holds up only
+// its own checkpoint and watch.
+func (t *topic) checkpointer() {
+	defer t.s.bg.Done()
+	defer close(t.ckDone)
+	tick := time.NewTicker(t.s.cfg.CheckpointInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.s.ctx.Done():
+			return
+		case <-t.ckStop:
+			return
+		case <-tick.C:
+			t.checkpoint()
+			t.watch()
+		}
+	}
 }
 
 // checkpoint writes the topic's checkpoint if its table changed, and logs a

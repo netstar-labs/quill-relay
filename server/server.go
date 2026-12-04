@@ -143,7 +143,7 @@ type Server struct {
 
 	ctx    context.Context // cancelled by Close, after the in-flight requests have ended
 	cancel context.CancelFunc
-	bg     sync.WaitGroup // the checkpointer and any reopen in progress
+	bg     sync.WaitGroup // each topic's checkpointer and any reopen in progress
 
 	slots        slots           // requests being served
 	enrols       attempts        // calls of /v1/enrol this minute
@@ -361,15 +361,18 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 		l.mu.Unlock()
 	}
 	for _, t := range added {
+		t.startCheckpointer()
 		s.log.Info("topic added", "topic", t.name)
 	}
 	for _, t := range removed {
 		s.log.Info("topic removed; its files are left on disk", "topic", t.name)
+		close(t.ckStop)
 		if err := t.close(); err != nil {
 			// The change is in force and cannot be undone, so this is not
 			// returned: an error from Reload means that nothing changed.
 			s.log.Error("a removed topic's log did not close cleanly; the reload took effect and its checkpoint was not written", "topic", t.name, "err", err)
 		}
+		<-t.ckDone // close waited for a checkpoint in flight; the checkpointer is now on its way out
 	}
 	return nil
 }
@@ -425,8 +428,9 @@ func New(cfg Config) (*Server, error) {
 		}
 		s.topics[tc.Name] = t
 	}
-	s.bg.Add(1)
-	go s.checkpointer()
+	for _, t := range s.topics {
+		t.startCheckpointer()
+	}
 	return s, nil
 }
 
@@ -471,25 +475,6 @@ func (s *Server) append(ctx context.Context, principal string, src netip.Addr, t
 		return wire.Ack{}, errUnknownTopic
 	}
 	return t.append(ctx, principal, src, req)
-}
-
-// checkpointer writes each changed topic's checkpoint once per interval, and
-// takes out of service a log that failed while idle.
-func (s *Server) checkpointer() {
-	defer s.bg.Done()
-	tick := time.NewTicker(s.cfg.CheckpointInterval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-tick.C:
-			for _, t := range s.allTopics() {
-				t.checkpoint()
-				t.watch()
-			}
-		}
-	}
 }
 
 // Close stops accepting requests and connections, waits up to the drain period
@@ -552,7 +537,7 @@ type TopicStat struct {
 	Evicted           uint64        // streams dropped to make room, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
 	Expired           uint64        // streams dropped as unused for StreamTTL, since the log was last opened; the stat answer and the SIGUSR1 dump carry it
 	Gaps              uint64        // appends that recorded a gap in a stream (one that skipped sequences, as when its edge deleted records before shipping them), since the relay began serving the topic, so a restart starts it at 0 and a reopening of the log does not; a rebuild does not count the gaps it meets; the SIGUSR1 dump carries it
-	CheckpointAge     time.Duration // how long since the topic's checkpoint file was last known to hold its stream table, to the second: written, or found with nothing to write at a pass (so at most about checkpoint_interval on a topic that writes, unless the checkpointer is blocked: it is one goroutine that goes through the topics in turn, and a topic whose log is in a stalled fsync holds it in that topic's Sync, so every topic's age grows past the interval meanwhile, and CheckpointFailing does not rise with it, because it says only that the last attempt failed and no attempt has ended); since the relay began serving the topic if none has. It grows without bound while CheckpointFailing; the SIGUSR1 dump carries it, and the stat answer only with CheckpointFailing
+	CheckpointAge     time.Duration // how long since the topic's checkpoint file was last known to hold its stream table, to the second: written, or found with nothing to write at a pass (so at most about checkpoint_interval on a topic that writes, unless the topic's checkpointer is blocked: each topic has its own, and a topic whose log is in a stalled fsync holds its own in that topic's Sync, so that topic's age grows past the interval meanwhile and no other topic's does, and CheckpointFailing does not rise with it, because it says only that the last attempt failed and no attempt has ended); since the relay began serving the topic if none has. It grows without bound while CheckpointFailing; the SIGUSR1 dump carries it, and the stat answer only with CheckpointFailing
 	CheckpointFailing bool          // the last attempt to write the topic's checkpoint failed (the `checkpoint not written` Warn says why), so a crash or a restart now loses what the checkpoint keeps beyond the log: the marks of use, the progress of expiry, a reset no record has followed. A write that succeeds ends it; a stop that cannot write the final checkpoint still exits 0 (decision 42)
 	HolesUnknown      bool          // a read met a gap that the log's own list of holes (Log.Holes) does not hold, since the log was opened: a segment vanished or was damaged under the running relay, quill lists holes when it opens a log, and so Log.Holes and Log.Records are out of date until the relay restarts (or the log is reopened). The first such read sets it (a read wholly below First is retention and does not); the SIGUSR1 dump carries it, and the stat answer as the optional member holes_unknown when it is set
 	Resets            []ResetStat   // the most recent stream resets, oldest first, since the relay began serving the topic (a topic added or declared again by a reload starts with none); at most 16
