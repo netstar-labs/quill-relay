@@ -139,11 +139,24 @@ func (s *Server) handleEnrol(c *call) error {
 		// The log may say more than the answer does.
 		refused.cause = errors.New("key " + key.String() + " from " + addr.String())
 		return refused
+	case errors.Is(err, keys.ErrUnavailable):
+		return keysBusy(err)
 	case err != nil:
 		return errors.Join(errStorage, err)
 	}
 	s.log.Info("key enrolled", "principal", bound.Principal, "key", key.String(), "issued_by", bound.By, "addr", c.r.RemoteAddr)
 	return c.json(wire.EnrolResponse{Principal: bound.Principal})
+}
+
+// keysBusy answers a change of the bindings that was not made because they
+// could not be had in time (keys.ErrUnavailable: the file's lock is held past
+// the store's wait, or the file cannot be read): 503 busy with a Retry-After, as
+// a request whose key cannot be checked is answered, so that the client knows
+// nothing was bound and its token is unspent.
+func keysBusy(err error) *refusal {
+	ref := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the relay cannot change keys now")
+	ref.retry, ref.cause, ref.bound = retryBusy, err, boundKeyStore
+	return ref
 }
 
 // handleRotate starts a key rotation for the caller: it answers with a secret
@@ -171,6 +184,8 @@ func (s *Server) handleRotate(c *call) error {
 		return refused
 	case errors.Is(err, keys.ErrFull):
 		return refuse(http.StatusTooManyRequests, wire.CodePrincipalBusy, "%v", err)
+	case errors.Is(err, keys.ErrUnavailable):
+		return keysBusy(err)
 	case err != nil:
 		return errors.Join(errStorage, err)
 	}

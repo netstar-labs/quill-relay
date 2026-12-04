@@ -169,7 +169,7 @@ func (id *identity) learn(resp *http.Response) {
 // status, or the request was never sent (the connection was not made, or the
 // TLS handshake failed before any of the request was written), the key file is
 // removed again. If the relay answers 503 with its code busy and a Retry-After,
-// it refused before it read the token: the key file is removed, nothing is
+// it refused before it bound anything: the key file is removed, nothing is
 // probed, and the error says that the token is unspent and when to try it again.
 // If the relay answers any other 5xx, or its answer is lost, the relay
 // may have bound the key all the same, so Enrol asks the relay whether the key
@@ -231,9 +231,10 @@ func Enrol(ctx context.Context, token, path string) (principal string, err error
 }
 
 // notProcessed reports whether the refusal is the relay's own 503 busy with a
-// Retry-After: the relay answers so only before it has read the request, and
-// never after it has bound a key. The code and the header tell it from any other
-// 5xx, which may follow a binding; the status alone does not.
+// Retry-After: the relay answers so only before it has read the request, or
+// when its key bindings could not be changed, and never after it has bound a
+// key. The code and the header tell it from any other 5xx, which may follow a
+// binding; the status alone does not.
 func (e *StatusError) notProcessed() bool {
 	return e.Status == http.StatusServiceUnavailable && e.Code == wire.CodeBusy && e.RetryAfter > 0
 }

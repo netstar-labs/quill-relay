@@ -682,7 +682,7 @@ func (s *Server) route(methods routes) http.Handler {
 // The bounds a refusal names that are not a limit: states of the relay.
 const (
 	boundClosing  = "closing"   // the relay is stopping
-	boundKeyStore = "key_store" // the keys could not be checked
+	boundKeyStore = "key_store" // the keys could not be checked, or changed
 )
 
 // named adds to a lease_held or lease_lost refusal the topic and the consumer it was about, for the log: a

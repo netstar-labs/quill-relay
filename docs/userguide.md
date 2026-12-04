@@ -717,7 +717,8 @@ same file.
   with one code, 503 `busy` or 429 `principal_busy`, so a line names the one that was hit in `bound`: the limit to
   raise (`limits.concurrent`, `limits.per_principal`, `limits.waiting`, `limits.waiting_per_principal`, `limits.leases`,
   `limits.leases_per_principal`, `limits.enrol_attempts`, `limits.enrol_attempts_per_address`) or `closing` (the relay is
-  stopping) or `key_store` (the keys could not be read, with the reason in `cause`). Each bound has its own line a minute,
+  stopping) or `key_store` (the keys could not be read, or, at enrolment and rotation, changed within 5 seconds of
+  waiting for the bindings file's lock, with the reason in `cause`). Each bound has its own line a minute,
   so one that is met behind another is not hidden by it. A `lease_held` or `lease_lost` line says the `topic` and the
   `consumer`. A line for a request refused at its slot (`principal_busy` or `busy`) says the `topic` the request was
   for, if the relay serves it. The principal's limit (`limits.per_principal`) is shared across all the topics it sends to,

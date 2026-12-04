@@ -344,7 +344,8 @@ func (s *Store) Status() (found bool, bound, pending int, err error) {
 }
 
 // change applies fn to the file's contents under the file lock and writes the
-// result. If fn fails, nothing is written.
+// result. If fn fails, nothing is written. An error that is ErrUnavailable means
+// nothing was written: the relay answers it as a request it did not process.
 func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	// The file lock is taken before mu, and for a bounded time: a holder that
 	// never lets go must not hold mu, which Close and a reload need, behind it.
@@ -400,7 +401,11 @@ func (s *Store) change(fn func(d *stored, now time.Time) error) error {
 	if err := atomicfile.WriteFile(s.path, append(out, '\n'), ""); err != nil {
 		return err
 	}
-	return s.load().err
+	if err := s.load().err; err != nil {
+		// Written, so not ErrUnavailable: the change may have been made.
+		return fmt.Errorf("the change was written, but the bindings cannot be read back: %v", err)
+	}
+	return nil
 }
 
 // checkBy refuses a by that is long or is not printable text: it is kept for the
