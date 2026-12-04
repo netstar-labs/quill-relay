@@ -65,7 +65,9 @@ type Options struct {
 	// MaxBatchBytes bounds one request's records (1 MiB), well under a relay's
 	// default body limit of 4 MiB, except that a request always carries at least
 	// one record, however large: a record over this goes alone. A relay that
-	// answers 413 makes the Producer halve its batches, whatever this says.
+	// answers 413 makes the Producer halve its batches, whatever this says, and so,
+	// until the link carries the larger batches again, do a request that times out
+	// and a 408 (the relay's read timeout fired on the upload).
 	MaxBatchBytes int
 	// RequestTimeout bounds one request, from sending it to reading the answer (30 s).
 	RequestTimeout time.Duration

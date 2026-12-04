@@ -236,3 +236,73 @@ func TestProducerShrinksTheBatchWhenARequestTimesOut(t *testing.T) {
 		}
 	}
 }
+
+// refusingOver408 answers 408 request_timeout, as a relay whose read_timeout fired
+// on the upload does, to a request of more than k records, and acknowledges the rest.
+func refusingOver408(k int) *script {
+	return &script{answer: func(_ int, req *wire.AppendRequest) (int, map[string]string) {
+		if req.Count > k {
+			return http.StatusRequestTimeout, nil
+		}
+		return http.StatusOK, nil
+	}}
+}
+
+// A link too slow to carry a batch within the relay's read_timeout gets a 408 from
+// the relay, not a timeout of its own, and a 408 at the same size fails the same way
+// for ever (W5-N1). It halves the batch as the client's own timeout does, at once.
+func TestStreamAppendShrinksTheBatchOnARelayRequestTimeout(t *testing.T) {
+	s := refusingOver408(8)
+	c := dial(t, serveTLS(t, s), nil)
+	st := c.Stream(testTopic, envelope.StreamID{13})
+	var waits []time.Duration
+	st.OnRetry = func(err error, wait time.Duration) {
+		var se *StatusError
+		if !errors.As(err, &se) || se.Status != http.StatusRequestTimeout {
+			t.Errorf("OnRetry(%v, %v), want the 408", err, wait)
+		}
+		waits = append(waits, wait)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ack, err := st.Append(ctx, 1, streamRecords(1, 64))
+	if err != nil || ack.Accepted != 64 || ack.HWM != 64 {
+		t.Fatalf("Append = %+v, %v; want all 64 acknowledged (%d requests)", ack, err, len(s.seen()))
+	}
+	var sizes []int
+	for _, r := range s.seen() {
+		sizes = append(sizes, r.count)
+	}
+	if want := "[64 32 16 8 8 8 8 8 8 8 8]"; fmt.Sprint(sizes) != want {
+		t.Fatalf("request sizes %v, want %s", sizes, want)
+	}
+	if fmt.Sprint(waits) != "[0s 0s 0s]" {
+		t.Fatalf("OnRetry waits %v, want three of 0: the batch is halved and sent again at once", waits)
+	}
+}
+
+// The Producer halves on a 408 too, and delivers everything.
+func TestProducerShrinksTheBatchOnARelayRequestTimeout(t *testing.T) {
+	s := refusingOver408(8)
+	c := dial(t, serveTLS(t, s), func(o *Options) { o.FlushInterval = time.Hour })
+	p := c.Topic(testTopic)
+	payloads := make([][]byte, 64)
+	for i := range payloads {
+		payloads[i] = payloadFor(uint64(i + 1))
+	}
+	if _, err := p.AppendBatch(payloads); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := p.Sync(ctx, 64); err != nil || p.Acked() != 64 {
+		t.Fatalf("Sync = %v with %d acknowledged; want all 64 (%d requests)", err, p.Acked(), len(s.seen()))
+	}
+	var sizes []int
+	for _, r := range s.seen() {
+		sizes = append(sizes, r.count)
+	}
+	if want := "[64 32 16 8 8 8 8 8 8 8 8]"; fmt.Sprint(sizes) != want {
+		t.Fatalf("request sizes %v, want %s", sizes, want)
+	}
+}

@@ -58,7 +58,7 @@ type Stream struct {
 	topic string
 	id    envelope.StreamID
 	limit int       // records per request after a 413 halved it; 0 is no limit
-	slow  slowLimit // records per request after a timeout halved it; it grows back
+	slow  slowLimit // records per request after a timeout or a 408 halved it; it grows back
 
 	// OnRetry, if set, is called before each wait to send again, with the
 	// error that caused it and the wait.
@@ -73,8 +73,9 @@ func (c *Client) Stream(topic string, id envelope.StreamID) *Stream {
 // Append sends records with stream sequences first, first+1, … and returns
 // when the relay has acknowledged all of them as durable. It retries for as
 // long as the context allows: with backoff on a 5xx, a 429 or an unreachable
-// relay, honouring Retry-After, and in smaller requests after a 413 or after a
-// request that timed out. It returns early only with the context's error or a
+// relay, honouring Retry-After, and in smaller requests after a 413, after a
+// request that timed out, or after a 408 (the relay's read timeout fired on the
+// upload). It returns early only with the context's error or a
 // refusal no retry can change. When the context ends, its error is joined with
 // the relay's last answer if that was of a version this client does not know.
 // The relay stores each sequence once, so the same call may be made again
@@ -104,11 +105,13 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 		if ctx.Err() != nil {
 			return total, stopped(ctx, unknown)
 		}
-		if timedOut(err) && n > 1 {
-			// The caller's context is live, so this is the request's own timeout:
-			// the link did not carry n records in RequestTimeout, and sending them
-			// again would take as long. The request may have been stored; the
-			// relay skips what it has when the first half comes again.
+		var se *StatusError
+		if (timedOut(err) || errors.As(err, &se) && se.Status == http.StatusRequestTimeout) && n > 1 {
+			// The caller's context is live, so this is the request's own timeout, or
+			// the relay's read timeout (a 408): the link did not carry n records in
+			// time, and sending them again would take as long. A request that timed
+			// out here may have been stored; the relay skips what it has when the
+			// first half comes again.
 			s.slow.timedOut(n)
 			if s.OnRetry != nil {
 				s.OnRetry(err, 0)
@@ -116,7 +119,6 @@ func (s *Stream) Append(ctx context.Context, first uint64, recs []StreamRecord) 
 			continue
 		}
 		var wait time.Duration
-		var se *StatusError
 		if errors.As(err, &se) {
 			if se.Status == http.StatusRequestEntityTooLarge && n > 1 {
 				s.limit = n / 2

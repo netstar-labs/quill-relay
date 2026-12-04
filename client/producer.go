@@ -39,7 +39,9 @@ func batchLen(count, limit, maxBytes int, payload func(i int) int) int {
 
 // slowLimit is the batch size a request that timed out teaches. A link too slow
 // to carry a full batch in RequestTimeout never answers it, however often it is
-// sent again (a timeout before the connection was made is not that: see timedOut), so the batch is halved and sent again at once. The relay stores
+// sent again (a timeout before the connection was made is not that: see timedOut), so the batch is halved and sent again at once. A 408, the
+// relay's read_timeout firing on the upload, is the same slow link seen from the
+// relay's end, and teaches the same. The relay stores
 // each sequence once, so a halved batch whose records the timed-out request had
 // stored is acknowledged as duplicates. It is kept apart from the limit a 413
 // sets, which is the relay's refusal and sticks: this is a spell of the link and
@@ -111,7 +113,7 @@ type Producer struct {
 	answer  error         // the relay's last answer that was retried (a 5xx, a 429, a version this client does not know), until an acknowledgement
 	closing bool          // Close was called
 	limit   int           // records per request after a 413 halved it; 0 is no limit
-	slow    slowLimit     // records per request after a timeout halved it; it grows back
+	slow    slowLimit     // records per request after a timeout or a 408 halved it; it grows back
 	gaps    uint64        // acknowledgements that reported a gap
 	changed chan struct{} // closed and replaced whenever acked, err or failing change
 
@@ -507,8 +509,8 @@ func backoff(base, limit time.Duration, attempt int) time.Duration {
 // send posts one request, the oldest buffered records that fit a batch, and
 // applies the answer. It returns a delay the relay asked for and the error
 // that says the records were not acknowledged. shrunk says the error was a
-// request that timed out and the batch was halved for the next one, which is
-// sent at once: the link is slow, not down.
+// request that timed out, or a 408, and the batch was halved for the next one,
+// which is sent at once: the link is slow, not down.
 func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 	p.mu.Lock()
 	first := p.acked + 1
@@ -529,6 +531,15 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 			p.limit = n / 2
 			p.mu.Unlock()
 			return 0, false, nil
+		}
+		if se.Status == http.StatusRequestTimeout && n > 1 {
+			// The relay's read timeout fired on the upload: the link did not carry n
+			// records in it. The same slow link as the request's own timeout below, and
+			// the same remedy: the relay stored nothing, and a smaller batch may arrive.
+			p.mu.Lock()
+			p.slow.timedOut(n)
+			p.mu.Unlock()
+			return 0, true, se
 		}
 		return se.RetryAfter, false, se
 	}

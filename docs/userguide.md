@@ -1065,7 +1065,7 @@ The status alone says whether to try again. The library does this for you; the t
 | 409 `lease_lost` | The lease ran out, or the relay restarted | Take the consumer again |
 | 409 `consumer_ahead` | The consumer's offset is beyond the log, after a restore | `commit` it back |
 | 409 `not_rewound` | A reset whose preconditions do not hold: the caller has no such stream, or its mark is not above the point asked for | Fix the caller |
-| 408 | The body did not arrive before the relay's `read_timeout` (a slow upload) | The library sends the request again |
+| 408 | The body did not arrive before the relay's `read_timeout` (a slow upload) | The library sends the request again, with half the records if it held more than one, until the link carries larger batches again |
 | 413 | The request, or one record, is too large | The library halves its batches; a single record over the limit is permanent |
 | 416 | The records asked for are gone | Resume after the range given |
 | 429 | Too many requests, waiting reads, leases or keys for this principal; or too many enrolment attempts | Retry |
