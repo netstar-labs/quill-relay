@@ -1049,9 +1049,17 @@ cell_retention() { # FROM-TAG TO-TAG
 	"$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $A -first 1 -sizes 100,100,100,100,100
 	sleep 3; "$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $B -first 1 -sizes 100
 	sleep 4; "$PC" streamappend -key "$D/prod.key" -relay "$URL" -stream $B -first 2 -sizes 100
-	sleep 3
+	# Record 7's segment goes at the first prune pass (every 2 s, at the relay's own phase) at least two
+	# whole seconds after its stamp: as late as 4 s after the append. A fixed sleep of 3 s saw to=6 once
+	# (W7-X1). Wait for the pass, up to 10 s; a relay that never deletes still fails the check below.
+	local rd i
+	for i in $(seq 20); do
+		rd=$("$PC" rawreq -key "$D/rdr.key" -relay "$URL" -path "/v1/topics/events/records?from=1" 2>&1)
+		case $rd in *" to=7") break ;; esac
+		sleep 0.5
+	done
 	echo "stat under $F: $(rcli "$F" stat -identity "$D/rdr.key" -topic events | tr '\n' ' ')"
-	echo "read-deleted: $("$PC" rawreq -key "$D/rdr.key" -relay "$URL" -path "/v1/topics/events/records?from=1" 2>&1)"
+	echo "read-deleted: $rd"
 	stop_relay "$D" || echo "the relay did not stop"
 	start_relay "$D" "$Tt" || { echo "the relay of ref $Tt did not start"; tail -n 5 "$(lastlog "$D")"; return 1; }
 	echo "retry of stream A's acknowledged batch under $Tt:"
