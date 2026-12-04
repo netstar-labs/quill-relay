@@ -152,6 +152,9 @@ cat > "$out/quill-relay_${version}.cdx.json" <<JSON
 }
 JSON
 
-(cd "$out" && shasum -a 256 -- *.tar.gz *.cdx.json > SHA256SUMS)
+# The notices are also an asset of their own, so that a reader who has not unpacked an archive
+# can read them; every file the release publishes is one SHA256SUMS vouches for.
+[ ! -f THIRD-PARTY-NOTICES ] || cp THIRD-PARTY-NOTICES "$out/"
+(cd "$out" && shasum -a 256 -- *.tar.gz *.cdx.json $(ls THIRD-PARTY-NOTICES 2>/dev/null) > SHA256SUMS)
 echo "==> $out"
 ls -1 "$out"

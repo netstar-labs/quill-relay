@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -93,6 +94,7 @@ func runScript(t *testing.T, goenv, tag string, annotated bool, env ...string) r
 	write("go.mod", "module example.test/relay\n\ngo 1.27\ntoolchain "+runtime.Version()+"\n\nrequire "+fixtureModule+" "+fixtureVersion+"\n", 0o644)
 	write("go.sum", fixtureGoSum(), 0o644)
 	write("README.md", "readme\n", 0o644)
+	write("THIRD-PARTY-NOTICES", "notices\n", 0o644)
 	mktar, err := os.ReadFile(filepath.Join("mktar", "main.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -390,22 +392,49 @@ func TestReleaseBuildsAnAnnotatedTag(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(r.repo, "build", "install", "quill-relay_"+tag+"_linux_amd64.tar.gz")); err != nil {
 				t.Error(err)
 			}
+
+			// Every file the release publishes (gh release create build/install/*) is one
+			// SHA256SUMS vouches for, the notices included: they are an asset of their own.
+			sums, err := os.ReadFile(filepath.Join(r.repo, "build", "install", "SHA256SUMS"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := map[string]bool{}
+			for line := range strings.Lines(string(sums)) {
+				if f := strings.Fields(line); len(f) == 2 {
+					listed[f[1]] = true
+				}
+			}
+			files, err := os.ReadDir(filepath.Join(r.repo, "build", "install"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, f := range files {
+				names = append(names, f.Name())
+				if f.Name() != "SHA256SUMS" && !listed[f.Name()] {
+					t.Errorf("build/install/%s is published but SHA256SUMS does not list it:\n%s", f.Name(), sums)
+				}
+			}
+			if !slices.Contains(names, "THIRD-PARTY-NOTICES") {
+				t.Errorf("build/install does not hold THIRD-PARTY-NOTICES: %v", names)
+			}
 		})
 	}
 }
 
 // archiveTarSHA256 is, for each target, the SHA-256 of the uncompressed tar stream that the
 // script writes for the throwaway repository of runScript, tagged v0.2.0: one directory,
-// README.md, and three empty binaries, all stamped with commitDate, owner 0:0, modes 0755 and
+// README.md, THIRD-PARTY-NOTICES, and three empty binaries, all stamped with commitDate, owner 0:0, modes 0755 and
 // 0644. The stream is a function of those inputs alone, so the constants are the same on every
 // OS and with every tar. That is what the old script got wrong: GNU tar and bsdtar write
 // different bytes for the same header (the terminator of each numeric field), so the old
 // archives, and their lines in SHA256SUMS, depended on which tar the builder had.
 var archiveTarSHA256 = map[string]string{
-	"linux_amd64":  "f1173a0e2784c493ba0b6efba01a2d953320ba9bdf174575b7a8a33de7e3ba70",
-	"linux_arm64":  "f83a24ddcf285c8877a45694dadd7b5b3657ad62a1679de0239aa85b3c9034f1",
-	"darwin_amd64": "3b4fd20690f68dd607aa21e089331ca6ce6fd474cebc630e9ad95ae5742b2099",
-	"darwin_arm64": "37876deb852342b52356f212a852b0066d570c5e86a2a94c08b509c550d86aeb",
+	"linux_amd64":  "5e5a0c55f719166c9bb62cc549b2421e33848b2ce1fb0c12321a8ba77976f45a",
+	"linux_arm64":  "028d07f8d3a63858463b6fa9966b1133bbc946c5d6af5105975946f9982742a7",
+	"darwin_amd64": "ee13b9c2cce15c96f66fd0cdaead5545fb449ccde67df883e8fadedc168bc47e",
+	"darwin_arm64": "49d0e4c255e144d0fe352d5b8b5676dee9c041aa59743c9af51243481d881454",
 }
 
 // TestReleaseArchivesDoNotDependOnTheBuilder reads the archives the script wrote. SHA256SUMS
@@ -472,6 +501,7 @@ func TestReleaseArchivesDoNotDependOnTheBuilder(t *testing.T) {
 			want := []entry{
 				{name + "/", 0o755, true},
 				{name + "/README.md", 0o644, false},
+				{name + "/THIRD-PARTY-NOTICES", 0o644, false},
 				{name + "/quill-relay", 0o755, false},
 				{name + "/quill-relayd", 0o755, false},
 				{name + "/quill-ship", 0o755, false},
