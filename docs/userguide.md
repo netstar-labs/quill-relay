@@ -191,7 +191,8 @@ in the error how many are stored and on which stream, so that a retry of the who
 twice. When the relay refuses for good (a 403 or a 413, for example), the error reads "N of M records are stored
 on stream S; the rest were refused", with the relay's answer: N is what the relay acknowledged, and nothing of a
 refused request was stored, so the records after the first N are the ones to send again; but records of an
-earlier request whose answer was lost may be stored and not counted in N (see `Producer.Acked` below). When the relay cannot be
+earlier request whose answer was lost may be stored and not counted in N, and then the error says "at least N of M
+records are stored", and sending the rest again may store some of them twice and loses none (see `Producer.Acked` and `Producer.MaybeStored` below). When the relay cannot be
 reached or is not answering, the command cannot know, and says that the records appended "may or may not be
 stored"; where the relay answered with a 5xx or a 429 that it still gives, the message ends with
 `(the relay's last answer: relay: 500 storage: ...)` after the context's error, so that a relay that is failing
@@ -251,7 +252,9 @@ What to know:
   stops, and `Append` and `Sync` return that error. `Producer.Acked()` then says how many records of the stream
   the relay has acknowledged (those up to that sequence; a refused request stored nothing). It counts only what
   the relay acknowledged: records of an earlier request that the relay stored but whose answer was lost are not
-  counted until a later answer covers them, so after a refusal it can be lower than the number stored. The records it still held were not delivered:
+  counted until a later answer covers them, so after a refusal it can be lower than the number stored;
+  `Producer.MaybeStored()` says whether it can (a request ended with no answer or a 5xx and its records are still unacknowledged),
+  and `quill-relay append` says "at least N" then. The records it still held were not delivered:
   `Close` returns the error joined with an `ErrUndelivered` that says how many and from which sequence, so
   `errors.Is(err, ErrUndelivered)` and `errors.As(err, &statusErr)` both hold. The next call of
   `Client.Topic` for that topic returns a **new producer on a new stream**, so a fixed relay (a key enrolled

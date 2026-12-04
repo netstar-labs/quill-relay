@@ -416,9 +416,13 @@ func appendLines(ctx context.Context, fs *flag.FlagSet, args []string, stdin io.
 	case syncErr != nil:
 		if refusedForGood(syncErr) {
 			// A request refused for good stored nothing, but an earlier request whose
-			// answer was lost may have stored records Acked does not count, so the
-			// count is a lower bound (the message is unhedged: CLI output, held).
-			err = fmt.Errorf("%d of %d records are stored on stream %x; the rest were refused: %w", p.Acked(), last, stream, syncErr)
+			// answer was lost may have stored records Acked does not count: then the
+			// count is a lower bound, and the message says so.
+			atLeast := ""
+			if p.MaybeStored() {
+				atLeast = "at least "
+			}
+			err = fmt.Errorf("%s%d of %d records are stored on stream %x; the rest were refused: %w", atLeast, p.Acked(), last, stream, syncErr)
 		} else {
 			err = fmt.Errorf("%d records were appended on stream %x and the relay has not acknowledged every one; they may or may not be stored: %w", last, stream, syncErr)
 		}

@@ -107,6 +107,7 @@ type Producer struct {
 	acked   uint64        // every sequence up to here is durable on the relay
 	err     error         // permanent: the relay refused, and no retry can help
 	failing bool          // the last attempt did not get an acknowledgement
+	unsure  bool          // a request ended with no acknowledgement and may have been stored, and records are still unacknowledged
 	answer  error         // the relay's last answer that was retried (a 5xx, a 429, a version this client does not know), until an acknowledgement
 	closing bool          // Close was called
 	limit   int           // records per request after a 413 halved it; 0 is no limit
@@ -205,11 +206,22 @@ func (p *Producer) Gaps() uint64 {
 // later answer covers them. Once the Producer has stopped because the relay
 // refused for good, a request refused for good stored nothing, but Acked can
 // still be lower than the number stored, by the records of such an earlier
-// request, which the refusal did not cover.
+// request, which the refusal did not cover; MaybeStored says whether there can be any.
 func (p *Producer) Acked() uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.acked
+}
+
+// MaybeStored reports whether the relay may hold records that Acked does not count:
+// a request carrying records that are still unacknowledged was sent and ended with no
+// answer (a timeout, a dropped connection) or a 5xx, which do not say that nothing was
+// stored. After a refusal for good, Acked is then a lower bound of the records stored,
+// not their number. It is false again once every record sent has been acknowledged.
+func (p *Producer) MaybeStored() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.unsure
 }
 
 // StreamID returns the producer's stream ID.
@@ -452,6 +464,9 @@ func (p *Producer) drain() bool {
 			if se != nil || errors.Is(err, wire.ErrVersion) {
 				p.answer = err // kept to be named when Sync or Close gives up
 			}
+			if se == nil || se.Status >= 500 { // no answer, or one that does not say nothing was stored
+				p.unsure = true
+			}
 			if !p.failing {
 				p.failing = true
 				p.signal()
@@ -552,6 +567,9 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 	}
 	p.recs = slices.Delete(p.recs, 0, n)
 	p.acked += uint64(n)
+	if len(p.recs) == 0 {
+		p.unsure = false
+	}
 	p.signal()
 	p.mu.Unlock()
 	return 0, false, nil

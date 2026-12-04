@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -215,6 +216,56 @@ func TestAckedCountsWhatTheRelayAcknowledged(t *testing.T) {
 	}
 	if got := p.Acked(); got != 1 {
 		t.Fatalf("Acked after a refusal for good of the next two = %d, want 1", got)
+	}
+}
+
+// MaybeStored says whether the relay may hold records Acked does not count: a request that
+// ended with no answer or a 5xx, whose records are still unacknowledged, may have been
+// stored; a 429 or a refusal for good stored nothing; and an acknowledgement of everything
+// sent ends the doubt.
+func TestMaybeStoredSaysWhetherALostAnswerLeavesUncountedRecords(t *testing.T) {
+	cases := []struct {
+		name    string
+		answers []int // the status of each request in turn; -1 drops the connection
+		want    bool
+	}{
+		{"refused at once", []int{403}, false},
+		{"a 429, then refused", []int{429, 403}, false},
+		{"a 500, then refused", []int{500, 403}, true},
+		{"a dropped connection, then refused", []int{-1, 403}, true},
+		{"a 500, then acknowledged", []int{500, 200, 403}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &script{answer: func(n int, _ *wire.AppendRequest) (int, map[string]string) {
+				if n > len(tc.answers) {
+					return http.StatusForbidden, nil
+				}
+				if tc.answers[n-1] == -1 {
+					panic(http.ErrAbortHandler)
+				}
+				return tc.answers[n-1], nil
+			}}
+			c := dial(t, serveTLS(t, s), func(o *Options) { o.backoff = 20 * time.Millisecond; o.FlushInterval = time.Hour })
+			p := c.Topic(testTopic)
+			seq, _ := p.Append([]byte("x"))
+			if slices.Contains(tc.answers, 200) {
+				if err := p.Sync(context.Background(), seq); err != nil {
+					t.Fatal(err)
+				}
+				if p.MaybeStored() {
+					t.Fatal("MaybeStored after every record was acknowledged")
+				}
+				seq, _ = p.Append([]byte("y"))
+			}
+			var se *StatusError
+			if err := p.Sync(context.Background(), seq); !errors.As(err, &se) || se.Status != http.StatusForbidden {
+				t.Fatalf("Sync = %v, want the 403", err)
+			}
+			if got := p.MaybeStored(); got != tc.want {
+				t.Fatalf("MaybeStored = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

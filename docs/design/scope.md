@@ -86,7 +86,8 @@ It is not a message broker cluster: one relay host, no replication, no consumer 
 | `(*Client).Topic(name) *Producer` | One Producer, and so one stream, per topic for a client, until the Producer stops on a refusal that no retry can change; the next call then starts a new Producer on a new stream (decision 50) |
 | `Append(payload)` / `AppendBatch(payloads)` | Buffer records into the stream; sent in batches by size and interval, as quill buffers |
 | `Flush()` / `Sync(ctx, streamSeq)` / `Close()` | Send now; block until acknowledged as durable; flush and stop. `SyncAppends` makes every append synchronous |
-| `Acked()` | The highest stream sequence the relay has acknowledged as durable: after a refusal for good, how many records are stored |
+| `Acked()` | The highest stream sequence the relay has acknowledged as durable: after a refusal for good, how many records are stored, or at least that many when `MaybeStored()` is true |
+| `MaybeStored()` | Whether a request that ended with no answer or a 5xx carried records still unacknowledged, so that the relay may hold records `Acked` does not count |
 | `(*Client).Reader(topic)` | `Read`, `ReadWait`, `Records`, `Follow`, `Head`, `Stat`, `OffsetForTime`: quill's `Reader` shape over the network |
 | `(*Reader).Consumer(name, opts)` | Take the lease: `Offset`, `Commit`, `SeekToTime`, `Lag`, `Records`, `Follow`, `Close` (releases the lease) |
 

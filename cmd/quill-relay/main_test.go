@@ -700,6 +700,167 @@ func TestAnAppendThatTheRelayRefusesForGoodSaysHowManyAreStored(t *testing.T) {
 	})
 }
 
+// A request that the relay stored and whose answer was lost, followed by a retry that the
+// relay refuses for good, leaves the acknowledged count below the stored one. The command
+// then says "at least N of M records are stored", not that N are: a user told N reruns the
+// records after the first N, and the relay stores the ones of the lost answer twice. A
+// proxy in front of the relay swallows what the relay says to the first request until the
+// retry arrives, which the authorizer answers 403. The first request waits out the client's
+// request timeout (30 s, which the command does not set).
+func TestAnAppendWhoseAnswerWasLostAndWhoseRetryWasRefusedSaysAtLeast(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out the client's 30 s request timeout")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	proxy := newCutProxy(t)
+	addr := serveRelayOpts(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`, relayOpts{
+		log: quill.Config{Retention: -1},
+		wrap: func(a server.Authorizer) server.Authorizer {
+			return &lostAnswer{Authorizer: a, proxy: proxy}
+		},
+	})
+	proxy.setTarget(addr)
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+
+	exit, out, stderr := cmd(t, "one\ntwo\n", "append", "-identity", identity, "-relay", "https://"+proxy.ln.Addr().String(), "-topic", "events")
+	stored := 0
+	if got := ok(t, "", "read", "-identity", identity, "-topic", "events"); got != "" {
+		stored = len(strings.Split(got, "\n"))
+	}
+	t.Logf("exit %d, stdout %q, stderr %q, %d records stored", exit, out, stderr, stored)
+	if exit != exitError || out != "" {
+		t.Fatalf("exit %d, stdout %q", exit, out)
+	}
+	if stored == 0 {
+		t.Fatal("nothing was stored: the case does not test a lost answer")
+	}
+	var n, m int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(stderr, "quill-relay append: "), "at least %d of %d records are stored on stream", &n, &m); err != nil {
+		t.Fatalf("stderr does not begin with a lower bound of the stored records: %v: %q", err, stderr)
+	}
+	if m != 2 || n >= stored {
+		t.Errorf("says at least %d of %d, with %d stored: the case wants a count below the stored one, of 2 records", n, m, stored)
+	}
+	for _, want := range []string{"403", "forbidden"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %q", want, stderr)
+		}
+	}
+}
+
+// lostAnswer is an authorizer that lets the first append be stored and has the proxy swallow
+// its answer, and refuses every later one for good once the proxy lets answers through again.
+type lostAnswer struct {
+	server.Authorizer
+	proxy   *cutProxy
+	appends atomic.Int64
+}
+
+func (a *lostAnswer) Authorize(acc server.Access) bool {
+	if acc.Op != server.OpAppend {
+		return a.Authorizer.Authorize(acc)
+	}
+	if a.appends.Add(1) == 1 {
+		a.proxy.swallow(true)
+		return a.Authorizer.Authorize(acc)
+	}
+	a.proxy.swallow(false)
+	return false
+}
+
+// cutProxy forwards TCP to target. While swallow(true) is in force, what the target sends
+// on a connection that was open when it was set goes nowhere: the client sees a relay that
+// took its request and never answered. Connections made later are not affected.
+type cutProxy struct {
+	ln net.Listener
+
+	mu     sync.Mutex
+	target string // set before the first connection
+	conns  []*cutConn
+}
+
+type cutConn struct {
+	client, relay net.Conn
+	swallowing    atomic.Bool
+}
+
+func newCutProxy(t *testing.T) *cutProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &cutProxy{ln: ln}
+	t.Cleanup(func() {
+		ln.Close()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, c := range p.conns {
+			c.client.Close()
+			c.relay.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.serve(c)
+		}
+	}()
+	return p
+}
+
+func (p *cutProxy) setTarget(addr string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.target = addr
+}
+
+func (p *cutProxy) serve(client net.Conn) {
+	p.mu.Lock()
+	target := p.target
+	p.mu.Unlock()
+	relay, err := net.Dial("tcp", target)
+	if err != nil {
+		client.Close()
+		return
+	}
+	c := &cutConn{client: client, relay: relay}
+	p.mu.Lock()
+	p.conns = append(p.conns, c)
+	p.mu.Unlock()
+	go func() {
+		io.Copy(relay, client)
+		relay.Close()
+	}()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := relay.Read(buf)
+		if n > 0 && !c.swallowing.Load() {
+			client.Write(buf[:n])
+		}
+		if err != nil {
+			client.Close()
+			return
+		}
+	}
+}
+
+// swallow sets whether the connections open now drop what the relay sends them.
+func (p *cutProxy) swallow(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		c.swallowing.Store(on)
+	}
+}
+
 // A client that cannot save the relay's next key works until the relay moves and is then locked
 // out, so the command says so when it happens, on standard error, and says nothing otherwise.
 func TestACommandSaysWhenItCannotSaveTheRelaysNextKey(t *testing.T) {
