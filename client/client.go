@@ -507,6 +507,24 @@ func controlOn[T any](c *Client, l lane, ctx context.Context, method, path strin
 	ctx, cancel := context.WithTimeout(ctx, c.opt.RequestTimeout)
 	defer cancel()
 	answer, err := c.callOn(l, ctx, method, path, query, lease, raw)
+	// A GET answered 503 busy with a Retry-After was not processed (a relay whose
+	// log did not answer in time, A1d-S3): it is asked again after the wait the
+	// relay named, within RequestTimeout, and the last answer is returned when that
+	// ends. A POST is the caller's to retry.
+	for method == http.MethodGet {
+		var se *StatusError
+		if !errors.As(err, &se) || !se.notProcessed() {
+			break
+		}
+		wait := time.NewTimer(se.RetryAfter)
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return out, err
+		case <-wait.C:
+		}
+		answer, err = c.callOn(l, ctx, method, path, query, lease, raw)
+	}
 	if err != nil {
 		return out, err
 	}

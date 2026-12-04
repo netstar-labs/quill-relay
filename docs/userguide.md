@@ -661,7 +661,8 @@ same file.
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
   on errors that matches on the message. The routes a client reads a topic's figures through (`stat`, `head`,
   `consumers` and `offset`) wait the same quarter of a second and then answer 503 `busy` with `Retry-After: 1`,
-  which clients retry, logged with `bound=locked_figures` and the `topic`; a request whose client goes away stops
+  which the Go client, and so `quill-relay`, asks again after that second until its request timeout (30 s) ends,
+  logged with `bound=locked_figures` and the `topic`; a request whose client goes away stops
   waiting at once, so neither holds its place among the requests in flight while the disk is stalled. The read such
   a request started still waits for the disk, and until it ends the topic's next reads on those routes are answered
   503 `busy` at once, without waiting.
