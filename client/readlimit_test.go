@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -21,14 +22,22 @@ func TestReadRefusesMoreRecordsThanAskedFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var asked atomic.Value // the limit of the last request
+	// The limit of each records request, by the offset it read from. Each case reads from an
+	// offset of its own, so that what it finds is its own request's limit and not that of the
+	// last request to reach this address, which could be another process's or a leftover of
+	// another test's.
+	var mu sync.Mutex
+	asked := map[string]string{}
 	var answer atomic.Int64
 	ts := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/head") {
 			w.Write([]byte(`{"head":1000000}`))
 			return
 		}
-		asked.Store(r.URL.Query().Get("limit"))
+		q := r.URL.Query()
+		mu.Lock()
+		asked[q.Get("from")] = q.Get("limit")
+		mu.Unlock()
 		n := int(answer.Load())
 		b := wire.AppendFramesHeader(nil, n)
 		for seq := 1; seq <= n; seq++ {
@@ -37,7 +46,7 @@ func TestReadRefusesMoreRecordsThanAskedFor(t *testing.T) {
 		w.Write(b)
 	}))
 	rd := dial(t, ts, nil).Reader(testTopic)
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name    string
 		limit   int
 		answer  int
@@ -52,9 +61,13 @@ func TestReadRefusesMoreRecordsThanAskedFor(t *testing.T) {
 		{"a negative limit is no limit", -5, maxAnswerRecords + 1, strconv.Itoa(maxAnswerRecords), true},
 	} {
 		answer.Store(int64(tc.answer))
-		recs, err := rd.Read(1, tc.limit)
-		if got := asked.Load(); got != tc.asked {
-			t.Errorf("%s: asked for limit=%v, want %s", tc.name, got, tc.asked)
+		from := 1000 + i
+		recs, err := rd.Read(uint64(from), tc.limit)
+		mu.Lock()
+		got, made := asked[strconv.Itoa(from)]
+		mu.Unlock()
+		if !made || got != tc.asked {
+			t.Errorf("%s: asked for limit=%q (a request from offset %d was made: %v), want %s", tc.name, got, from, made, tc.asked)
 		}
 		switch {
 		case tc.refused && (err == nil || recs != nil || !strings.Contains(err.Error(), "unusable answer")):
