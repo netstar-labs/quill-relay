@@ -449,6 +449,11 @@ for rec, err := range cons.Follow(ctx) {
 }
 ```
 
+- **Commit every few hundred records, or about once a second,** not after each record as the example does to stay
+  short. Each commit writes and fsyncs the consumer's offset file on the relay's disk, which the topic's appends
+  share, so a consumer that commits often is held to the disk's pace, and slows the appends beside it. The commits
+  of different consumers do not wait for each other. What a restart delivers again is what came after the last
+  commit, so committing less often means more records delivered twice.
 - One client at a time holds a consumer, through a **lease** of 30 seconds that the client renews in the
   background. A second client gets `ErrLeaseHeld`, with the time the lease ends. A client that vanishes loses
   the lease when it runs out.
