@@ -216,8 +216,10 @@ func TestStreamAppendAgainstASlowRelayIsUnchanged(t *testing.T) {
 // a request times out, and are sent again without waiting for the next flush.
 func TestProducerShrinksTheBatchWhenARequestTimesOut(t *testing.T) {
 	s := &script{answer: ok}
-	c := dial(t, serveTLS(t, carrying(s, 20*time.Millisecond)), func(o *Options) {
-		o.RequestTimeout = 500 * time.Millisecond
+	// 16 records take 800 ms and 32 take 1.6 s: the timeout is 400 ms from each, as in
+	// TestStreamAppendShrinksTheBatchWhenARequestTimesOut.
+	c := dial(t, serveTLS(t, carrying(s, 50*time.Millisecond)), func(o *Options) {
+		o.RequestTimeout = 1200 * time.Millisecond
 		o.FlushInterval = time.Hour
 	})
 	p := c.Topic(testTopic)
@@ -228,7 +230,7 @@ func TestProducerShrinksTheBatchWhenARequestTimesOut(t *testing.T) {
 	if _, err := p.AppendBatch(payloads); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // the test takes about 6 s
 	defer cancel()
 	if err := p.Sync(ctx, 64); err != nil {
 		t.Fatalf("Sync: %v", err)

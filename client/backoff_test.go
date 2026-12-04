@@ -47,8 +47,10 @@ func TestCloseWakesABackoffSleep(t *testing.T) {
 // they do not count as attempts that make the next backoff longer.
 func TestAProducerSendsAHalvedBatchAtOnceAfterATimeout(t *testing.T) {
 	s := &script{answer: ok}
-	c := dial(t, serveTLS(t, carrying(s, 20*time.Millisecond)), func(o *Options) {
-		o.RequestTimeout = 500 * time.Millisecond
+	// 16 records take 800 ms and 32 take 1.6 s: the timeout is 400 ms from each, so that a
+	// stalled machine neither times out a batch that fits nor lets one that does not fit through.
+	c := dial(t, serveTLS(t, carrying(s, 50*time.Millisecond)), func(o *Options) {
+		o.RequestTimeout = 1200 * time.Millisecond
 		o.FlushInterval = time.Hour
 		o.backoff, o.backoffTo = 4*time.Second, 4*time.Second
 	})
@@ -61,16 +63,16 @@ func TestAProducerSendsAHalvedBatchAtOnceAfterATimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	begun := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := p.Sync(ctx, 64); err != nil {
 		t.Fatal(err)
 	}
-	// 64 and 32 records time out (500 ms each), then four requests of 16 take 320 ms each:
-	// about 2.3 s. With a backoff of 3 to 4 s before each halving it was about 9 s.
+	// 64 and 32 records time out (1.2 s each), then four requests of 16 take 800 ms each:
+	// about 5.6 s. With the backoff of 4 s before each halving it would be about 13.6 s.
 	took := time.Since(begun)
 	t.Logf("two halvings took %v", took)
-	if took > 5*time.Second {
+	if took > 9500*time.Millisecond {
 		t.Fatalf("two halvings took %v: the Producer waited out a backoff between them", took)
 	}
 	for _, r := range s.seen() {
