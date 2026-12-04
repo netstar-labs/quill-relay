@@ -645,6 +645,17 @@ func (h *harness) spentTokensRefused() {
 		path := filepath.Join(h.dir, "second-"+who+".key")
 		principal, err := client.Enrol(context.Background(), token, path)
 		var refusal *client.StatusError
+		// The relay admits 5 enrolment attempts a minute from one address and answers the
+		// sixth 429 before it looks at the token, so with more than four edges the check waits
+		// for the next minute, as the answer says, and asks again: the 429 proves nothing.
+		for try := 0; try < 3 && errors.As(err, &refusal) && refusal.Status == 429 && refusal.Code == "rate_limited"; try++ {
+			wait := refusal.RetryAfter
+			if wait <= 0 || wait > time.Minute {
+				wait = time.Minute
+			}
+			time.Sleep(wait + time.Second)
+			principal, err = client.Enrol(context.Background(), token, path)
+		}
 		if err == nil || !errors.As(err, &refusal) || refusal.Status != 403 || refusal.Code != "enrol_refused" {
 			h.t.Fatalf("a second redemption of %s's token: enrolled as %q, or the wrong refusal: %v", who, principal, err)
 		}
@@ -985,6 +996,7 @@ func TestLive(t *testing.T) {
 				c.Close()
 			}
 		}()
+		floodStart := time.Now()
 		for range flood {
 			c, err := net.DialTimeout("tcp", h.addr, 5*time.Second)
 			if err != nil {
@@ -996,6 +1008,7 @@ func TestLive(t *testing.T) {
 			t.Fatalf("only %d connections could be opened: the flood is not one", len(conns))
 		}
 		// In effect: the relay has closed all but its bound for one address.
+		floodTook := time.Since(floodStart)
 		time.Sleep(2 * time.Second)
 		open := 0
 		for _, c := range conns {
@@ -1006,11 +1019,18 @@ func TestLive(t *testing.T) {
 		}
 		t.Logf("%d connections opened from one address, %d still open after two seconds", len(conns), open)
 		// The bound from both sides: not above it, and not far below it (this host's
-		// own observer may hold a few of the slots).
+		// own clients hold some of the slots, and more of them under load: 116 were
+		// seen at 8 edges on a loaded machine, so the floor is three quarters of the bound).
 		if open > perAddress {
 			t.Fatalf("%d idle connections from one address are still open: the bound per address is %d", open, perAddress)
 		}
-		if open < perAddress-8 {
+		// A silent connection is closed by the relay's header_timeout (10 s), so on a machine
+		// so loaded that the dials took more than 6 s the first of them are gone for that
+		// reason (56 of 128 were seen so, at a load average above 300): the floor is then
+		// not a statement about the bound, and is skipped, with the log saying so.
+		if floodTook > 6*time.Second {
+			t.Logf("the flood took %s: the floor of the bound is not checked (header_timeout closes silent connections at 10 s)", floodTook.Round(time.Millisecond))
+		} else if open < perAddress*3/4 {
 			t.Fatalf("only %d idle connections from one address are still open: the relay keeps fewer than the %d its bound per address allows", open, perAddress)
 		}
 		// The edges, at other addresses, are served through it, with their shippers
