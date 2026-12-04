@@ -196,7 +196,8 @@ records are stored", and sending the rest again may store some of them twice and
 reached or is not answering, the command cannot know, and says that the records appended "may or may not be
 stored"; where the relay answered with a 5xx or a 429 that it still gives, the message ends with
 `(the relay's last answer: relay: 500 storage: ...)` after the context's error, so that a relay that is failing
-is told from one that cannot be reached. See `Producer.Acked` below for what a program can ask. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
+is told from one that cannot be reached, and where it showed a key the key file does not pin, with
+`(the relay's last answer: ...: the relay's key is not pinned: it showed PIN)`. See `Producer.Acked` below for what a program can ask. The first `SIGINT` or `SIGTERM` ends the command the same way, even while it waits for more
 input: it stops reading, waits (up to 10 s) for the records it has appended, and exits with status 1 and an
 error that says how many are stored and on which stream. A second signal ends it at once.
 
@@ -274,7 +275,8 @@ What to know:
   example `context deadline exceeded (the relay's last answer: relay: 500 storage: ...)`; `errors.As` finds the
   `*StatusError` in it, and `errors.Is` still finds the context's error and `ErrUndelivered`. One acknowledgement
   forgets the answer, so a producer that the relay acknowledged and that is now stuck for another reason (the relay
-  cannot be reached) does not name an old 5xx. Only the last answer is kept, not a count or a time, and a producer
+  cannot be reached) does not name an old 5xx. A relay that shows a key the key file does not pin is retried and named
+  the same way, `the relay's key is not pinned: it showed PIN`, and `errors.Is` finds `ErrPin`. Only the last answer is kept, not a count or a time, and a producer
   whose caller never calls `Sync` or `Close` has no way to read it: the relay's own log names the cause.
 
 ## Shipping an edge log
@@ -1007,9 +1009,9 @@ be given the new one by hand. The relay never makes a key itself: with the file 
 A client that has the wrong pin is not told by the relay, which logs nothing for a refused handshake at its default
 level. `stat` and `enrol` fail at once and say `the relay's key is not pinned: it showed PIN`, and the shipper logs
 a Warn, `the relay did not take the records; retrying`, with the same text, at most one a minute. `append`, and a
-program that uses the library's producer with no logger, retry without output until their context ends: an
-`append` run for 6 seconds said nothing, and when interrupted ended with `the relay has not acknowledged every one;
-they may or may not be stored`, which does not name the pin.
+program that uses the library's producer with no logger, retry without output until their context ends; then the
+error of `append`, `Sync` and `Close` ends with `(the relay's last answer: ...: the relay's key is not pinned: it
+showed PIN)`.
 
 If the key is **compromised**, the steps are the same, with this difference: treat every client that still pins the
 old key as open to impersonation (inferred: whoever holds the key can present as the relay to a client that pins

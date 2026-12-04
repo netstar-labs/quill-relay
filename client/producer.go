@@ -110,7 +110,7 @@ type Producer struct {
 	err     error         // permanent: the relay refused, and no retry can help
 	failing bool          // the last attempt did not get an acknowledgement
 	unsure  bool          // a request ended with no acknowledgement and may have been stored, and records are still unacknowledged
-	answer  error         // the relay's last answer that was retried (a 5xx, a 429, a version this client does not know), until an acknowledgement
+	answer  error         // the relay's last answer that was retried (a 5xx, a 429, a version this client does not know, a key not pinned), until an acknowledgement
 	closing bool          // Close was called
 	limit   int           // records per request after a 413 halved it; 0 is no limit
 	slow    slowLimit     // records per request after a timeout or a 408 halved it; it grows back
@@ -322,8 +322,9 @@ func (p *Producer) Flush() error {
 // record up to seq as durable. An error means unknown, not lost: the records
 // may be stored, and the Producer keeps retrying after a cancelled context. The
 // context's error is joined with the relay's last answer when that was a retried
-// refusal (a 5xx or a 429, as a *StatusError) or of a version this client does not
-// know, and no acknowledgement has come since. A seq that Append has not returned
+// refusal (a 5xx or a 429, as a *StatusError), of a version this client does not
+// know, or a relay whose key is not pinned (ErrPin), and no acknowledgement has
+// come since. A seq that Append has not returned
 // is a caller's mistake, not an unknown: Sync returns ErrNotAppended. A Producer
 // that the relay refused for good returns that refusal's *StatusError, which does
 // not match ErrClosed. A Producer that was closed with seq unacknowledged returns
@@ -370,8 +371,9 @@ func (p *Producer) Sync(ctx context.Context, seq uint64) error {
 // and, if the relay refused for good, is that error joined with the first, so
 // that errors.Is finds ErrUndelivered and errors.As the *StatusError. The
 // ErrUndelivered error is joined with the relay's last answer when that was a
-// retried refusal (a 5xx or a 429) or of a version this client does not know, and
-// no acknowledgement has come since: errors.As finds the *StatusError of a refusal.
+// retried refusal (a 5xx or a 429), of a version this client does not know, or a
+// relay whose key is not pinned, and no acknowledgement has come since: errors.As
+// finds the *StatusError of a refusal, and errors.Is finds ErrPin.
 func (p *Producer) Close() error {
 	p.mu.Lock()
 	already := p.closing
@@ -463,7 +465,7 @@ func (p *Producer) drain() bool {
 		default:
 			// The relay is unreachable or asked for a retry, or a request timed out.
 			// The records stay buffered, and a full buffer now refuses instead of waiting.
-			if se != nil || errors.Is(err, wire.ErrVersion) {
+			if se != nil || errors.Is(err, wire.ErrVersion) || errors.Is(err, ErrPin) {
 				p.answer = err // kept to be named when Sync or Close gives up
 			}
 			if se == nil || se.Status >= 500 { // no answer, or one that does not say nothing was stored
