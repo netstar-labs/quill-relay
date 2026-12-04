@@ -3,6 +3,7 @@ package client
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -232,9 +233,18 @@ func netCrash(t *testing.T, kills int, rng *rand.Rand) {
 		})
 	}
 
+	acknowledged := func() (n uint64) {
+		for i := range acked {
+			n += acked[i].Load()
+		}
+		return n
+	}
+	var served []bool // for each kill after the relay was serving: whether a writer was acknowledged before it
 	for run := range kills {
+		before := acknowledged()
 		cmd, ready := startRelay()
-		if run%3 != 0 { // two runs in three are killed after the relay is serving, one at any point
+		awaited := run%3 != 0 // two runs in three are killed after the relay is serving, one at any point
+		if awaited {
 			select {
 			case <-ready:
 			case <-time.After(20 * time.Second):
@@ -242,6 +252,9 @@ func netCrash(t *testing.T, kills int, rng *rand.Rand) {
 			}
 		}
 		time.Sleep(time.Duration(rng.IntN(120000)) * time.Microsecond)
+		if awaited {
+			served = append(served, acknowledged() > before)
+		}
 		cmd.Process.Kill()
 		cmd.Wait()
 		if t.Failed() {
@@ -268,8 +281,67 @@ func netCrash(t *testing.T, kills int, rng *rand.Rand) {
 		wantOnce(t, root, streams[i], appended[i])
 	}
 	t.Logf("%d kills; %d records acknowledged over the network, each stored once", kills, total)
-	if kills >= 20 && total < 3*uint64(kills) {
-		t.Fatalf("only %d records in %d kills: the test is not exercising the relay", total, kills)
+	progressed := 0
+	for _, p := range served {
+		if p {
+			progressed++
+		}
+	}
+	t.Logf("%d of the %d kills after the relay was serving came after an acknowledgement", progressed, len(served))
+	if kills >= 20 {
+		if err := crashProgress(total, progressed, len(served)); err != nil {
+			t.Fatalf("%v: the test is not exercising the relay", err)
+		}
+	}
+}
+
+// crashJudged is the fewest kills after the relay was serving from which
+// crashProgress judges the share of them that came after an acknowledgement.
+const crashJudged = 8
+
+// crashProgress says whether the writers made progress through the kills, which is
+// all the test's floor is for: a relay that never serves, or writers that never
+// recover, would pass the checks of what is stored with nothing stored. It asks
+// that records were acknowledged at all and, from crashJudged kills on, that at
+// least one in 16 of the kills that came after the relay was serving (progressed of
+// served) came after an acknowledgement in that relay's time. It does not ask for a
+// number of records per kill. The relay serves for 120 ms or less before a kill, a
+// time that does not stretch with the machine, and the records acknowledged in it
+// fall with how long an acknowledgement takes there at that moment; the share of
+// kills with any acknowledgement before them falls much less (measured here: two in
+// three on a quiet machine, one in two with the machine's load average at about 90).
+func crashProgress(total uint64, progressed, served int) error {
+	switch {
+	case total == 0:
+		return errors.New("no record was acknowledged")
+	case served >= crashJudged && progressed*16 < served:
+		return fmt.Errorf("only %d records, and only %d of the %d kills after the relay was serving came after an acknowledgement", total, progressed, served)
+	}
+	return nil
+}
+
+// The floor of the crash test: what it passes and what it fails.
+func TestCrashProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		total              uint64
+		progressed, served int
+		fail               bool
+	}{
+		{"a quiet machine: two kills in three came after an acknowledgement", 1250, 55, 83, false},
+		{"a loaded machine: one in two", 800, 41, 83, false},
+		{"one kill in 16", 400, 5, 80, false},
+		{"fewer than one in 16", 400, 4, 80, true},
+		{"records, but no kill after an acknowledgement", 400, 0, 83, true},
+		{"nothing acknowledged at all", 0, 0, 83, true},
+		{"nothing acknowledged, and too few kills to judge the share", 0, 0, crashJudged - 1, true},
+		{"too few kills to judge the share, something acknowledged", 40, 0, crashJudged - 1, false},
+		{"as many kills as are judged, none after an acknowledgement", 40, 0, crashJudged, true},
+		{"no kill after the relay was serving, something acknowledged", 40, 0, 0, false},
+	} {
+		if err := crashProgress(tc.total, tc.progressed, tc.served); (err != nil) != tc.fail {
+			t.Errorf("%s: crashProgress(%d, %d, %d) = %v, want an error: %v", tc.name, tc.total, tc.progressed, tc.served, err, tc.fail)
+		}
 	}
 }
 
