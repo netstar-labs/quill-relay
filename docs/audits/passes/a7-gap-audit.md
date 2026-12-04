@@ -238,3 +238,5 @@ Both unfixed tests are, under the rule of the audit prompt's section 4 (in the s
 2. Accept the margin fix of `4e7a365` as the answer for the renewal test, knowing it rests on the margin argument, or ask for a reproduction first.
 
 **Not done:** the 50-run comparison against `v0.1.5` for any of the three tests; any run on Linux; the cause of either unfixed failure.
+
+*Update 2026-12-04: the owner chose to fix by margin (ledger entry W7-X1, "Owner's answer"). The renewal test passed 50 of 50 under `-race` and 50 of 50 under `-race` with `GOMAXPROCS=1` at `7edd426`; the slow-link test and the read-limit test were changed (`fed7ef2`, `d72e5d8`), each with a before-and-after count under injected stalls or a stray request in the ledger entry. The comparison against `v0.1.5` was not run.*
