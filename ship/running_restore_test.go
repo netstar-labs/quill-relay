@@ -166,7 +166,7 @@ func TestAGapOverARangeTheRelayLostIsAWarnAndIsCounted(t *testing.T) {
 	}
 	var warns []string
 	for _, line := range strings.Split(run.log.String(), "\n") {
-		if strings.Contains(line, "level=WARN") && strings.Contains(line, "the relay holds less than this shipper shipped") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "records this shipper shipped may be missing") {
 			warns = append(warns, line)
 		}
 	}
@@ -203,7 +203,7 @@ func TestAGapOverWhatTheEdgeDeletedStaysAnInfoLine(t *testing.T) {
 	if got.Gaps != 1 {
 		t.Errorf("Stat.Gaps = %d, want 1 (the edge's deletion)", got.Gaps)
 	}
-	if strings.Contains(run.log.String(), "the relay holds less than this shipper shipped") {
+	if strings.Contains(run.log.String(), "records this shipper shipped may be missing") {
 		t.Errorf("a range the edge deleted was said to be lost by the relay:\n%s", run.log.String())
 	}
 	if !strings.Contains(run.log.String(), "level=INFO msg=\"the relay recorded a gap in the stream\"") {

@@ -297,10 +297,10 @@ func (s *Server) Reload(topics []Topic, limits Limits) error {
 	// The timeouts of a listener that is serving do not change, so a raised wait
 	// is held against the shorter of the stored limits' write timeout and the
 	// serving listeners', not against the one in limits. The message below names
-	// that value as the one that is running, and a lowered stored value can be
+	// that value as the one in force, and a lowered stored value can be
 	// the one it names.
 	if running := s.runningWriteTimeout(); limits.Wait >= running {
-		return badConfig("limits.wait (%v) must be shorter than limits.write_timeout (%v), which is running and changes only at a restart", limits.Wait, running)
+		return badConfig("limits.wait (%v) must be shorter than limits.write_timeout (%v), which is in force and changes only at a restart", limits.Wait, running)
 	}
 	if err := validTopics(topics); err != nil {
 		return err

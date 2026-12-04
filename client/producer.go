@@ -533,12 +533,12 @@ func (p *Producer) send() (wait time.Duration, shrunk bool, err error) {
 		// The records are stored, but the relay never received the sequences just before
 		// them, which this Producer had been told were durable. Either the relay lost
 		// them or it forgot the stream (decision 14), when nothing was lost; the text
-		// below names only the first, and is left as it is. Said before the
-		// acknowledgement is applied, so that a Sync that returns has it in the log.
+		// below names both. Said before the acknowledgement is applied, so that a
+		// Sync that returns has it in the log.
 		// Once a minute: a relay that says it with every acknowledgement does not set
 		// the size of the log.
 		if ok, held := p.gapLog.Allow("", time.Now()); ok {
-			p.c.opt.Logger.Error("the relay reports a gap before records of a producer's stream: records it acknowledged earlier are missing",
+			p.c.opt.Logger.Error("the relay reports a gap before records of a producer's stream: records it acknowledged earlier may be missing: the relay lost them or forgot the stream",
 				"topic", p.topic, "stream", fmt.Sprintf("%x", p.id), "gap", ack.Gap, "before", first+ack.Duplicates, "hwm", ack.HWM, "held_back", held)
 		}
 	}

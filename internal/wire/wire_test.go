@@ -54,6 +54,13 @@ func TestImplicitSequencesAndTheirCeiling(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// A first sequence of 0 says that sequences start at 1; it does not say it passes the largest.
+	if _, err := DecodeAppendRequest(request(0, 2, 2)); err == nil || !strings.Contains(err.Error(), "stream sequences start at 1") || strings.Contains(err.Error(), "pass the largest") {
+		t.Errorf("first is 0: %v", err)
+	}
+	if _, err := DecodeAppendRequest(request(MaxStreamSeq, 2, 2)); err == nil || !strings.Contains(err.Error(), "pass the largest sequence") {
+		t.Errorf("two records from the largest: %v", err)
+	}
 	// Stopping the iteration early is allowed.
 	for seq := range q.Records() {
 		if seq != MaxStreamSeq-2 {

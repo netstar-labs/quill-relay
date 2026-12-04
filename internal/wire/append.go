@@ -72,7 +72,10 @@ func DecodeAppendRequest(b []byte) (AppendRequest, error) {
 	if count == 0 {
 		return AppendRequest{}, fmt.Errorf("%w: append request with no records", ErrMalformed)
 	}
-	if q.First == 0 || q.First > MaxStreamSeq || count-1 > MaxStreamSeq-q.First {
+	if q.First == 0 {
+		return AppendRequest{}, fmt.Errorf("%w: stream sequences start at 1", ErrMalformed)
+	}
+	if q.First > MaxStreamSeq || count-1 > MaxStreamSeq-q.First {
 		return AppendRequest{}, fmt.Errorf("%w: stream sequences %d + %d records pass the largest sequence", ErrMalformed, q.First, count)
 	}
 	q.records = r.Bytes(uint64(r.Len()))

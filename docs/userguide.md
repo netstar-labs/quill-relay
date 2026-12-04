@@ -329,9 +329,9 @@ the relay is. `quill-ship reset` does not wait, and neither does `ship.Open`, th
   `Stat.Gaps` count both. The relay's `evicted` and `expired` counts may tell which, but they are for the whole
   topic and count only since the relay opened the topic's log, so a restart resets them, and its `stream gap
   recorded` line does not name the stream: nothing distinguishes a returning stream from a first contact
-  (decision 14). The shipper logs `the relay holds less
-  than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold
-  them`, with `from` and `to` (the stream sequences), `sequences` and `held_back`, at most one line a minute, and
+  (decision 14). The shipper logs `records this shipper
+  shipped may be missing: the relay lost them or forgot the stream; it recorded a gap in the stream over records
+  sent before; the edge may still hold them`, with `from` and `to` (the stream sequences), `sequences` and `held_back`, at most one line a minute, and
   counts every one in `gaps` of its progress line and in `Stat.Gaps`. A restart does not ship the range again,
   because the relay's mark is above it. Stop the shipper, lower the stream's mark below the range with
   `quill-relay reset -identity KEYFILE -topic TOPIC -stream ID -to N -reason TEXT`, and start it: it ships again from N + 1, and what the relay already

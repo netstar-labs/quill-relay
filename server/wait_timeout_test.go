@@ -57,6 +57,10 @@ func TestAReloadCannotRaiseWaitPastTheRunningWriteTimeout(t *testing.T) {
 	if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), "limits.write_timeout") {
 		t.Fatalf("a wait past the running write timeout: %v", err)
 	}
+	// The value it names is the one in force, which a lowered stored value can be: it is not called running.
+	if !strings.Contains(err.Error(), "which is in force and changes only at a restart") {
+		t.Errorf("the refusal does not say the write timeout is in force: %v", err)
+	}
 	if got := s.limits().Wait; got != time.Second {
 		t.Errorf("a refused reload changed the wait to %v", got)
 	}

@@ -209,9 +209,8 @@ func (s *Shipper) relayGap(sequences, first uint64) {
 // (idle past its stream_ttl, or evicted: decision 14) and still holds them under
 // the stream it forgot, so the new one resumes above sequence 1 and the gap from
 // 1 is the trace. The shipper cannot tell them apart without asking the relay
-// for the stream's state before the send, and it counts both. The Warn below says
-// the relay holds less, which is untrue of a forgotten stream; tests match that
-// text, so it is left as it is. It logs at most once a minute.
+// for the stream's state before the send, and it counts both, and the Warn below
+// says so. It logs at most once a minute.
 func (s *Shipper) relayLost(sequences, first uint64) {
 	s.mu.Lock()
 	s.stat.Gaps++
@@ -220,7 +219,7 @@ func (s *Shipper) relayLost(sequences, first uint64) {
 	if !ok {
 		return
 	}
-	s.log.Warn("the relay holds less than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold them",
+	s.log.Warn("records this shipper shipped may be missing: the relay lost them or forgot the stream; it recorded a gap in the stream over records sent before; the edge may still hold them",
 		"from", first-sequences, "to", first-1, "sequences", sequences, "held_back", held)
 }
 
