@@ -24,6 +24,7 @@ func bounded(t *testing.T) context.Context {
 }
 
 func TestUsageAndStartupErrors(t *testing.T) {
+	withEdgeLogWait(t, 50*time.Millisecond) // "no log there" waits for the log before it fails
 	dir := filepath.Join(t.TempDir(), "edge")
 	l, err := quill.Open(quill.Config{Dir: dir})
 	if err != nil {

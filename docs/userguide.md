@@ -289,10 +289,12 @@ acknowledged is sent again, and the relay skips what it already has.
 `quill-ship version` prints the release, and the first line `run` logs carries it as `version=`; an edge host
 that is not sure which shipper it runs can say so without a toolchain.
 
-`quill-ship run` does not wait for the log. If the directory is missing, or the writer has made it and not
-finished (`not a log: DIR has no quill.format`, or `has no quill.tail`), it logs `run failed` and exits with
-status 1. Run it under a supervisor that starts it again, as the relay is; a restart that finds the log whole
-goes on as usual.
+`quill-ship run` waits up to 5 seconds for a log that is not there yet. If the directory is missing, or the
+writer has made it and not finished (`not a log: DIR has no quill.format`, or `has no quill.tail`), it logs one
+warning, `waiting for the edge log`, and looks again every quarter of a second; when the log appears it goes on
+as usual. If it has not appeared after 5 seconds (a fixed time, not a flag), it logs `run failed` and exits with
+status 1; an interrupt during the wait ends it with status 0. Run it under a supervisor that starts it again, as
+the relay is. `quill-ship reset` does not wait, and neither does `ship.Open`, the library call under both.
 
 - **List `relay` in the edge writer's `ProtectedConsumers`**, so that the consumer exists, protected, before
   the shipper first runs. Otherwise retention may delete records before the first run.
