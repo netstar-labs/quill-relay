@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/netstar-labs/quill"
@@ -27,16 +28,28 @@ type lease struct {
 	expires   time.Time
 	consumer  topicConsumer
 	timer     *time.Timer
+
+	// use is held across every use of consumer, which can wait for the disk, and ended is set
+	// under it when the handle is closed. A commit and a renewal take it after they let go of
+	// t.lmu, so the commits of different leases on a topic do not wait for each other (W5-T4); a
+	// request that finds ended set is lease_lost. The order is t.lmu, then use: nothing that holds use
+	// takes t.lmu.
+	use   sync.Mutex
+	ended bool
 }
 
-// The lease table of a topic is t.leases, under t.lmu, which also covers every
-// use of a lease's consumer handle: a commit and an expiry never overlap.
+// The lease table of a topic is t.leases, under t.lmu. Each lease's use covers its handle: a
+// commit and the end of its lease never overlap.
 
-// endLocked ends a lease. The caller holds t.lmu.
+// endLocked ends a lease. The caller holds t.lmu. A commit in flight under the lease finishes
+// first: the handle is closed after it.
 func (t *topic) endLocked(name string, l *lease) {
 	l.timer.Stop()
 	delete(t.leases, name)
 	t.s.liveLeases.Add(-1)
+	l.use.Lock()
+	defer l.use.Unlock()
+	l.ended = true
 	if err := l.consumer.Close(); err != nil {
 		t.s.log.Warn("closing a consumer", "topic", t.name, "consumer", name, "err", err)
 	}
@@ -103,7 +116,13 @@ func (t *topic) renew(c *call, name string) error {
 	return err
 }
 
+// leaseResponse answers a take or a renewal of l. The caller does not hold l.use.
 func (t *topic) leaseResponse(l *lease) (wire.LeaseResponse, error) {
+	l.use.Lock()
+	defer l.use.Unlock()
+	if l.ended {
+		return wire.LeaseResponse{}, errLeaseLost
+	}
 	lag, err := l.consumer.Lag()
 	return wire.LeaseResponse{
 		Token: l.token, TTLMillis: t.s.limits().Lease.Milliseconds(),
@@ -208,7 +227,8 @@ func (s *Server) handleLease(c *call) error {
 		return err
 	}
 	t.lmu.Lock()
-	defer t.lmu.Unlock()
+	unlock := sync.OnceFunc(t.lmu.Unlock)
+	defer unlock()
 	// fail and close take the log out of service before they drop the leases,
 	// and this request may have waited for lmu while they did: a lease stored on
 	// a retired log would outlive it. While the log is still in service here,
@@ -229,6 +249,7 @@ func (s *Server) handleLease(c *call) error {
 			t.endLocked(name, l)
 			return c.json(wire.LeaseResponse{})
 		}
+		unlock() // a commit under the lease may hold its handle: wait for it without the table
 		resp, err := t.leaseResponse(l)
 		if err != nil {
 			return err
@@ -303,24 +324,40 @@ func (s *Server) handleCommit(c *call) error {
 		return refuse(http.StatusBadRequest, wire.CodeMalformed, "give exactly one of next and time")
 	}
 	t.lmu.Lock()
-	defer t.lmu.Unlock()
 	l, err := t.heldLocked(c, name)
+	t.lmu.Unlock()
 	if err != nil {
 		return err
 	}
+	resp, err := l.commit(req)
+	if err != nil {
+		return err
+	}
+	return c.json(resp)
+}
+
+// commit commits the offset req names, or seeks to its time, under the lease's handle, and answers
+// the offset and lag. The lease may have ended since heldLocked found it: then it is lease_lost.
+func (l *lease) commit(req wire.CommitRequest) (wire.OffsetResponse, error) {
+	l.use.Lock()
+	defer l.use.Unlock()
+	if l.ended {
+		return wire.OffsetResponse{}, errLeaseLost
+	}
+	var err error
 	if req.Time != nil {
 		err = l.consumer.SeekToTime(time.Unix(*req.Time, 0))
 	} else {
 		err = l.consumer.Commit(*req.Next)
 	}
 	if err != nil {
-		return err
+		return wire.OffsetResponse{}, err
 	}
 	lag, err := l.consumer.Lag()
 	if err != nil {
-		return err
+		return wire.OffsetResponse{}, err
 	}
-	return c.json(wire.OffsetResponse{Offset: l.consumer.Offset(), Lag: lag})
+	return wire.OffsetResponse{Offset: l.consumer.Offset(), Lag: lag}, nil
 }
 
 // leaseHeld is the refusal for a consumer whose lease l is still running.
@@ -431,7 +468,7 @@ func (s *Server) handleConsumers(c *call) error {
 			if c.allow(OpConsume, info.Name, false) != nil {
 				continue
 			}
-			t.lmu.Lock() // held across every use of a lease's consumer, which can wait for the disk
+			t.lmu.Lock() // can wait for the disk: a take reads the new consumer's lag, and an end waits for a commit in flight
 			l := t.leases[info.Name]
 			leased := l != nil && now.Before(l.expires)
 			t.lmu.Unlock()

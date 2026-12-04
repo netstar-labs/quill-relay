@@ -77,7 +77,7 @@ type topic struct {
 	ckFail   bool   // the last attempt to write the checkpoint failed; under mu
 	closed   bool   // close was called: a reopen in progress must not put a log back
 
-	lmu    sync.Mutex // the lease table and every use of a lease's consumer
+	lmu    sync.Mutex // the lease table; a lease's own lock covers its consumer (lease.use)
 	leases map[string]*lease
 
 	ckmu   sync.Mutex  // one checkpoint is written at a time
