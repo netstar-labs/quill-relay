@@ -209,7 +209,7 @@ rcli() { local t=$1; shift; "$T/bin-$t/quill-relay" "$@"; }
 
 # ---------------------------------------------------------------- the allow-list: features by commit
 
-FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33 A514 A516 A515 A520 A527 A57 A37 A113 A54 A519 A510 A517a A53 A55 A58 A59 A518 A511 A525 A517b A521 A51 A136 A522 A512 A526 L2F1 A7B2"
+FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33 A514 A516 A515 A520 A527 A57 A37 A113 A54 A519 A510 A517a A53 A55 A58 A59 A518 A511 A525 A517b A521 A51 A136 A522 A512 A526 L2F1 A7B2 W5N3"
 fcommit() {
 	case $1 in
 	S2) echo a823dc1 ;; D88) echo f070f3e ;; D90) echo b3e2ab5 ;; D93) echo dd141e1 ;; D94) echo d056405 ;;
@@ -220,7 +220,7 @@ fcommit() {
 	A510) echo 402408f ;; A517a) echo c2322a8 ;; A53) echo a57df31 ;; A55) echo dab3231 ;; A58) echo eae7a09 ;;
 	A59) echo b0e8cf7 ;; A518) echo 0ae4fd8 ;; A511) echo d7a42b0 ;; A525) echo cf5cae1 ;; A517b) echo 55e258b ;;
 	A521) echo 1961eba ;; A51) echo 3dfa15d ;; A136) echo 3a26e93 ;; A522) echo 1b6b334 ;;
-		A512) echo 5d8b7ea ;; A526) echo decd27c ;; L2F1) echo 193815f ;; A7B2) echo 667b267 ;;
+		A512) echo 5d8b7ea ;; A526) echo decd27c ;; L2F1) echo 193815f ;; A7B2) echo 667b267 ;; W5N3) echo 57dcaf4 ;;
 	esac
 }
 fdesc() {
@@ -265,6 +265,7 @@ fdesc() {
 	A526) echo "A5-26: the topic's state line ends with locked_figures=read, in_flight and sync_wait, and a refusal at a request slot names the topic asked for (topic=) when the relay serves it (the relay's version)" ;;
 	L2F1) echo "L2F-1: a bracketed host of a token's address must be an IPv6 address, so enrol issue refuses [192.0.2.1]:7443 (the command's version)" ;;
 	A7B2) echo "A7-B2: the shipper's Warn for a gap over records it shipped says they may be missing, the relay having lost them or forgotten the stream, where an older shipper says the relay holds less than it shipped (the shipper's version; the client's Error, the append refusal of first 0 and Reload's refusal are not compared: text only)" ;;
+	W5N3) echo "W5-N3: a request whose client left while it sent its body (here, one cut when the drain ran out) is counted under client_gone and logged at Debug, where an older relay logs a Warn \"request refused\" kind=malformed status=400 (the relay's version)" ;;
 	A51) echo "A5-1: the shipper looks at the relay's mark after a retried send and on waking from idle, and says a gap over records it shipped in a Warn (the shipper's version)" ;;
 	esac
 }
@@ -1928,6 +1929,14 @@ rule_A57_logs() {
 	*) cat ;;
 	esac
 }
+# W5-N3: the request the drain cut, which an older relay logs as the Warn below, is client_gone at Debug on the newer one,
+# so the older line is deleted, in exactly that form; a relay that has the feature must show no such line (exp_logs).
+rule_W5N3_logs() {
+	case $1 in
+	lacks) grep -v -E '^level=WARN msg="request refused" principal=prod kind=malformed held_back=0( addr=127\.0\.0\.1)? status=400 cause=<nil>$' ;;
+	*) cat ;;
+	esac
+}
 # (a grep that deletes every line leaves status 1; the filters above are used in a pipe whose status is not read.)
 
 # The lines every relay that has the feature must show whole: a rule above only allows a form, it would not
@@ -1992,7 +2001,10 @@ exp_logs() {
 	for R in A B; do
 		raw="$T/out/logsdrain-$R.raw"
 		cell_drain "$R" > "$raw" 2>&1 || diverge logs "relay $(ref $R): the cell of the drain could not be run" "$raw"
-		canon logs "$R" "$raw" "$T/out/logsdrain-$R.txt" A33 A527
+		canon logs "$R" "$raw" "$T/out/logsdrain-$R.txt" A33 A527 W5N3
+		if has "$R" W5N3; then
+			check_none logs "$raw" '^level=WARN msg="request refused" .*kind=malformed' "$R: the request the drain cut is client_gone at Debug, not a Warn kind=malformed (W5-N3)"
+		fi
 		if has "$R" A527; then
 			grep -E '^level=[A-Z]+ msg=("stopping: finishing the requests in flight"|"drain expired: the requests still in flight were cut"|stopped)' "$raw" > "$raw.seq"
 			check_seq logs "$raw.seq" "$R: between 'stopping' and 'stopped', the drain's expiry and the number of requests cut (A5-27)" \
