@@ -208,7 +208,7 @@ rcli() { local t=$1; shift; "$T/bin-$t/quill-relay" "$@"; }
 
 # ---------------------------------------------------------------- the allow-list: features by commit
 
-FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33 A514 A516 A515 A520 A527 A57 A37 A113 A54 A519 A510 A517a A53 A55 A58 A59 A518 A511 A525 A517b A521 A51 A136 A522 A512 A526 L2F1"
+FEATURES="S2 D88 D90 D93 D94 A43 A117 A122 A133 A134 A135 A139 A33 A514 A516 A515 A520 A527 A57 A37 A113 A54 A519 A510 A517a A53 A55 A58 A59 A518 A511 A525 A517b A521 A51 A136 A522 A512 A526 L2F1 A7B2"
 fcommit() {
 	case $1 in
 	S2) echo a823dc1 ;; D88) echo f070f3e ;; D90) echo b3e2ab5 ;; D93) echo dd141e1 ;; D94) echo d056405 ;;
@@ -219,7 +219,7 @@ fcommit() {
 	A510) echo 402408f ;; A517a) echo c2322a8 ;; A53) echo a57df31 ;; A55) echo dab3231 ;; A58) echo eae7a09 ;;
 	A59) echo b0e8cf7 ;; A518) echo 0ae4fd8 ;; A511) echo d7a42b0 ;; A525) echo cf5cae1 ;; A517b) echo 55e258b ;;
 	A521) echo 1961eba ;; A51) echo 3dfa15d ;; A136) echo 3a26e93 ;; A522) echo 1b6b334 ;;
-		A512) echo 5d8b7ea ;; A526) echo decd27c ;; L2F1) echo 193815f ;;
+		A512) echo 5d8b7ea ;; A526) echo decd27c ;; L2F1) echo 193815f ;; A7B2) echo 667b267 ;;
 	esac
 }
 fdesc() {
@@ -263,6 +263,7 @@ fdesc() {
 	A512) echo "A5-12: the serving and reloaded lines and the keys part of the dump name the key announced as next_key (next_key=PIN or none), and the reload that completes a key change that was announced is a Warn (the relay's version)" ;;
 	A526) echo "A5-26: the topic's state line ends with locked_figures=read, in_flight and sync_wait, and a refusal at a request slot names the topic asked for (topic=) when the relay serves it (the relay's version)" ;;
 	L2F1) echo "L2F-1: a bracketed host of a token's address must be an IPv6 address, so enrol issue refuses [192.0.2.1]:7443 (the command's version)" ;;
+	A7B2) echo "A7-B2: the shipper's Warn for a gap over records it shipped says they may be missing, the relay having lost them or forgotten the stream, where an older shipper says the relay holds less than it shipped (the shipper's version; the client's Error, the append refusal of first 0 and Reload's refusal are not compared: text only)" ;;
 	A51) echo "A5-1: the shipper looks at the relay's mark after a retried send and on waking from idle, and says a gap over records it shipped in a Warn (the shipper's version)" ;;
 	esac
 }
@@ -940,7 +941,12 @@ exp_restorefast() {
 		check_none restore "$raw" '^the (shipper|relay) did not' "the shipper of $(ref $S) kept running through a restore that was over at once: every step ran"
 		check_has restore "$raw" "records after the restore: 70" "the shipper of $(ref $S) against the relay of $(ref $R): a shipper that did not ask sends past the mark, and the relay records the gap"
 		if has "$S" A51; then
-			check_line restore "$raw" "level=WARN msg=\"the relay holds less than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold them\" from=61 to=100 sequences=40 held_back=0" "the shipper of $(ref $S): it says the relay holds less than it shipped, from where to where and how many sequences (A5-1)"
+			if has "$S" A7B2; then
+				check_line restore "$raw" "level=WARN msg=\"records this shipper shipped may be missing: the relay lost them or forgot the stream; it recorded a gap in the stream over records sent before; the edge may still hold them\" from=61 to=100 sequences=40 held_back=0" "the shipper of $(ref $S): it says the records may be missing, from where to where and how many sequences (A5-1, A7-B2)"
+				check_none restore "$raw" 'the relay holds less than this shipper shipped' "the shipper of $(ref $S): it no longer says the relay holds less (A7-B2)"
+			else
+				check_line restore "$raw" "level=WARN msg=\"the relay holds less than this shipper shipped: it recorded a gap in the stream over records sent before; the edge may still hold them\" from=61 to=100 sequences=40 held_back=0" "the shipper of $(ref $S): it says the relay holds less than it shipped, from where to where and how many sequences (A5-1)"
+			fi
 			check_none restore "$raw" '^level=INFO msg="the relay recorded a gap in the stream"' "the shipper of $(ref $S): a gap over what it shipped is the Warn, not the Info of a gap over what the edge deleted (A5-1)"
 			check_none restore "$raw" '^level=WARN msg="shipping again from the relay.s mark"' "the shipper of $(ref $S): it did not ask, so it does not ship again from the mark (A5-1)"
 		else
@@ -948,6 +954,7 @@ exp_restorefast() {
 			check_none restore "$raw" 'the relay holds less than this shipper shipped' "the shipper of $(ref $S): it has no Warn that the relay holds less"
 		fi
 	done
+	differs A7B2 && note_allowed A7B2 restore
 }
 
 # ---------------------------------------------------------------- kill: SIGKILL mid-request, restart under the other ref
