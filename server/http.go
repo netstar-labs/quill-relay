@@ -553,7 +553,7 @@ func (c *call) json(v any) error {
 
 // readBody reads the request body, bounded by limit: 413 when it is over, 408
 // when the read timeout fires on a slow upload, 400 when it cannot otherwise be
-// read.
+// read, counted as client_gone when the client left while it sent it.
 func (c *call) readBody(limit int64) ([]byte, error) {
 	body, err := readSized(http.MaxBytesReader(c.w, c.r.Body, limit), min(c.r.ContentLength, limit))
 	if err != nil {
@@ -568,7 +568,15 @@ func (c *call) readBody(limit int64) ([]byte, error) {
 		if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
 			return nil, refuse(http.StatusRequestTimeout, wire.CodeRequestTimeout, "the body did not arrive in time")
 		}
-		return nil, refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
+		ref := refuse(http.StatusBadRequest, wire.CodeMalformed, "the body could not be read")
+		// A client that left while it sent the body (its connection closed or reset, or its
+		// HTTP/2 stream reset) sent nothing malformed: net/http has ended the request's
+		// context by then. Nobody reads the answer, which stays as it was; the request is
+		// counted as client_gone and logged at Debug, as an abandoned wait is.
+		if c.r.Context().Err() != nil {
+			ref.cause, ref.gone = err, true
+		}
+		return nil, ref
 	}
 	return body, nil
 }

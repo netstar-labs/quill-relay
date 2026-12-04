@@ -727,7 +727,8 @@ same file.
   so the topic on a line is that of the first refusal of the minute, and it is the topic that was refused, not the slow one:
   the slow topic is the one whose line in the `SIGUSR1` dump has a high `in_flight` and a `sync_wait` that is long. At log level
   `debug`, the failed handshakes that net/http reports go through the same budget: one line a minute, with the count;
-  so does a request whose client gave up while it waited (`request abandoned`), once per principal a minute, with its `addr`.
+  so does a request whose client gave up while it waited, or left while it sent its body (`request abandoned`), once per
+  principal a minute, with its `addr`. Neither is a Warn, and the dump counts them under `client_gone`, not under an error code.
   A line that carries text a peer chose, such as a handshake failure that quotes its certificate, is cut at 1 KiB
   and ends `...(cut)`; so is the text of an error the client library returns for a relay that could not be reached.
 - **Connections closed before any request is authenticated** have no principal to key a line on. One closed on arrival
