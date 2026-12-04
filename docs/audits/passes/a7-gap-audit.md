@@ -200,12 +200,12 @@ Ledger: [decisions/stage2-owner-decisions.md](../decisions/stage2-owner-decision
 
 ## Timing flakes seen in the client tests (W7)
 
-Three client tests were seen to fail under repetition or load while this wave's commits were tested. **Only the first was changed, and the change rests on an argument and not on a reproduction.** The counts below are those of the audit session's note (the audit session); **the run logs, the machine, the load and the dates of those 50-run batches are not among the sources and are not recorded.**
+Three client tests were seen to fail under repetition or load while this wave's commits were tested. **Only the first was changed. Its failure was reproduced (1 in 50 under `-race`, 1 in 50 under `GOMAXPROCS=1`, at `501588f`), but the fix was not measured again over 50 runs under those conditions: it rests on the margin argument and on the test failing when either half of the fix is removed.** The counts below are those of the audit session's note (the audit session); **the run logs, the machine, the load and the dates of those 50-run batches are not among the sources and are not recorded.**
 No other number is added here.
 
 | Test | Seen | State |
 |---|---|---|
-| `TestARenewalOnADeadConnectionIsRetriedOnANewOneWithinTheLease` [client, `client/consumerrenew_test.go`] | the commit message of `4e7a365` says "one run in fifty failed under load"; **the audit session's note says the original flake was NOT reproduced in 50 plain runs before the fix** | **fixed by a margin, `4e7a365`** |
+| `TestARenewalOnADeadConnectionIsRetriedOnANewOneWithinTheLease` [client, `client/consumerrenew_test.go`] | the commit message of `4e7a365` says "one run in fifty failed under load"; **the original flake was reproduced under stress and not in plain runs:** at `501588f`, `go test -count=50` of this test failed once in 50 under `-race` (0.99 s) and once in 50 under `GOMAXPROCS=1` (0.92 s) (verified by the completeness critic from the stress run's log, kept in the audit session's scratch directory, not in the repository), and 0 times in 50 plain runs (the audit session's note) | **fixed by a margin, `4e7a365`** |
 | `TestStreamAppendShrinksTheBatchWhenARequestTimesOut` [client, `client/slowlink_test.go:76`] | failed 2 of 50 runs under `-race` (brief) | **unfixed; open** |
 | `TestReadRefusesMoreRecordsThanAskedFor` [client, `client/readlimit_test.go:57`] | "asked for limit=, want 262144", once in 50 runs (brief); **cause not found** | **unfixed; open** |
 

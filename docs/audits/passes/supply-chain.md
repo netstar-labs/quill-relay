@@ -428,3 +428,11 @@ The tree's state against what a flip would publish, from the findings and the le
 - The environment banner said the working directory is not a git repository; it is one.
 - The brief does not say that `hack/gate.sh` omits `govulncheck` (CI runs it); the toolchain-pin agreement was checked by
   derivation from `go.mod` and by reading `setup-go`, not by a CI run.
+
+## Refresh at the end of W7 (run by the completeness critic on `3fdcb60`, 2026-12-03)
+
+All **verified** (run, output seen), with the toolchain `go1.27.4` (still the current release; checked against `https://go.dev/VERSION?m=text`):
+
+- `govulncheck` v1.9.0: "No vulnerabilities found" for each shipped target (linux/amd64, linux/arm64, darwin/amd64, darwin/arm64); the vulnerability database was updated 2026-11-24. The previous local run was in W1 (database of 2026-11-11). CI's own runs of it are **reported** (the README says CI runs it; no run id is in the records and GitHub was not queried).
+- `go mod verify`: "all modules verified". `go list -m -u all`: quill v0.2.1 is the pinned version and no newer one exists. `go mod tidy -diff`: clean. `gofmt -l`: empty. `go build ./...` and `go vet ./...`: pass.
+- Not done: the SBOM's contents were not read; the release archives were not rebuilt (L4 reproduced them at the tag, release notes section 8).

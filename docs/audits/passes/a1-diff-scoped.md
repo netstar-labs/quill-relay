@@ -312,3 +312,15 @@ Ledger: [decisions/stage2-owner-decisions.md](../decisions/stage2-owner-decision
 - The ledger's heading says "Wave 5 (W7 ...)" and holds the held items of the audit's W5, W6 and W7 together; the ids carry the lens (A1d, A7, W5).
 - The skeptic's severity differs from the lens's for A1d-S1, A1d-S2 and A1d-C1 (medium to low) and for A1d-C3 (low to info); this record gives both.
 - The brief says the fix-skeptics' outcome for `a8acf15`, `0b6bb78` and `4e7a365` is FIXED-VERIFIED; no verdict file for them is among the scratch sources, so the word is reported and not verified here.
+
+## Lens A1d-tests: do the fix commits' tests fail without their fix?
+
+Written after the wave, from the lens's scratch output (not in the repository; the script is `a1d_tests.py` and its table `a1d-tests.tsv`, in the audit session's scratch directory) and read back by the completeness critic.
+
+**Method (verified from the script).** For each `fix` or `feat` commit in `v0.1.5..HEAD` that changes both a test file and a non-test Go file, check the commit out in a scratch worktree, put the previous version of its non-test Go files back, and run the test functions the commit added. A test that still passes is VACUOUS (passes without its fix); one that stops the build is BUILD (it fails, but only because a symbol is missing: weaker evidence); one that fails is OK.
+
+**Result at 501588f, 91 commits (88 fix and 3 feat):** OK 56, BUILD 20, VACUOUS 0, NOTEST 6 (tests modified, none added), SKIP 9 (no test file or no non-test file in the commit), TIMEOUT 0. 56 + 20 + 6 + 9 = 91. **No vacuous test.** The 20 BUILD rows are the weak ones: the test fails without the fix, but a missing symbol is the reason, not the behaviour; they are not re-run.
+
+**Stress run of the tests those commits added** (`stress.sh`, at `501588f`; `-count=50` under `-race` and under `GOMAXPROCS=1`): the server package (100 tests) and `ship` (17 tests) were clean; the client package (29 tests) failed once in 50 in each mode, in `TestARenewalOnADeadConnectionIsRetriedOnANewOneWithinTheLease` only (fixed by a margin in `4e7a365`, see [a7-gap-audit.md](a7-gap-audit.md), the flake section); the other packages' results are in the scratch log and were not read back one by one (**not recorded here**).
+
+**Not done:** the 10x race run of the A1d-code lens was not done (three runs of targeted tests); the 19 commits after the tag are covered only by their own skeptics, not by this lens.

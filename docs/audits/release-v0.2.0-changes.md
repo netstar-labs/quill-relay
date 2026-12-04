@@ -1,7 +1,7 @@
 # What changed from v0.1.5 to v0.2.0
 
 A point-in-time overview, written on 2026-12-02 for the tag `v0.2.0` (on `501588f`; this file has been corrected since, so the text in the tag differs). It is not
-`summary.md`, the audit's own one-page outcome that `docs/design/audit-prompt.md` asks for and that does not exist yet. The counts are
+`summary.md`, the audit's own one-page outcome that `docs/design/audit-prompt.md` asks for (written after this file, on 2026-12-03). The counts are
 from `git diff v0.1.5 v0.2.0` and `git log v0.1.5..v0.2.0`: **240 commits, 281 files, +42,986 / -1,350 lines.** The theme labels and the
 format-compatibility row come from commit subjects and the changes table of `docs/protocol.md`, not from a reading of every diff.
 

@@ -3,7 +3,7 @@
 *A point-in-time record of wave W5 of [docs/design/audit-prompt.md](../../design/audit-prompt.md): the review of `live/` itself (`L3b-harness-review`), the tier raised above its minimum topology with
 faults (`L3b-topology`), faults between hosts (`L3b-network`), and the built release binaries on real hosts (`L3-real-hosts`), with the clean-room check of the published `v0.2.0`. **Date: 2026-12-03.
 Trees, by part:** the harness review and the real-hosts run examined `w7-audit` at `0b6bb78`; the topology run a detached worktree at `d860934`; the network run and the clean room a detached worktree at `5f9a192`
-(the clean room examined the published release assets of `v0.2.0`, commit `501588f`, not a tree). `live/` itself is unchanged since the tag (**verified here**: `git diff --stat 501588f w7-audit -- live` prints nothing). The earlier record of
+(the clean room examined the published release assets of `v0.2.0`, commit `501588f`, not a tree). `live/` was unchanged since the tag when the harness was reviewed (**verified**: `git diff --stat 501588f 0b6bb78 -- live` prints nothing); the harness fixes of the last section change it afterwards (`034ef02`, `2e44ec0`). The earlier record of
 the tier is [live-integration.md](live-integration.md) (the runs of 2026-11-13 and 2026-11-17); it is not rewritten, and its "what this tier does not reach" list (slow links, a real disk, clock steps, full disks) is **partly out of date**: this record
 exercised full disks, clock steps and a slow link, and a real disk on host A.*
 

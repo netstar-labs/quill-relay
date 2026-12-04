@@ -82,6 +82,8 @@ fault, it passed the first scenario, and it left four containers of a still earl
 
 ## What this tier does not reach
 
+*Note of 2026-12-03 (wave W5, [live-l3b-and-real-hosts.md](live-l3b-and-real-hosts.md)): the lines below are as of 2026-11-17. Since then slow links (by a proxy and `tc fq maxrate`, not by a kernel delay shaper), full disks and clock steps were exercised by the topology and network runs, whose harness is not in the repository; the tier itself now has 12 scenarios (a revocation scenario was added) and its payloads carry the scenario's tag, for attribution only. Real disks and power loss are still not reached by this tier.*
+
 - **Slow links**: the platform has no traffic shaping. See [untestable-without-x.md](../reference/untestable-without-x.md).
 - **A real disk under the relay**: the data directories are bind mounts of the Mac's file system, so nothing
   here says anything about durability across power loss or about throughput.
