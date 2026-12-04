@@ -416,37 +416,39 @@ func (s *Server) handleConsumers(c *call) error {
 	if err := c.allow(OpRead, "", false); err != nil {
 		return err
 	}
-	t, log, err := c.log()
+	out, err := figures(c, func(t *topic, log topicLog) (wire.ConsumersResponse, error) {
+		infos, err := log.Consumers()
+		if err != nil {
+			return wire.ConsumersResponse{}, err
+		}
+		st, err := log.Stat()
+		if err != nil {
+			return wire.ConsumersResponse{}, err
+		}
+		out := wire.ConsumersResponse{Consumers: []wire.ConsumerInfo{}}
+		now := s.cfg.now()
+		for _, info := range infos {
+			if c.allow(OpConsume, info.Name, false) != nil {
+				continue
+			}
+			t.lmu.Lock() // held across every use of a lease's consumer, which can wait for the disk
+			l := t.leases[info.Name]
+			leased := l != nil && now.Before(l.expires)
+			t.lmu.Unlock()
+			ci := wire.ConsumerInfo{Name: info.Name, Offset: info.Offset, Protected: info.Protected, Leased: leased, Damaged: info.Err != nil}
+			if info.Err == nil && info.Offset <= st.Head {
+				ci.Lag = st.Head + 1 - info.Offset
+			}
+			if info.Err == nil {
+				ci.BehindFirst = info.Offset < st.First
+				ci.Stale = info.Protected && info.Offset <= st.Head && slices.Contains(st.StaleConsumers, info.Name)
+			}
+			out.Consumers = append(out.Consumers, ci)
+		}
+		return out, nil
+	})
 	if err != nil {
 		return err
-	}
-	infos, err := log.Consumers()
-	if err != nil {
-		return err
-	}
-	st, err := log.Stat()
-	if err != nil {
-		return err
-	}
-	out := wire.ConsumersResponse{Consumers: []wire.ConsumerInfo{}}
-	now := s.cfg.now()
-	for _, info := range infos {
-		if c.allow(OpConsume, info.Name, false) != nil {
-			continue
-		}
-		t.lmu.Lock()
-		l := t.leases[info.Name]
-		leased := l != nil && now.Before(l.expires)
-		t.lmu.Unlock()
-		ci := wire.ConsumerInfo{Name: info.Name, Offset: info.Offset, Protected: info.Protected, Leased: leased, Damaged: info.Err != nil}
-		if info.Err == nil && info.Offset <= st.Head {
-			ci.Lag = st.Head + 1 - info.Offset
-		}
-		if info.Err == nil {
-			ci.BehindFirst = info.Offset < st.First
-			ci.Stale = info.Protected && info.Offset <= st.Head && slices.Contains(st.StaleConsumers, info.Name)
-		}
-		out.Consumers = append(out.Consumers, ci)
 	}
 	return c.json(out)
 }

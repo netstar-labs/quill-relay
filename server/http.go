@@ -265,7 +265,7 @@ type refusal struct {
 	// the limit to raise (limits.leases) or the state the relay is in (closing, key_store). Two bounds
 	// that one principal meets in a minute are two lines under the budget, not one.
 	bound string
-	// topic is the topic of the request, for the log, on a refusal at its slot and on lease_held and lease_lost; consumer
+	// topic is the topic of the request, for the log, on a refusal at its slot, at locked_figures and on lease_held and lease_lost; consumer
 	// says which lease the latter two were about. A refusal at the slot names the topic that was asked for, which is
 	// not the topic whose requests hold the principal's slots.
 	topic, consumer string
@@ -689,8 +689,9 @@ func (s *Server) route(methods routes) http.Handler {
 
 // The bounds a refusal names that are not a limit: states of the relay.
 const (
-	boundClosing  = "closing"   // the relay is stopping
-	boundKeyStore = "key_store" // the keys could not be checked, or changed
+	boundClosing       = "closing"        // the relay is stopping
+	boundKeyStore      = "key_store"      // the keys could not be checked, or changed
+	boundLockedFigures = "locked_figures" // a topic's figures could not be read in statWait: its disk is stalled
 )
 
 // named adds to a lease_held or lease_lost refusal the topic and the consumer it was about, for the log: a

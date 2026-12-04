@@ -64,6 +64,7 @@ type topic struct {
 	inflight atomic.Int32   // requests inside append, from its first line to its return: those waiting for mu or the log's lock, and those waiting for Sync
 	syncs    syncClock      // how long the requests that wait for Sync have waited; never under mu or the log's lock
 	probe    statProbe      // the one read of the figures that need mu and the log's lock that is in progress, if any
+	stuck    atomic.Int32   // reads of the reporting routes (figures) that their request stopped waiting for, and that still wait
 	log      topicLog       // nil while the log is being reopened, and after close
 	logID    [16]byte       // the log's quill ID
 	table    *streams.Table // rebuilt from the log whenever log is replaced

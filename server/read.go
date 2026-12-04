@@ -183,51 +183,52 @@ func (s *Server) handleHead(c *call) error {
 	if err := c.allow(OpRead, "", false); err != nil {
 		return err
 	}
-	_, log, err := c.log()
+	head, err := figures(c, func(_ *topic, log topicLog) (uint64, error) {
+		st, err := log.Stat()
+		return st.Head, err
+	})
 	if err != nil {
 		return err
 	}
-	st, err := log.Stat()
-	if err != nil {
-		return err
-	}
-	return c.json(wire.HeadResponse{Head: st.Head})
+	return c.json(wire.HeadResponse{Head: head})
 }
 
 func (s *Server) handleStat(c *call) error {
 	if err := c.allow(OpRead, "", false); err != nil {
 		return err
 	}
-	t, log, err := c.log()
-	if err != nil {
-		return err
-	}
-	st, err := log.Stat()
-	if err != nil {
-		return err
-	}
-	out := wire.StatResponse{
-		Head: st.Head, First: st.First, Records: st.Records, Bytes: st.Bytes, Segments: st.Segments,
-		DedupIncomplete: t.dedupIncomplete(),
-	}
-	for _, h := range st.Holes {
-		out.Holes = append(out.Holes, wire.Gap{From: h.From, To: h.To})
-	}
-	out.FlushFailing, out.DiskFull, out.BufferedRecords = st.FlushFailing, st.DiskFull, st.BufferedRecords
-	if (st.FlushFailing || st.DiskFull) && !st.LastFlushOK.IsZero() {
-		out.LastFlushOK = st.LastFlushOK.Unix()
-	}
-	if age, failing := t.checkpointState(); failing {
-		out.CheckpointFailing, out.CheckpointAge = true, int64(age/time.Second)
-	}
-	out.Reopens = t.reopenCount()
-	out.HolesUnknown = t.holesUnknown()
-	out.DroppedSegments = st.Dropped
-	out.Evicted, out.Expired = t.forgotten()
-	for _, name := range st.StaleConsumers {
-		if c.allow(OpConsume, name, false) == nil { // the consumers answer's rule (decision 53)
-			out.StaleConsumers = append(out.StaleConsumers, name)
+	out, err := figures(c, func(t *topic, log topicLog) (wire.StatResponse, error) {
+		st, err := log.Stat()
+		if err != nil {
+			return wire.StatResponse{}, err
 		}
+		out := wire.StatResponse{
+			Head: st.Head, First: st.First, Records: st.Records, Bytes: st.Bytes, Segments: st.Segments,
+			DedupIncomplete: t.dedupIncomplete(),
+		}
+		for _, h := range st.Holes {
+			out.Holes = append(out.Holes, wire.Gap{From: h.From, To: h.To})
+		}
+		out.FlushFailing, out.DiskFull, out.BufferedRecords = st.FlushFailing, st.DiskFull, st.BufferedRecords
+		if (st.FlushFailing || st.DiskFull) && !st.LastFlushOK.IsZero() {
+			out.LastFlushOK = st.LastFlushOK.Unix()
+		}
+		if age, failing := t.checkpointState(); failing {
+			out.CheckpointFailing, out.CheckpointAge = true, int64(age/time.Second)
+		}
+		out.Reopens = t.reopenCount()
+		out.HolesUnknown = t.holesUnknown()
+		out.DroppedSegments = st.Dropped
+		out.Evicted, out.Expired = t.forgotten()
+		for _, name := range st.StaleConsumers {
+			if c.allow(OpConsume, name, false) == nil { // the consumers answer's rule (decision 53)
+				out.StaleConsumers = append(out.StaleConsumers, name)
+			}
+		}
+		return out, nil
+	})
+	if err != nil {
+		return err
 	}
 	return c.json(out)
 }
@@ -238,15 +239,15 @@ func (s *Server) handleOffset(c *call) error {
 	if err := c.allow(OpRead, "", false); err != nil {
 		return err
 	}
-	_, log, err := c.log()
-	if err != nil {
-		return err
-	}
-	at, err := strconv.ParseInt(c.r.URL.Query().Get("time"), 10, 64)
-	if err != nil {
-		return refuse(http.StatusBadRequest, wire.CodeMalformed, "time is required, in Unix seconds")
-	}
-	offset, err := log.OffsetForTime(time.Unix(at, 0))
+	query := c.r.URL.Query().Get("time")
+	offset, err := figures(c, func(_ *topic, log topicLog) (uint64, error) {
+		// Parsed here, as before, after the topic is found and in service: 404 and 503 reopening come first.
+		at, err := strconv.ParseInt(query, 10, 64)
+		if err != nil {
+			return 0, refuse(http.StatusBadRequest, wire.CodeMalformed, "time is required, in Unix seconds")
+		}
+		return log.OffsetForTime(time.Unix(at, 0))
+	})
 	if err != nil {
 		return err
 	}

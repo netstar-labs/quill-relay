@@ -86,7 +86,8 @@
 # dump requires them at their healthy values, so one that says otherwise on a healthy topic is a divergence), the topic line
 # of a stalled fsync (A5-26: locked_figures=not_read, which needs a log call that does not return, and in_flight and sync_wait
 # above their idle values, which need a request that is inside the topic when the dump is asked for: the dump requires
-# in_flight=0, and the length of the last sync is masked), holes_unknown=true, dedup_incomplete=true and a reset
+# in_flight=0, and the length of the last sync is masked), the 503 busy of stat, head, consumers and offset at a stalled
+# fsync and its line's bound=locked_figures (A1d-S3: it needs the same), holes_unknown=true, dedup_incomplete=true and a reset
 # stream (the dump requires their healthy forms), and the Error of a rewound edge log at the new points (A5-1), the text
 # of the errors a client names for a retried answer (A5-6), and three lines of the shipper that no experiment provokes and whose
 # wording on the newer ref is therefore not compared: the Info "the relay recorded a gap in the stream" (it is checked only
@@ -2905,7 +2906,7 @@ say "limit after a timeout), enrol -init (usage text), keygen's wording onto an 
 say "name, the rotation rules of A1-11 and A1-20; of A5: the order and moment of the relay's own lines in the log queue (A5-4),"
 say "bound=closing (A5-14), topics=unknown on a reload and its Warn (A5-17), a failing flush at other"
 say "than their healthy values (A5-3: flush_failing, buffered_records), the topic line of a stalled fsync and in_flight above 0"
-say "(A5-26: locked_figures=not_read), holes_unknown=true, dedup_incomplete=true, the Error of a rewound edge log at the new points"
+say "(A5-26: locked_figures=not_read), the 503 busy of stat, head, consumers and offset there (A1d-S3: bound=locked_figures), holes_unknown=true, dedup_incomplete=true, the Error of a rewound edge log at the new points"
 say "(A5-1), the errors a client names for a retried answer (A5-6), the shipper's Info \"the relay recorded a gap in the stream\" on the newer ref,"
 say "its Warn \"the edge log deleted records before they were shipped\" and its Warn \"the relay's record at the mark is not available\"; and the wording of an error body on the wire, which the wire"
 say "experiment does not compare (it reads status, code and member names)"

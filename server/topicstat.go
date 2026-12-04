@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
 // statWait is how long Stat waits for the figures of a topic that need t.mu and
@@ -113,4 +117,86 @@ func (t *topic) stat(ctx context.Context, run *probeRun) TopicStat {
 	st.InFlight = int(t.inflight.Load())
 	st.SyncWait = t.syncs.wait()
 	return st
+}
+
+// The states of a read of figures: waited for, or let go by whichever of the read
+// and its route came to it first.
+const (
+	readWaited int32 = iota
+	readReturned
+	readAbandoned
+)
+
+// figures runs read for a route that only reports on a topic (stat, head,
+// consumers, offset). read needs mu or the log's lock, which quill's flush holds
+// through an fsync, so it waits as long as a disk stalls. The route waits for it
+// for statWait at most, and not at all once its client has gone, so that its
+// request slot is given back: then it answers 503 busy, and read is left to end
+// on its own, its result dropped.
+//
+// A read its route let go is counted in t.stuck until it ends, and while one is,
+// the topic's next reads are refused at once and not started. So a stalled disk
+// holds only the reads that were already waiting when the first was let go, each
+// started by a request that held a slot then, never more than limits.concurrent,
+// and none for the requests that come after.
+func figures[T any](c *call, read func(t *topic, log topicLog) (T, error)) (T, error) {
+	var zero T
+	t := c.s.topic(c.topic)
+	if t == nil {
+		return zero, errUnknownTopic
+	}
+	if t.stuck.Load() > 0 {
+		return zero, t.stalled()
+	}
+	type result struct {
+		v   T
+		err error
+	}
+	out := make(chan result, 1)
+	var state atomic.Int32
+	go func() {
+		var r result
+		t.mu.Lock()
+		log := t.log
+		t.mu.Unlock()
+		if log == nil {
+			r.err = errReopening
+		} else {
+			r.v, r.err = read(t, log)
+		}
+		out <- r
+		if !state.CompareAndSwap(readWaited, readReturned) {
+			t.stuck.Add(-1) // the route counted it when it let it go
+		}
+	}()
+	timer := time.NewTimer(statWait)
+	defer timer.Stop()
+	select {
+	case r := <-out:
+		return r.v, r.err
+	case <-c.r.Context().Done():
+	case <-timer.C:
+	}
+	// Counted before it is let go, so that the read, which uncounts it once it
+	// sees it let go, never takes the count below zero.
+	t.stuck.Add(1)
+	if !state.CompareAndSwap(readWaited, readAbandoned) {
+		t.stuck.Add(-1) // it ended in the same instant: its result is there
+		r := <-out
+		return r.v, r.err
+	}
+	if err := c.r.Context().Err(); err != nil {
+		gone := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the client went away")
+		gone.cause, gone.gone = err, true
+		return zero, gone
+	}
+	return zero, t.stalled()
+}
+
+// stalled is the refusal of a read of the topic's figures that could not be had in
+// statWait, or that comes while one that could not still waits.
+func (t *topic) stalled() *refusal {
+	ref := refuse(http.StatusServiceUnavailable, wire.CodeBusy, "the topic's log did not answer in time")
+	ref.retry, ref.bound, ref.topic = retryBusy, boundLockedFigures, t.name
+	return ref
 }

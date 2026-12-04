@@ -18,7 +18,8 @@ import (
 
 // diskStall is a log whose flush stalls as quill's does: the first Sync takes the
 // log's lock and keeps it until release, every Sync waits for release, and so do
-// AppendBatch and Stat, which need the lock. Nothing else about the log changes.
+// AppendBatch, Stat and OffsetForTime, which need the lock. Nothing else about the
+// log changes.
 type diskStall struct {
 	topicLog
 	lock    sync.Mutex // quill's lock, held through the fsync
@@ -55,6 +56,13 @@ func (l *diskStall) Stat() (quill.Stats, error) {
 	l.lock.Lock()
 	defer l.lock.Unlock()
 	return l.topicLog.Stat()
+}
+
+// OffsetForTime reads through a view of the log, which needs the lock, as quill's does.
+func (l *diskStall) OffsetForTime(at time.Time) (uint64, error) {
+	l.lock.Lock()
+	defer l.lock.Unlock()
+	return l.topicLog.OffsetForTime(at)
 }
 
 // release ends the stall. It is safe to call twice.

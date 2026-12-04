@@ -198,6 +198,11 @@ the same principal, may still hold its slot.
 | `GET /v1/topics` | `{"topics":["audit","events"]}`: the topics the principal may append to or read, sorted |
 | `GET …/streams` | The caller's streams in the topic, for a principal that may append to it: `{"streams":[{"id":"<32 hex digits>","hwm":301,"last_central":1001,"last_seen":1700000002,"gaps_total":1,"gaps":[{"from":42,"to":299}]}]}`, with `resets` and `last_reset_at` when a stream has any. The principal is the authenticated one; no parameter names another |
 
+`head`, `stat`, `offset` and `GET …/consumers` read figures that the topic's log holds
+locked while a flush writes. If they cannot be read in 250 ms, as while a disk stalls, the answer is 503 `busy` with
+`Retry-After: 1`; while a read that was answered so still waits for the disk, the topic's next requests on these four
+routes are answered 503 `busy` at once. A client retries them.
+
 ## Streams and reset
 
 `GET …/streams?id=<32 hex digits>` returns the one stream of that ID, if the caller has it, and adds
@@ -591,7 +596,7 @@ One table, tested row by row. **A storage error is never 4xx and a client error 
 | 429 | `principal_busy` | The principal has too many requests in flight, reads waiting, leases, or keys. A caller with no principal, which reaches only `POST /v1/enrol`, has no such limit on its requests in flight | Retry with backoff |
 | 429 | `rate_limited` | Too many enrolment attempts from this address this minute, or more than six key rotations by one principal this minute; `Retry-After` | Retry after `Retry-After` |
 | 500 | `storage` | The relay could not store or read. The cause is in the relay's log, never in the answer | Retry with backoff |
-| 503 | `busy` | The relay has too many requests in flight, reads waiting, leases held or enrolment attempts this minute, cannot read its key bindings (or they were read and are gone), cannot change them in time (an enrolment or a rotation that waited 5 seconds for the bindings file's lock: nothing was bound or spent), or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
+| 503 | `busy` | The relay has too many requests in flight, reads waiting, leases held or enrolment attempts this minute, cannot read its key bindings (or they were read and are gone), cannot change them in time (an enrolment or a rotation that waited 5 seconds for the bindings file's lock: nothing was bound or spent), cannot read a topic's figures in 250 ms for `head`, `stat`, `offset` or `GET …/consumers` (a stalled disk), or is shutting down. `Retry-After`. A request that finds the relay at its limit of requests in flight waits up to `limits.slot_wait` (250 ms) for a place before it is refused | Retry after `Retry-After` |
 | 503 | `streams_full` | The principal's stream table is full and nothing is idle. `Retry-After: 60` | Retry after `Retry-After` |
 | 503 | `consumers_full` | The topic is at its limit of consumer names, or the caller's `consume` grant already covers its limit of them (`limits.consumers_per_principal`; a grant of `*` is exempt), and the name is new. A deleted consumer's name still counts, because quill keeps its lock file; only the operator frees it. `Retry-After: 60` | Retry after `Retry-After`, or give up |
 | 503 | `reopening` | The topic's log is being reopened after a failure, or a read that was waiting found it failed or closed. `Retry-After: 1`. Its leases are gone | Retry after `Retry-After` |
@@ -720,3 +725,4 @@ The smallest file, for an all-zero log ID and no streams, is 28 bytes:
 | 2026-12-02 | Text only, no byte changed (a check of the documents against the code): `tokens[].hash` is written as 64 lowercase hex digits; the reader checks only that it is 64 bytes long and compares it as written, so a token with any other 64-byte hash loads and can never be redeemed |
 | 2026-12-03 | Text only, no byte changed (owner's approval of W5-N1): the action for 408 `request_timeout` is to halve a batch of more than one record and send it again, as for a request that timed out at the client; a single record is retried with backoff, as before |
 | 2026-12-03 | Text only, no byte changed (owner's approval of A1d-S2): `POST /v1/enrol` and `POST /v1/keys/rotate` answer 503 `busy` with `Retry-After: 1` when the relay cannot change its key bindings because their file's lock is held past its wait (5 seconds) or the file cannot be read, where they answered 500 `storage`; nothing is bound and no token is spent or issued, as for every other 503 `busy`. A code and status already in the table |
+| 2026-12-03 | Text only, no byte changed (owner's approval of A1d-S3): `GET …/head`, `GET …/stat`, `GET …/offset` and `GET …/consumers` answer 503 `busy` with `Retry-After: 1` when the topic's figures cannot be read in 250 ms (a stalled disk holds the log's lock), and at once while a read that was answered so still waits, where they waited for the disk however long it took; a client that goes away no longer holds a request slot while it waits. A code and status already in the table |

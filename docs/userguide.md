@@ -659,7 +659,12 @@ same file.
   written at the lowest of Info, Warn and Error that `log_level` lets through: at `info` or below as `level=INFO`,
   at `warn` as `level=WARN`, at `error` as `level=ERROR`, so the signal answers at every level. At `warn` or `error`
   the lines carry that level though they report no fault: tell them by `msg=state`, and keep them out of an alert
-  on errors that matches on the message.
+  on errors that matches on the message. The routes a client reads a topic's figures through (`stat`, `head`,
+  `consumers` and `offset`) wait the same quarter of a second and then answer 503 `busy` with `Retry-After: 1`,
+  which clients retry, logged with `bound=locked_figures` and the `topic`; a request whose client goes away stops
+  waiting at once, so neither holds its place among the requests in flight while the disk is stalled. The read such
+  a request started still waits for the disk, and until it ends the topic's next reads on those routes are answered
+  503 `busy` at once, without waiting.
 - `quill-relay stat`, `streams` and `consumers` show a topic from a client's side. A topic whose disk is below
   `min_free_bytes` with nothing left to delete answers every append 500 `storage`, and `stat` then adds a line
   `disk full: …`; a topic whose log cannot write its flushes gets a line `flush failing: …` with the number of
@@ -718,7 +723,8 @@ same file.
   raise (`limits.concurrent`, `limits.per_principal`, `limits.waiting`, `limits.waiting_per_principal`, `limits.leases`,
   `limits.leases_per_principal`, `limits.enrol_attempts`, `limits.enrol_attempts_per_address`) or `closing` (the relay is
   stopping) or `key_store` (the keys could not be read, or, at enrolment and rotation, changed within 5 seconds of
-  waiting for the bindings file's lock, with the reason in `cause`). Each bound has its own line a minute,
+  waiting for the bindings file's lock, with the reason in `cause`) or `locked_figures` (a topic's figures could not
+  be read within a quarter of a second for `stat`, `head`, `consumers` or `offset`: a stalled disk). Each bound has its own line a minute,
   so one that is met behind another is not hidden by it. A `lease_held` or `lease_lost` line says the `topic` and the
   `consumer`. A line for a request refused at its slot (`principal_busy` or `busy`) says the `topic` the request was
   for, if the relay serves it. The principal's limit (`limits.per_principal`) is shared across all the topics it sends to,
