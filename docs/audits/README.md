@@ -16,6 +16,7 @@ The one-page outcome of the whole sequence is [summary.md](summary.md), written 
 README.md                    this file
 release-v0.2.0-changes.md    what changed from v0.1.5 to v0.2.0, by kind, commit type and theme
 release-v0.2.0.md            the release notes and record for v0.2.0 (changes since v0.1.0, migration steps, gates, publish steps, public-flip state)
+release-v0.3.0.md            the release notes and record for v0.3.0 (changes since v0.2.0: the fixes of waves W5 to W7, one method)
 reference/                   what the code and the other documents cite: benchmark baselines, test ledger, TLS exceptions,
                              what the tests cannot show, format compatibility (every artifact whose bytes outlive the process or
                              cross a version boundary, the skew experiments and the `hack/skew.sh` harness), the threat model

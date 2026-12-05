@@ -4,11 +4,12 @@ A network overlay for [quill](https://github.com/netstar-labs/quill): **remote f
 producers into quill logs on one host, and **remote reading** of those logs, with named consumers, by processes
 on other hosts. The relay host's logs stay ordinary quill logs. One relay, no replication, no consumer groups.
 
-> **Status: v0.2.0, the first release meant for publication.** All seven phases of the
+> **Status: v0.3.0.** All seven phases of the
 > [build prompt](docs/design/build-prompt.md) are done and every gate is green. The code has had two earlier adversarial audits and the stage 2
 > pre-release audit (the records are in [docs/audits/](docs/audits/README.md), and the owner's answer to each item it held in
-> [docs/audits/decisions/](docs/audits/decisions/README.md)). What changed since `v0.1.0`, what has and has not been run (govulncheck is run by CI; waves W5 to W7 of the audit were not run for the tag), and the steps for
-> upgrading or going back are in [the release notes](docs/audits/release-v0.2.0.md). Licence: Apache-2.0 ([LICENSE](LICENSE), with
+> [docs/audits/decisions/](docs/audits/decisions/README.md)). `v0.2.0` was the first release meant for publication; `v0.3.0` adds the fixes
+> from waves W5 to W7 of that audit, which ran after `v0.2.0`, and one method. What changed, what has and has not been run, and the steps for
+> upgrading or going back are in the release notes of [v0.3.0](docs/audits/release-v0.3.0.md) and [v0.2.0](docs/audits/release-v0.2.0.md). Licence: Apache-2.0 ([LICENSE](LICENSE), with
 > [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)); security reports: [SECURITY.md](SECURITY.md); contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 > The benchmark figures are from the build machine;
 > the run on a relay's own host (two Linux hosts) is recorded beside them, in the Linux section of the
