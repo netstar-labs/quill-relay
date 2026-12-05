@@ -52,24 +52,35 @@ func TestAProducerSendsAHalvedBatchAtOnceAfterATimeout(t *testing.T) {
 	c := dial(t, serveTLS(t, carrying(s, 50*time.Millisecond)), func(o *Options) {
 		o.RequestTimeout = 1200 * time.Millisecond
 		o.FlushInterval = time.Hour
-		o.backoff, o.backoffTo = 4*time.Second, 4*time.Second
+		// One backoff, 7.5 to 10 s, puts the run past the bound below, wherever it falls.
+		o.backoff, o.backoffTo = 10*time.Second, 10*time.Second
 	})
 	p := c.Topic(testTopic)
+	// The connection is made before the clock starts: a request that times out before it is
+	// connected is a relay not reached, not a slow link, and is followed by a backoff.
+	if _, err := p.Append(payloadFor(1)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.Sync(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	payloads := make([][]byte, 64)
 	for i := range payloads {
-		payloads[i] = payloadFor(uint64(i + 1))
+		payloads[i] = payloadFor(uint64(i + 2))
 	}
 	if _, err := p.AppendBatch(payloads); err != nil {
 		t.Fatal(err)
 	}
 	begun := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := p.Sync(ctx, 64); err != nil {
+	if err := p.Sync(ctx, 65); err != nil {
 		t.Fatal(err)
 	}
 	// 64 and 32 records time out (1.2 s each), then four requests of 16 take 800 ms each:
-	// about 5.6 s. With the backoff of 4 s before each halving it would be about 13.6 s.
+	// about 5.6 s. A backoff before either halving would make it at least 13 s.
 	took := time.Since(begun)
 	t.Logf("two halvings took %v", took)
 	if took > 9500*time.Millisecond {
