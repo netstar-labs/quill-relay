@@ -100,7 +100,8 @@ Those of section 3, and:
 - **The live tier was run at 3 edges only** on the code of this release (section 8). Its 8-edge run and the real hosts of wave W5 are recorded
   in `d171678` and earlier commits, so they predate 14 of the 16 shipped-code commits (verified: `git merge-base --is-ancestor`; the runs are
   reported in [passes/live-l3b-and-real-hosts.md](passes/live-l3b-and-real-hosts.md)), and they were not repeated.
-- **Not run for this release:** a container smoke test of the archives, decision 19's scale, and a reading of the SBOM's contents.
+- **Not run for this release:** the guide's enrol, append, read and commit cycle with the archived binaries (only their `version` was run),
+  the linux/amd64 and darwin/amd64 binaries, and decision 19's scale.
 
 ## 8. Pre-flight and verification
 
@@ -111,7 +112,7 @@ Those of section 3, and:
 | `hack/skew.sh v0.2.0 HEAD` | no divergence beyond the allow-list, at `1374b1b`, which holds every shipped-code change of this release (no non-test Go file changed after it) | **verified** |
 | Live tier, 3 edges (`QUILL_RELAY_LIVE_NODES=3 go test -count=1 -v ./live/`) | 12 of 12 scenarios passed in 108 s on the tree of `da5e132`; no container left | **verified** |
 | govulncheck `v1.9.0` | "No vulnerabilities found.", exit 0, on the tree of `da5e132` | **verified** |
-| Release rehearsal | see the line added at the release | |
+| Release rehearsal, in a scratch clone with a local annotated tag `v0.3.0` on `8832037` (the commit before this one; it differs in this table only) | `build/quill-relay` exit 0: four archives, the SBOM, `THIRD-PARTY-NOTICES` and `SHA256SUMS`, which lists the other six and verifies with `shasum -c`; the darwin/arm64 archive holds the three binaries, `LICENSE`, `README.md`, `SECURITY.md` and `THIRD-PARTY-NOTICES`, its `LICENSE` and notices equal to the repository's; `quill-relay version` and `quill-ship version` print `v0.3.0` on macOS, and the linux/arm64 ones in `alpine:3.20`; the SBOM names quill `v0.2.1` and go1.27.4 | **verified** |
 
 ## 9. Build, tag and publish
 
