@@ -2,12 +2,14 @@ package server
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/netstar-labs/quill-relay/envelope"
+	"github.com/netstar-labs/quill-relay/internal/keystest"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -31,6 +33,8 @@ func streamOf(t testing.TB, s *Server, principal string, id envelope.StreamID) w
 func TestStreamReset(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Authorizer = resetOnly{"operator-edge"}
+	logged := &keystest.Buffer{}
+	cfg.Logger = slog.New(slog.NewTextHandler(logged, nil))
 	s := start(t, cfg)
 	ts := serveHandler(t, s)
 	mustAppend(t, s, "operator-edge", sid(1), 1, 100)
@@ -91,6 +95,11 @@ func TestStreamReset(t *testing.T) {
 	// At or below the mark is still a duplicate; above it is stored, with no gap.
 	if a := mustAppend(t, s, "operator-edge", sid(1), 31, 20); a.Duplicates != 10 || a.Accepted != 10 || a.Gap != 0 || a.HWM != 50 {
 		t.Fatalf("an append across the new mark: %+v", a)
+	}
+	// The reset is logged, as a warning, with who, which stream, from where to where
+	// and why (T20; A7 second reader, Y-29: no test read the line).
+	if want := fmt.Sprintf(`level=WARN msg="stream reset" topic=%s principal=operator-edge stream=%x from=100 to=40 reason="edge restored"`, testTopic, sid(1)); !strings.Contains(logged.String(), want) {
+		t.Fatalf("the relay's log has no line %s:\n%s", want, logged.String())
 	}
 	if rs := s.Stat().Topics[testTopic].Resets; len(rs) != 1 || rs[0].From != 100 || rs[0].To != 40 || rs[0].Reason != "edge restored" || rs[0].Principal != "operator-edge" {
 		t.Fatalf("Stat().Resets: %+v", rs)

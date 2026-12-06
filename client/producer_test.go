@@ -528,10 +528,43 @@ func TestAFullBufferWithTheRelayDownIsBackpressure(t *testing.T) {
 	if err != nil || seq != accepted+1 {
 		t.Fatalf("Append after the relay returned = %d, %v", seq, err)
 	}
+	// What an acknowledgement frees is what the record took, no more: once all is
+	// acknowledged, the relay down again fills the buffer at the same count, not at a
+	// bound that drifted open (A7 second reader, Y-44: releasing twice the overhead
+	// passed every test of the package).
+	if err := p.Sync(context.Background(), seq); err != nil {
+		t.Fatal(err)
+	}
+	down.Store(true)
+	// The buffer is empty now: it takes the records whose payloads and 16 bytes
+	// each fit in its 2000.
+	want, room := uint64(0), 2000
+	for n := seq + 1; room >= len(payloadFor(n))+16; n++ {
+		room -= len(payloadFor(n)) + 16
+		want++
+	}
+	var again uint64
+	for {
+		next, err := p.Append(payloadFor(seq + 1))
+		if errors.Is(err, ErrBackpressure) {
+			break
+		}
+		if err != nil || next != seq+1 {
+			t.Fatalf("Append into the emptied buffer = %d, %v", next, err)
+		}
+		seq, again = next, again+1
+		if again > 2*want {
+			break
+		}
+	}
+	if again != want {
+		t.Fatalf("the emptied buffer took %d records before backpressure, want %d", again, want)
+	}
+	down.Store(false)
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	wantOnce(t, r.root, p.StreamID(), accepted+1)
+	wantOnce(t, r.root, p.StreamID(), seq)
 }
 
 // While the relay is acknowledging, a full buffer makes Append wait for room
