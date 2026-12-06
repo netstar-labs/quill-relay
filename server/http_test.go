@@ -632,6 +632,50 @@ func TestSlowClientsAreCutOff(t *testing.T) {
 	}
 }
 
+// What limits.header_timeout leaves a client that has not finished its headers, as the
+// user guide says it: the connection is closed, and "if limits.header_timeout closes it
+// in the middle of a request line or a header name, the relay writes a 400 first". The
+// 400 is net/http's, not the relay's code, so this pins the guide's sentence against a
+// change of Go. TestSlowClientsAreCutOff asserts only that such an answer is not a 2xx
+// (A7-V3's side note).
+func TestAHeaderTimeoutAnswers400OnlyInARequestLineOrAHeaderName(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limits = Limits{HeaderTimeout: 100 * time.Millisecond}
+	s := start(t, cfg)
+	addr, clientTLS := serve(t, s)
+	const line = "POST /v1/topics/" + testTopic + "/append HTTP/1.1\r\nHost: x\r\n"
+	for _, c := range []struct {
+		name, partial string
+		answers400    bool
+	}{
+		{"nothing sent", "", false},
+		{"in the request line", "POST /v1/topics/" + testTopic + "/append", true},
+		{"in a header name", line + "Test-Prin", true},
+		{"in a header value", line + "Test-Principal: ed", false},
+		{"after a whole header line", line + "Test-Principal: edge\r\n", false},
+	} {
+		h1 := clientTLS.Clone()
+		h1.NextProtos = []string{"http/1.1"}
+		conn, err := tls.Dial("tcp", addr, h1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write([]byte(c.partial)); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		answer, err := io.ReadAll(conn) // returns when the server closes the connection
+		conn.Close()
+		if err != nil {
+			t.Errorf("%s: the connection was not closed: %v", c.name, err)
+			continue
+		}
+		if got := strings.HasPrefix(string(answer), "HTTP/1.1 400 "); got != c.answers400 || !got && len(answer) != 0 {
+			t.Errorf("%s: answered %q, want a 400: %v", c.name, answer, c.answers400)
+		}
+	}
+}
+
 // dialH1 opens a TLS connection that speaks HTTP/1.1, so that a server timeout
 // is seen as the server closing the connection.
 func dialH1(t *testing.T, addr string, clientTLS *tls.Config) *tls.Conn {

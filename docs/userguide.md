@@ -827,8 +827,10 @@ same file.
   - A topic's checkpoint is rewritten whole each `checkpoint_interval` while its stream table changes. Its size is
     28 bytes plus, for each stream, 33 bytes plus the length of the principal's name, and more for large marks and
     for the up to 16 gaps a stream records (the same run: one stream of `edge`, 65 bytes). It grows with the
-    number of streams, which `streams_per_principal` bounds for each principal and topic. The memory of the
-    table in the process has not been measured.
+    number of streams, which `streams_per_principal` bounds for each principal and topic. In the relay's memory
+    the table holds about 170 bytes for each stream, and up to 256 more for a stream that has recorded its 16
+    gaps: about 170 KiB for a principal with the default 1,024 streams on a topic, 440 KiB at most (measured on
+    macOS arm64 with a principal name of 16 bytes; `BenchmarkTableBytesPerStream` in `internal/streams`).
   - **`max_bytes` is not a ceiling on what a topic writes.** With it set, a topic's segment bytes stay within
     `max_bytes` + `segment_bytes` + the 8 MiB buffer + the larger of `max_batch_bytes` and `max_payload_bytes` + 34
     (quill's rule; the last term is about 64 MiB at the defaults, an upper bound), and `max_bytes` must be at

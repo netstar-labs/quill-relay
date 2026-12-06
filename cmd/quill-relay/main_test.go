@@ -1617,6 +1617,41 @@ func TestAppendStoresABlankLineAsAnEmptyRecordAndDropsTheCarriageReturns(t *test
 	}
 }
 
+// The command's own reader takes a line of 4 MiB minus one byte and refuses one of 4 MiB:
+// the user guide says it "refuses a line of 4 MiB or more". The relay here takes bodies of
+// 8 MiB, so that the refusal can only be the reader's; the other long-line tests use 5 MiB,
+// which leaves the boundary unpinned (A7-V8). The record before the refused line is
+// stored, and what is stored is the whole line.
+func TestAppendTakesALineJustUnder4MiBAndRefusesOneOf4MiB(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	os.Mkdir(root, 0o700)
+	relay := keystest.NewRelay(dir)
+	addr := serveRelayOpts(t, root, relay.KeyFile, `{"edge":{"append":["events"],"read":["events"]}}`,
+		relayOpts{log: quill.Config{Retention: -1}, limits: server.Limits{BodyBytes: 8 << 20}})
+	identity, id := relay.Client(dir, "https://"+addr)
+	keystest.Bind(root, id, "edge")
+	exit, out, stderr := cmd(t, strings.Repeat("x", 4<<20-1)+"\n"+strings.Repeat("y", 4<<20)+"\nafter\n", "append", "-identity", identity, "-topic", "events")
+	if exit != exitError || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, stderr)
+	}
+	inOrder(t, stderr, "line 2: ", "token too long", "the 1 records before it are stored on stream ")
+	lines := strings.Split(ok(t, "", "read", "-identity", identity, "-topic", "events", "-json"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("read printed %d records, want 1", len(lines))
+	}
+	var rec struct {
+		Payload string `json:"payload"`
+		Len     *int   `json:"len"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatalf("the record is not JSON: %v", err)
+	}
+	if rec.Len == nil || *rec.Len != 4<<20-1 || rec.Payload != strings.Repeat("x", 4<<20-1) {
+		t.Errorf("the stored record has length %v, want the whole line of %d bytes", rec.Len, 4<<20-1)
+	}
+}
+
 // A token issued without -ttl is good for an hour after it is issued: the user guide says "good
 // once and for an hour", and SECURITY.md "expires (one hour by default)". Every other test of
 // the command names its own -ttl or redeems the token at once, so the default is read here from
