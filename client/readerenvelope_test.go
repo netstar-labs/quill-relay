@@ -102,3 +102,31 @@ func TestARecordThatIsNotAnEnvelopeIsNeverSkipped(t *testing.T) {
 		t.Fatalf("ReadWait(6) asked the relay %d times, want 1", n)
 	}
 }
+
+// A record's At is when the relay appended it, and its SourceAt is when the
+// producer buffered it; they are two clocks and a reader never mixes them (A7
+// second reader, Y-21). The producer's clock is set an hour behind the relay's,
+// so the two differ by far more than the second every other test works within:
+// a reader that fills At from the envelope's SourceAt returns a record an hour
+// old, and fails the At assertion.
+func TestARecordsAppendTimeIsTheRelaysAndNotTheProducersSourceTime(t *testing.T) {
+	r := startRelay(t, nil)
+	source := time.Now().Add(-time.Hour)
+	c := dial(t, r.ts, func(o *Options) { o.now = func() time.Time { return source } })
+	p := c.Topic(testTopic)
+	begun := time.Now()
+	produce(t, r, p, 1)
+	ended := time.Now()
+
+	recs, err := c.Reader(testTopic).Read(1, 10)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("Read(1, 10) = %d records, %v: want the one record", len(recs), err)
+	}
+	rec := recs[0]
+	if rec.SourceAt != source.Unix() {
+		t.Errorf("SourceAt = %d, want the producer's clock, %d (an hour before the relay's now)", rec.SourceAt, source.Unix())
+	}
+	if rec.At < begun.Unix() || rec.At > ended.Unix() {
+		t.Errorf("At = %d (%v from now), want the relay's append time, between %d and %d", rec.At, time.Since(time.Unix(rec.At, 0)).Round(time.Second), begun.Unix(), ended.Unix())
+	}
+}
