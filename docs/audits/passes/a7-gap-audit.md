@@ -130,7 +130,7 @@ Ten candidates, all tests except V9. **Every one is a reading plus an empty sear
 **Whether the `d860934` tests were themselves tested:** the commit message says the figures were "asserted only against their own constants or not at all" and that the tests pin the documents' literals; it records no run of a mutant, and no fix-skeptic outcome for it is among the sources. **Not recorded.** Each of the eight tests
 is therefore, as far as this record can say, a reading of the document's figure written into a test, whose power to fail on the mutation the sweeper named was not shown.
 
-**Weak spots the sweeper left open** (its own list): the 46 MET rows that rest on the ledger's test names (`[L]`) could hide a test that asserts less than its name (it asked for a second reader to sample ten); whether `TestStatusTableRowByRow` and its family cover every row of the guide's refusal table with its `Retry-After` is shown by grep, not read;
+**Weak spots the sweeper left open** (its own list): the 46 MET rows that rest on the ledger's test names (`[L]`) could hide a test that asserts less than its name (it asked for a second reader to sample ten; *read, all 46, on 2026-12-06: [a7-second-reader.md](a7-second-reader.md)*); whether `TestStatusTableRowByRow` and its family cover every row of the guide's refusal table with its `Retry-After` is shown by grep, not read;
 `quill-ship`'s options were not checked against their tests beyond the ledger's names.
 
 ## The O series: operable and handed closed
@@ -181,7 +181,7 @@ Ledger: [decisions/stage2-owner-decisions.md](../decisions/stage2-owner-decision
 | A7-O8 (code) | optional: surface the pin mismatch in the producer's final error |
 | A7-O2 (code) | no: the `serving` line carries `version=`, now documented |
 
-**Open and not in the ledger:** A7-V10 (the examples are run by no test); the 4 MiB boundary of A7-V8; the `header_timeout` 400 assertion of A7-V3's side note; the table's memory in the process (A7-O4, not measured); the 46 MET rows that rest on a test name only. The two timing flakes below. *Update 2026-12-06: the flakes were fixed on 2026-12-04, and A7-V10, the 4 MiB boundary, the `header_timeout` 400 and A7-O4's memory are closed (their rows above). The 46 MET rows that rest on a test name alone are still open: the sweeper asked for a second reader to read ten of them against their tests; that has not been done.*
+**Open and not in the ledger:** A7-V10 (the examples are run by no test); the 4 MiB boundary of A7-V8; the `header_timeout` 400 assertion of A7-V3's side note; the table's memory in the process (A7-O4, not measured); the 46 MET rows that rest on a test name only. The two timing flakes below. *Update 2026-12-06: the flakes were fixed on 2026-12-04, and A7-V10, the 4 MiB boundary, the `header_timeout` 400 and A7-O4's memory are closed (their rows above). The 46 MET rows that rest on a test name alone are still open: the sweeper asked for a second reader to read ten of them against their tests; that has not been done.* *Later on 2026-12-06: a second reader read all 46 against their tests with planted bugs (16 MET, 28 WEAK, 1 UNMET, 1 not testable as cited), and each is now closed, by a new test where no test caught a planted bug and by the catching test cited where one did; see [a7-second-reader.md](a7-second-reader.md).*
 
 ## What was not covered, and what was not run
 
