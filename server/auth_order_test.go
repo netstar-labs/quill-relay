@@ -166,6 +166,38 @@ func TestTheAuthorizerIsAskedBeforeTheTopicIsLookedUp(t *testing.T) {
 	}
 }
 
+// A topic that does not exist is 404 unknown_topic on every route that names a topic, to a
+// principal that is allowed it (docs/protocol.md, the order of checks, step 6): not
+// unknown_consumer, not unknown_route, which the client would read as a wrong path. The
+// requests are accessRoutes' own, aimed at a topic that is not there, so that a route added
+// to the table is held to it without a line here. The principal is allowed everything, so
+// the 403 of step 5 is not the answer, and a valid body, so that no 400 comes first. (A7
+// second reader, Y-129: unknown_topic was pinned on 7 of the 12 routes; commit answered
+// unknown_consumer, and the consumers listing unknown_route, with every test still passing.)
+func TestEveryRouteThatNamesATopicAnswersUnknownTopicForATopicThatIsNotThere(t *testing.T) {
+	s := start(t, testConfig(t)) // allowAll: the principal may do anything to any topic
+	ts := serveHandler(t, s)
+	pattern := regexp.MustCompile(`/consumers/[^/]+`)
+	routes := map[string]bool{} // the distinct routes the table reached, by method and pattern
+	for _, route := range accessRoutes {
+		path := strings.Replace(route.path, base, "/v1/topics/nosuch", 1)
+		if !strings.HasPrefix(path, "/v1/topics/nosuch/") {
+			t.Fatalf("%s %s: not a route of a topic, or not of the test topic: the table's shape changed", route.method, route.path)
+		}
+		shape, _, _ := strings.Cut(path, "?")
+		shape = strings.Replace(pattern.ReplaceAllString(shape, "/consumers/{name}"), streamHex, "{id}", 1)
+		routes[route.method+" "+shape] = true
+		status, _, out := rawCall(t, ts, route.method, path, "alice", "", route.body)
+		e, err := wire.DecodeError(out)
+		if status != 404 || err != nil || e.Code != wire.CodeUnknownTopic {
+			t.Errorf("%s %s: %d %s, want 404 %s", route.method, path, status, out, wire.CodeUnknownTopic)
+		}
+	}
+	if len(routes) < 12 {
+		t.Errorf("the table reached %d distinct topic routes, want every one of the 12 http.go registers: %v", len(routes), routes)
+	}
+}
+
 // Every route http.go registers for a topic has a row in accessRoutes, so the
 // access rules and the order of the Authorizer and the topic lookup are held to
 // it. The registrations are read from the source: the mux does not list them.

@@ -1,11 +1,13 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/netstar-labs/quill"
 	"github.com/netstar-labs/quill-relay/internal/wire"
 )
 
@@ -101,6 +103,49 @@ func TestTheExpiryOfALeaseHeldAnswerIsNeverEarly(t *testing.T) {
 	told := time.Unix(e.Expires, 0)
 	if told.Before(expires) || !told.Before(expires.Add(time.Second)) {
 		t.Fatalf("lease_held says expires %v for a lease that ends at %v, want the whole second at or after it, less than one second later", told, expires)
+	}
+}
+
+// A consumer that a process on the relay host holds is 409 lease_held with no
+// expires (docs/protocol.md, the status table): the relay has no lease whose end it
+// could name, and a number there would send a client to retry at a time that means
+// nothing. The key is absent from the body, not zero in it (A7 second reader, Y-132:
+// classify's row for a local holder gained an expires, and the only tests of that 409
+// decode it and look at the code).
+func TestALeaseHeldAnswerForALocalHolderHasNoExpires(t *testing.T) {
+	cfg := testConfig(t)
+	s := start(t, cfg)
+	ts := serveHandler(t, s)
+	r, err := quill.OpenReader(filepath.Join(cfg.Root, testTopic), quill.ReaderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	local, err := r.Consumer("local", quill.ConsumerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	for _, c := range []struct {
+		name, method, path string
+		body               any
+	}{
+		{"a take", "POST", leasePath("local"), wire.LeaseRequest{}},
+		{"a registration", "POST", base + "/consumers/local", wire.RegisterRequest{}},
+		{"a deletion", "DELETE", base + "/consumers/local", nil},
+	} {
+		status, _, out := rawCall(t, ts, c.method, c.path, "alice", "", c.body)
+		e, err := wire.DecodeError(out)
+		if status != 409 || err != nil || e.Code != wire.CodeLeaseHeld {
+			t.Fatalf("%s of a consumer a local process holds: %d %s, want 409 %s", c.name, status, out, wire.CodeLeaseHeld)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(out, &raw); err != nil {
+			t.Fatalf("%s: %v: %s", c.name, err, out)
+		}
+		if _, ok := raw["expires"]; ok || e.Expires != 0 {
+			t.Errorf("%s of a consumer a local process holds says expires: %s", c.name, out)
+		}
 	}
 }
 

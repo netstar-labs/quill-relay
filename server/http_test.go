@@ -1050,7 +1050,10 @@ func TestServeAfterCloseClosesTheListener(t *testing.T) {
 
 // The relay's own read timeout firing on a slow upload is a condition that passes,
 // not a malformed request: 408 request_timeout, which a client retries, and not a
-// 400, which is permanent to every client (decision 20).
+// 400, which is permanent to every client (decision 20). It is so whether or not the
+// upload declared its length: readSized, which holds a body of the declared size once,
+// has a path of its own for one that did (A7 second reader, Y-136: a read deadline
+// there answered as a truncated body, 400, and no test sent a slow body with a length).
 func TestASlowUploadCutByTheReadTimeoutIs408(t *testing.T) {
 	cfg := testConfig(t)
 	s := start(t, cfg)
@@ -1059,11 +1062,37 @@ func TestASlowUploadCutByTheReadTimeoutIs408(t *testing.T) {
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 
-	pr, pw := io.Pipe()
-	t.Cleanup(func() { pw.Close() })
-	go func() { pw.Write(make([]byte, 20)) }() // a few bytes of a body that never completes
-	a := do(t, ts, "POST", appendPath(testTopic), "edge", pr)
-	want{408, wire.CodeRequestTimeout, ""}.check(t, "408 a body cut by the read timeout", a)
+	for _, c := range []struct {
+		name     string
+		declared int64 // the Content-Length the request sends; -1 for none (chunked)
+	}{
+		{"a body with no declared length", -1},
+		{"a body with a declared length it does not reach", 1000},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			t.Cleanup(func() { pw.Close() })
+			go func() { pw.Write(make([]byte, 20)) }() // a few bytes of a body that never completes
+			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+appendPath(testTopic), pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ContentLength = c.declared // a pipe has none of its own: this puts the Content-Length on the wire
+			req.Header.Set("Test-Principal", "edge")
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatalf("no answer: %v", err)
+			}
+			defer resp.Body.Close()
+			out, _ := io.ReadAll(resp.Body)
+			e, err := wire.DecodeError(out)
+			if resp.StatusCode != 408 || err != nil || e.Code != wire.CodeRequestTimeout {
+				t.Fatalf("a body cut by the read timeout: %d %s, want 408 %s", resp.StatusCode, out, wire.CodeRequestTimeout)
+			}
+		})
+	}
 }
 
 // A body that cannot be read for any other reason is still a 400.
