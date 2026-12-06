@@ -1,7 +1,8 @@
 # quill-relay v0.3.0: release notes and record
 
-Prepared 2026-12-05 for the tag `v0.3.0` (annotated, on the commit that merges this file into `main`). The tag message is the short form of
-sections 2 to 6; where the two differ, this file is right.
+Prepared 2026-12-05 for the tag `v0.3.0` (annotated, tag object `25820a9`, on `05f1f3d`; this file has been corrected since, so it differs from
+the file in the tag). **Status: published as v0.3.0 on 2026-12-05 (UTC), latest release.** The tag message is the short form of sections 2 to
+6; where the two differ, this file is right. Sections 7 and 8 say what has and has not been run.
 
 Labels: **verified** (a command run for this release, named), **reported** (a record in this repository says so; the record is named),
 **inferred** (constructed; the basis is given).
@@ -113,12 +114,15 @@ Those of section 3, and:
 | Live tier, 3 edges (`QUILL_RELAY_LIVE_NODES=3 go test -count=1 -v ./live/`) | 12 of 12 scenarios passed in 108 s on the tree of `da5e132`; no container left | **verified** |
 | govulncheck `v1.9.0` | "No vulnerabilities found.", exit 0, on the tree of `da5e132` | **verified** |
 | Release rehearsal, in a scratch clone with a local annotated tag `v0.3.0` on `8832037` (the commit before this one; it differs in this table only) | `build/quill-relay` exit 0: four archives, the SBOM, `THIRD-PARTY-NOTICES` and `SHA256SUMS`, which lists the other six and verifies with `shasum -c`; the darwin/arm64 archive holds the three binaries, `LICENSE`, `README.md`, `SECURITY.md` and `THIRD-PARTY-NOTICES`, its `LICENSE` and notices equal to the repository's; `quill-relay version` and `quill-ship version` print `v0.3.0` on macOS, and the linux/arm64 ones in `alpine:3.20`; the SBOM names quill `v0.2.1` and go1.27.4 | **verified** |
+| The release build, in a clean clone on the tag (`05f1f3d`) | `build/quill-relay` exit 0; the seven files of `build/install/` are the release's assets | **verified** |
+| The published release, after the tag | "quill-relay v0.3.0", latest, not a draft or a prerelease, seven assets; a fresh download of every asset verifies with `shasum -a 256 -c SHA256SUMS`, and the SHA-256 digest GitHub records for each of the other six assets equals its line in `SHA256SUMS` | **verified**, `gh release download` and `gh release view --json assets` |
+| The module proxy, from a clean environment | `go list -m github.com/netstar-labs/quill-relay@v0.3.0` resolves to `05f1f3d`; `go install …/cmd/quill-relay@v0.3.0` builds, and its `quill-relay version` prints `dev` (only `build/quill-relay` stamps the version, as at `v0.2.0`; the archives are the versioned binaries) | **verified** |
 
 ## 9. Build, tag and publish
 
 As for `v0.2.0` (its section 9): the build is `build/quill-relay`, which refuses a dirty tree and any `HEAD` that is not exactly an annotated
 `v0.y.z` tag, and writes four archives (linux and darwin, amd64 and arm64), `SHA256SUMS`, the SBOM and `THIRD-PARTY-NOTICES` into
-`build/install/`.
+`build/install/`. All the commands below were run on 2026-12-05; their results are in section 8.
 
 ```
 GOWORK=off hack/gate.sh

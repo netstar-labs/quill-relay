@@ -35,7 +35,7 @@ on other hosts. The relay host's logs stay ordinary quill logs. One relay, no re
 A release archive holds the three commands (`quill-relayd`, `quill-ship`, `quill-relay`), this README, `LICENSE`,
 `SECURITY.md` and `THIRD-PARTY-NOTICES`; it does not hold the documents. The links below are relative to a checkout:
 from an archive, read the documents in the repository at the same tag, at
-`https://github.com/netstar-labs/quill-relay/tree/<tag>/docs` (for example, `.../tree/v0.2.0/docs`). To verify a
+`https://github.com/netstar-labs/quill-relay/tree/<tag>/docs` (for example, `.../tree/v0.3.0/docs`). To verify a
 download, put it in one directory with the `SHA256SUMS` file of the same release and run
 `shasum -a 256 -c SHA256SUMS --ignore-missing`; it prints `OK` for each listed file present. `quill-relay version` and
 `quill-ship version` print the release; `quill-relayd` has no `version` verb, its version is the `version=` attribute
