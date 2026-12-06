@@ -149,6 +149,7 @@ func TestAGapOverARangeTheRelayLostIsAWarnAndIsCounted(t *testing.T) {
 	w := startSwapped(t)
 	run := start(t, w.relay, dir, nil)
 	shippedTo(t, run, 60)
+	id := run.s.Stat().StreamID
 	snap := w.snapshot(t) // the backup, at 60
 	write(t, edge, "a", 40)
 	shippedTo(t, run, 100)
@@ -163,6 +164,20 @@ func TestAGapOverARangeTheRelayLostIsAWarnAndIsCounted(t *testing.T) {
 	}
 	if st.Gaps != 1 {
 		t.Errorf("Stat.Gaps = %d, want 1", st.Gaps)
+	}
+	// A7 second reader, Y-82 (iii): the range is not shipped again, so the relay
+	// holds 1..60 and 101..110 and the shipper counted no duplicate.
+	if st.Duplicates != 0 {
+		t.Errorf("Stat.Duplicates = %d, want 0", st.Duplicates)
+	}
+	seqs, _ := central(t, w.relay, id)
+	for i, seq := range seqs {
+		if want := uint64(i+1) + 40*uint64(i/60); seq != want {
+			t.Fatalf("the relay holds %v: position %d is sequence %d, want %d (1..60, then 101..110)", clip(seqs), i+1, seq, want)
+		}
+	}
+	if len(seqs) != 70 {
+		t.Errorf("the relay holds %d records of the stream, want 70 (1..60 and 101..110)", len(seqs))
 	}
 	var warns []string
 	for _, line := range strings.Split(run.log.String(), "\n") {
