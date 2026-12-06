@@ -401,6 +401,7 @@ var accessRoutes = []struct {
 	{"POST", base + "/consumers/billing", wire.RegisterRequest{Protect: true}, "keeper root"},
 	{"POST", base + "/consumers/job-7", wire.RegisterRequest{}, "worker keeper root"},
 	{"POST", base + "/consumers/job", wire.RegisterRequest{}, "keeper root"},
+	{"POST", base + "/consumers/xjob-7", wire.RegisterRequest{}, "keeper root"}, // contains job-, does not start with it
 	{"POST", base + "/consumers/other", wire.RegisterRequest{}, "keeper root"},
 	{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{}, "worker keeper root"},
 	{"POST", base + "/consumers/billing/lease", wire.LeaseRequest{Protect: wire.ProtectOn}, "keeper root"},
@@ -503,6 +504,14 @@ func TestRulesAnswerEachQuestion(t *testing.T) {
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job-"}, true},
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job-17"}, true},
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job"}, false},
+		// A7 second reader, Y-53: the pattern is a prefix of the name, not something the name contains.
+		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "xjob-1"}, false},
+		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "my-job-17"}, false},
+		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "xjob-"}, false},
+		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "bjob-"}, false},
+		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "xbilling"}, false},
+		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "job-job-"}, true}, // it does start with the prefix
+		{Access{Principal: "ops", Topic: "anything", Op: OpConsume, Consumer: "x-ops-1"}, false},
 		{Access{Principal: "app", Topic: "audit", Op: OpConsume, Consumer: "anything"}, false}, // listed under consume, but no read on audit
 		{Access{Principal: "app", Topic: "other", Op: OpConsume, Consumer: "billing"}, false},
 		{Access{Principal: "app", Topic: "events", Op: OpConsume, Consumer: "billing", Protect: true}, false},
@@ -869,6 +878,80 @@ func TestAKeyedPrincipalSeesOnlyItsOwnStreamsAndTopics(t *testing.T) {
 	got := stored(t, k.root)
 	if len(got) != 3 || len(got["edge-a/01ee"]) != 3 || len(got["edge-b/01ee"]) != 5 || len(got["edge-b/02ee"]) != 1 {
 		t.Fatalf("stored streams: %v", got)
+	}
+}
+
+// A7 second reader, Y-113 (protocol.md, Transport): the principal is taken from
+// the authenticated connection and never from a header. With the real
+// authenticator, a request that carries a header naming another principal is
+// still the key's principal: what the key's principal may not do stays refused,
+// what it may do is still done and attributed to it, and what it lists is its
+// own. Each header name is a way a deployment behind a proxy might spell "who
+// this is"; the relay trusts none of them.
+func TestThePrincipalIsTheKeysAndNeverAHeaderTheClientSends(t *testing.T) {
+	k := startKeyed(t, `{
+		"edge-a": {"append":["events"]},
+		"edge-b": {"append":["events"]},
+		"reader": {"read":["events"]}
+	}`, nil)
+	pathA, _ := k.client("edge-a")
+	pathB, _ := k.client("edge-b")
+	pathR, _ := k.client("reader")
+	ca, cb, cr := k.http(certOf(t, pathA), true), k.http(certOf(t, pathB), true), k.http(certOf(t, pathR), true)
+	send := func(c *http.Client, method, path string, body []byte, header, value string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(method, "https://"+k.addr+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header != "" {
+			req.Header.Set(header, value)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+
+	// Controls, with no header: edge-a appends and the reader may not. A relay
+	// that refused everything, or one that allowed everything, would fail one.
+	if status, body := send(ca, "POST", base+"/append", encoded(sid(1), 1, 1), "", ""); status != 200 {
+		t.Fatalf("control: edge-a's append: %d %s", status, body)
+	}
+	if status, body := send(cr, "POST", base+"/append", encoded(sid(2), 1, 1), "", ""); status != 403 {
+		t.Fatalf("control: the reader's append: %d %s", status, body)
+	}
+	want := map[string][]uint64{"edge-a/01ee": {1}}
+
+	headers := []string{
+		"X-Principal", "Principal", "X-Quill-Principal", "X-Forwarded-Principal", "X-Forwarded-User",
+		"X-Remote-User", "Remote-User", "X-Authenticated-User", "X-User", "Test-Principal",
+	}
+	for i, h := range headers {
+		// The reader names a principal that may append, and is refused as the reader.
+		status, body := send(cr, "POST", base+"/append", encoded(sid(2), 1, 1), h, "edge-a")
+		if e, _ := wire.DecodeError(body); status != 403 || e.Code != wire.CodeForbidden {
+			t.Fatalf("%s: edge-a, sent by the reader's key: %d %s, want 403 %s", h, status, body, wire.CodeForbidden)
+		}
+		// edge-b names the reader, which may not append, and its own append is done, as edge-b's.
+		id := sid(byte(10 + i))
+		if status, body := send(cb, "POST", base+"/append", encoded(id, 1, 1), h, "reader"); status != 200 {
+			t.Fatalf("%s: reader, sent by edge-b's key: %d %s, want edge-b's append to be done", h, status, body)
+		}
+		want[fmt.Sprintf("edge-b/%02xee", 10+i)] = []uint64{1}
+		// edge-a names edge-b, and lists its own streams and not edge-b's.
+		status, body = send(ca, "GET", base+"/streams", nil, h, "edge-b")
+		list, err := wire.DecodeControl[wire.StreamsResponse](body)
+		if status != 200 || err != nil || len(list.Streams) != 1 || list.Streams[0].ID != "01ee0000000000000000000000000000" {
+			t.Fatalf("%s: edge-b, sent by edge-a's key, lists streams: %d %s, want edge-a's one stream", h, status, body)
+		}
+	}
+	// What was stored is attributed to the keys' principals only.
+	if got := stored(t, k.root); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("stored streams %v, want %v", got, want)
 	}
 }
 

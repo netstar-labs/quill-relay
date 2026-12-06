@@ -572,6 +572,49 @@ func TestAKeyInItsGraceCannotStartARotation(t *testing.T) {
 	}
 }
 
+// A7 second reader, Y-128 (protocol.md, enrolment and rotation): the refusal to
+// start a rotation is 403 enrol_refused and issues nothing, and it does not say
+// why. Two keys of two principals, each retiring, are refused with the same
+// bytes, and the message is the bare "rotation refused": no word of retiring,
+// of the key, or of the grace. The document promises the code, not the message,
+// so the exact message is pinned as it is now, to fail a reason being added to
+// it; the status and the code are the document's.
+func TestTheRefusalToStartARotationDoesNotSayWhy(t *testing.T) {
+	k := startKeyed(t, `{"edge-07":`+everything+`,"edge-08":`+everything+`}`, roomy)
+	// retiring returns a key of the principal that a rotation has retired and
+	// that is still in its grace.
+	retiring := func(principal string) *http.Client {
+		t.Helper()
+		path, _ := k.client(principal)
+		old := certOf(t, path)
+		if err := client.Rotate(testCtx(t), path); err != nil {
+			t.Fatal(err)
+		}
+		return k.http(old, false)
+	}
+	rotate := func(c *http.Client) (string, string) {
+		t.Helper()
+		status, h, body := k.call(c, "POST", "/v1/keys/rotate", nil)
+		h.Del("Date")
+		e, err := wire.DecodeError(body)
+		if err != nil || status != 403 || e.Code != wire.CodeEnrolRefused {
+			t.Fatalf("a retiring key starting a rotation: %d %s", status, body)
+		}
+		return fmt.Sprint(status, " ", h, " ", string(body)), e.Message
+	}
+	first, message := rotate(retiring("edge-07"))
+	second, _ := rotate(retiring("edge-08"))
+	if first != second {
+		t.Errorf("two retiring keys are refused differently:\n  %s\n  %s", first, second)
+	}
+	if message != "rotation refused" {
+		t.Errorf("the refusal's message is %q, want %q: it must not say why", message, "rotation refused")
+	}
+	if _, tokens, _ := k.operator().List(); len(tokens) != 0 {
+		t.Errorf("the refusals left %d tokens", len(tokens))
+	}
+}
+
 // docs/protocol.md must say what the strangers' tests show: that a caller with
 // no principal has no per-principal limit at /v1/enrol, and is bound by the
 // enrolment limits and the relay's own.
